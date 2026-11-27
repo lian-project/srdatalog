@@ -503,6 +503,10 @@ With $\Gamma$ the recorded registry and $\mathrm{last}(Q)$ the terminal:
 Frozen-filter helpers project all named columns of their single frozen positive
 input, in column order. Their heads are relational variables, not Rust copy
 expressions; the ordinary \textsc{DL-AnswerOwnership} record realizes storage.
+A helper filters by closed selection constants (Rust naming no rule variable)
+or locally bound frozen negations. A recursive rule may factor each frozen
+positive atom into its own helper; joins between frozen atoms stay in the rule,
+so every helper is bounded by its input's cardinality.
 The CQ recursion extension likewise requires variable heads from positive atoms,
 not merely expressions whose free variables are bound: $*x+1$ can generate an
 infinite domain. All Rust head expressions, including dereference and clone
