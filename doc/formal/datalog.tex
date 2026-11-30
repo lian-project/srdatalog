@@ -1014,7 +1014,11 @@ $[a,b)$, the first maximal contiguous interval of positive relational atoms
 (empty if there are none). It selects the changing occurrence first when
 $d\in[a,b)$, then selects the remaining prefix occurrences
 by connectivity to already bound relational variables, breaking ties by source
-position.  It records the resulting complete permutation.  Seeds and variants
+position, except that an occurrence whose bound variables are a strict subset
+of another remaining occurrence's bound variables is not selected before it
+(bound-set dominance: the dominating occurrence tests every equality of the
+dominated one and at least one more before introducing its new variables).
+It records the resulting complete permutation.  Seeds and variants
 whose changing occurrence is outside that prefix retain identity order.
 This heuristic is not part of the validity rule and is not chosen by a printer.
 The prefix restriction belongs only to this producer policy, not to
