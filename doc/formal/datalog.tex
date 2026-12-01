@@ -119,6 +119,97 @@ the target may choose a different admissible component partition or order.
 The SCC theorem in the incremental section extends to each such union: its internal dependencies
 are positive, and all negative inputs are frozen.
 
+\subsection{DL-Specialize: filter atoms as views}
+\paragraph{Grammar.} DL-Strata plus an ordered list of views
+\code{view }$R_P$\code{ = }$R(a_1,\ldots,a_n)$\code{;}, each recorded as
+\code{View \{ name, base, args \}}; the declaration of $R_P$ is appended to the
+declarations with no value and no rules.
+A positive body atom $R(a_1,\ldots,a_n)$ is \emph{specialized} when some $a_i$
+is a constant (a non-variable expression other than \code{\_}, e.g.\ a literal
+or a host field such as \code{consts.s\_LOAD}) or a repeated variable (a variable
+already occurring at an earlier position $i'<i$ of the same atom). Its pattern
+$P$ is the constant positions with their expression tokens and the repeat
+equalities $\mathrm{col}_i=\mathrm{col}_{i'}$, $i'$ the first occurrence.
+The fixed positions $F(P)$ are the constant positions, then the repeat
+seconds, in pattern order; the columns of $R_P$ are the remaining positions
+$\bar c=[1..n]\setminus F(P)$ in $R$'s order, with $R$'s column types, logical
+type ids and code domains. Wildcards are kept as columns, so
+$\mathrm{proj}_{\bar c}$ is injective on the matching rows
+(\code{proj\_injective\_const}, \code{proj\_injective\_repeat}). The atom is
+replaced by $R_P(\bar b)$, $\bar b=(a_c)_{c\in\bar c}$.
+\paragraph{Identity and scope.} The pair $(R,P)$ identifies the view: equal
+pairs share one $R_P$, named fresh \code{\_\_cq\_view\_}$R$\code{\_}$n$ through
+the existing \code{Fresh}. Negated atoms, heads and atoms whose arguments are
+all distinct variables or \code{\_} are unchanged.
+\begin{mathpar}
+\Rule{DL-Specialize}{R(\bar a)\text{ positive body atom}\quad
+ P=\mathrm{pattern}(\bar a)\neq\emptyset\quad
+ \bar c=[1..n]\setminus F(P)\quad
+ R_P=\mathrm{view}(R,P)\text{ shared per }(R,P)}
+ {R(\bar a)\leadsto R_P(\bar a|_{\bar c})\quad
+  \mathrm{component}[R_P]=\mathrm{component}[R]\quad
+  \Delta R_P\text{ exists}\iff\Delta R\text{ exists}}
+\end{mathpar}
+\paragraph{Meaning.} In every state
+$R_P=\{\mathrm{proj}_{\bar c}(t)\mid t\in R,\ t\models P\}$: an invariant, not
+a rule, so substitution preserves every valuation of the rewritten body
+(\code{specialize\_const}, \code{specialize\_repeat}; all theorems cited in this
+document for views are in \code{/data/design-notes/filter-view-proof/FilterView.v}).
+An occurrence of $R_P$ is changing iff the same occurrence of $R$ would be; an
+EDB base gives an EDB-like view with no delta. $R_P$ belongs to no component's
+rule set.
+\begin{mathpar}
+\Rule{WF-DL-View}{\mathrm{WF}_{\mathrm{Strata}}(S)\quad
+ v=(R_P,R,\bar a)\in S.\mathrm{views}\quad
+ R\text{ declared}\quad |\bar a|=\mathrm{arity}(R)\\
+ \mathrm{pattern}(\bar a)\neq\emptyset\quad
+ \mathrm{columns}(R_P)=\mathrm{columns}(R)|_{\bar c}\quad
+ R_P\text{ heads no rule}\quad
+ \text{every occurrence of }R_P\text{ is positive}}
+ {\mathrm{WF}_{\mathrm{View}}(S,v)}
+\end{mathpar}
+\paragraph{Zero-column views (DL-ViewGuard).} When every argument of the
+atom is a constant, $\bar c=\emptyset$ and $R_P$ has no column: it is a
+proposition,
+\[
+ R_P=\{()\}\iff\exists t\in R.\ t\models P,\qquad R_P=\emptyset\text{ otherwise}.
+\]
+All matching rows agree at every position, so at most one row of $R$ matches
+and $\mathrm{proj}_{\emptyset}$ stays injective on them: DL-FilterView's
+$\Delta R_P$ is $\{()\}$ exactly in the round that admits that row. CQ admits
+no zero-arity input (IF-Input), so no occurrence of $R_P$ reaches CQ. Source
+checks its rules with the occurrences of zero-column views (and of their
+deltas) removed. Storage builds no layout for $R_P$ and records each
+occurrence as a guard read (\code{full\_guard}, or \code{delta\_guard} at the
+variant's delta position) naming $R_P$ with no columns. Fork removes each
+occurrence from the variant's CQ body and records it on the rule hole as a
+guard $(R_P,\delta)$, $\delta$ true exactly at the delta position. A printer
+invokes the hole only when every guard holds: a delta guard tests
+$\Delta R_P\neq\emptyset$, any other $R_P\neq\emptyset$. A positive atom with
+no argument binds nothing and keeps or drops every valuation by the same
+closed condition, so
+\[
+ [\![h_V]\!]=\begin{cases}[\![\mathrm{body}(V)\setminus G]\!]&\text{every guard of }G\text{ holds}\\
+ \emptyset&\text{otherwise.}\end{cases}
+\]
+The guard of a view of an EDB is computed once at load from $R$'s host input
+with the same pattern test (constants compared through code domains). The
+guard of a view of an IDB is maintained in $R$'s publication transaction: an
+admitted row matching $P$ sets $R_P$ and makes $\Delta R_P$ nonempty. Holes
+read guards like any view, so scheduling, the termination test and the
+publication order are unchanged. A rule whose positive atoms are all
+zero-column views has no rule hole and is rejected. GPU Datalog realizes
+guards of EDB views only; a view of a derived relation would need a device
+count and is rejected.
+\begin{mathpar}
+\Rule{DL-ViewGuard}{v=(R_P,R,\bar a)\quad \bar c=\emptyset\quad
+ G=\{(i,R_P^i)\mid V.\mathrm{body}_i=R_P^i(),\ R_P^i\text{ a zero-column view}\}\\
+ h=\mathrm{hole}(V)}
+ {h.\mathrm{cq.body}=V.\mathrm{body}\setminus\mathrm{dom}(G)\quad
+  h.\mathrm{guards}=[(R_P^i,\ i=\delta(V))\mid (i,R_P^i)\in G]\text{ in body order}\quad
+  h.\mathrm{cq.body}\text{ has a positive atom}}
+\end{mathpar}
+
 \subsection{DL-Incremental}
 \paragraph{Grammar.} DL-Strata plus fresh delta declarations and ordered
 seed/step variants, each identifying its source rule and delta occurrence.
@@ -135,7 +226,10 @@ or exactly-once derivation partition. Variant order and fresh names need not equ
 the default producer's choices.
 \begin{mathpar}
 \Rule{WF-DL-Incremental}{\mathrm{WF}_{\mathrm{Strata}}(S)\quad
- V\text{ has valid deltas, erasure and seminaive covering coverage}}
+ V\text{ has valid deltas, erasure and seminaive covering coverage}\\
+ \text{no variant has a view head}\quad
+ \text{an }R_P\text{ occurrence changes iff its }R\text{ occurrence would}\quad
+ \Delta R_P\text{ declared iff }R\text{ is an IDB}}
  {\mathrm{WF}_{\mathrm{Incremental}}(S,V)}
 \end{mathpar}
 \paragraph{Meaning.} Starting from the deduplicated seeds, each round reads
@@ -264,7 +358,9 @@ ordinary read layout, and no layout is built for membership alone.
  \mathrm{hashed}(\tau)\iff h\neq\mathrm{none}\quad
  \mathrm{spell}_\tau\text{ defined}\Rightarrow\sigma=\mathrm{spell}_\tau(K,V,h)\\
  \mathrm{reads}(\tau),\ \mathrm{supports}(\tau)\text{ list each entry once}\quad
- \mathrm{supports}(\tau)\neq\emptyset\Rightarrow\mathrm{exact}\in\mathrm{reads}(\tau)}
+ \mathrm{supports}(\tau)\neq\emptyset\Rightarrow\mathrm{exact}\in\mathrm{reads}(\tau)\\
+ \ell.\mathrm{view}=\mathrm{some}(b)\iff \ell.\mathrm{relation}\text{ is a view}\quad
+ \ell.\mathrm{view}=\mathrm{some}(b)\Rightarrow \ell.\mathrm{maintenance}=\mathsf{view\_of\_base}\wedge\textsc{DL-SubtreeView}(b,\ell)}
  {\mathrm{WF}_{\mathrm{Storage}}(I,D)}
 \end{mathpar}
 \paragraph{Provider tokens.} Every provider-bearing field (layouts, delta and
@@ -402,6 +498,28 @@ but removes nothing there. A realization that shares one state between
 layouts of equal order (\textsc{DL-DeviceSharedOrder}) stores no rows for the
 re-ordered layout.
 
+
+\paragraph{View layouts.} Each layout $\ell$ of a view relation $R_P$ records
+\code{view: Some(ViewLayout \{ base \})}, \code{base} an index into
+\code{layouts} (into \code{delta\_layouts} for a delta view); every other layout
+records \code{None}. Its maintenance is \code{view\_of\_base}: $\ell$ is never
+published on its own. The base layout $b$ satisfies
+$b.\mathrm{relation}=R$ and is ordered P-first:
+\begin{mathpar}
+\Rule{DL-SubtreeView}{b.\mathrm{relation}=R\quad
+ b.\mathrm{columns}=F(P)\mathbin{+\!\!+}\bar c[\ell.\mathrm{columns}]\quad
+ b.\mathrm{key}\ge|F(P)|}
+ {\{t\in b\mid t\models P\}\text{ is one contiguous interval of }b\quad
+  \mathrm{proj}_{\bar c}\text{ of it is sorted in }\ell\text{'s order}}
+\end{mathpar}
+Contiguity and suffix order are \code{subtree\_contiguous} and
+\code{subtree\_suffix\_order}; \code{nonleading\_not\_contiguous} shows the
+P-first precondition is needed. Storage creates such a base layout when none
+exists and orders exclusive layouts P-first. The CPU realization is a
+filtered layout of $R_P$ maintained in $R$'s admission loop
+(\textsc{DL-FilterView}), its delta layouts rebuilt from $R$'s filtered direct
+delta; the GPU realization is the subtree itself, a fixed-prefix alias of the
+base (\textsc{GPU-FixedPrefix}).
 \paragraph{Recorded decisions.} Concrete provider types, canonical layout
 choice, container initializers, layout shape, maintenance and protocol,
 occurrence bindings, negative projections and the supported
@@ -542,7 +660,8 @@ in the finite domain but is owned.
 \begin{mathpar}
 \Rule{WF-DL-Round}{\mathrm{WF}_{\mathrm{Storage}}(D)\quad
  H\text{ implements the recorded variants and frozen keys}\quad
- E\text{ has complete ordered maintenance, termination and outputs}}
+ E\text{ has complete ordered maintenance, termination and outputs}\\
+ \text{each view layout is maintained in its base relation's publication transaction}}
  {\mathrm{WF}_{\mathrm{Round}}(D,H,E)}
 \end{mathpar}
 \paragraph{Meaning.} A state machine over storage: evaluations see the
@@ -966,6 +1085,22 @@ admissible component contract, not reproduce that deterministic order.
 Refinement follows from freezing lower components, subject to the common
 termination and Rust premises.
 
+
+\subsection{Specialize: Strata to Strata}
+After \code{stratify}, in every configuration, replace each specialized atom by
+its view (\textsc{DL-Specialize}), following the precedent of
+\code{stratify::invariants}. The checker re-derives every view from the
+authored source rather than trusting the recorded list.
+\begin{mathpar}
+\Rule{CK-DL-Specialize}{\mathrm{WF}_{\mathrm{Strata}}(s)\quad
+ \forall v\in t.\mathrm{views}.\ \mathrm{WF}_{\mathrm{View}}(t,v)\quad
+ t.\mathrm{views}=\mathrm{rederive}(s)\\
+ \mathrm{erase}_{\mathrm{views}}(t)=s\text{ by the occurrence substitution}\quad
+ \mathrm{component}_t[R_P]=\mathrm{component}_s[R]}
+ {\mathrm{check}_{\mathrm{specialize}}(s,t)}
+\end{mathpar}
+Refinement is \code{specialize\_const} and \code{specialize\_repeat} under the
+view invariant (\code{view\_invariant}).
 \subsection{Incremental: Strata to Incremental}
 Construct fresh delta declarations and the default covering expansion.
 Independently check exact base preservation, erasure, coverage and substitutions;
@@ -1679,7 +1814,8 @@ is sorted for it.
  \ell_i.\mathrm{relation}=\ell_j.\mathrm{relation}\quad
  \ell_i.\mathrm{columns}=\ell_j.\mathrm{columns}\quad i<j\quad
  i\text{ least}}
- {\ell_j\text{ has no state of its own: its view is }\ell_i\text{'s published view}}
+ {\ell_j\text{ has no state of its own: its view is }\ell_i\text{'s published view}\quad
+  \ell.\mathrm{view}=\mathrm{some}(\ell_j)\Rightarrow\ell\text{ is that view with fixed prefix }P\ (\textsc{GPU-FixedPrefix})}
 \end{mathpar}
 A device layout is a sorted set of complete rows, so layouts of one relation
 with the same column order hold the same rows in the same order whatever
