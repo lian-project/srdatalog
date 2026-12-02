@@ -611,6 +611,47 @@ layouts of a constant-only, predicate-free view into subtree aliases of a
 P-first base layout, creating it when none exists and ordering exclusive
 layouts P-first (\textsc{GPU-FixedPrefix}). Every other view, on every
 backend, is filtered and maintained by its view hole.
+\paragraph{Availability and lookup demands.} The producer and the checker
+share one walk over a variant's checked occurrence order: a positive atom
+binds its variables, a \code{let} or \code{for} its pattern, nothing else
+binds (\textsc{DL-Available}). A read's layout key uses only columns available
+at its written position. Independently, Storage records the \emph{lookup
+demands} of the planned rule holes: for each stream read of a hole's
+Plan-Prefix plan whose right side is (a projection or selection of) an
+occurrence's rename, the key columns, rename constants and point selections in
+source ordinals, bound like the occurrence's read.
+\begin{mathpar}
+\Rule{DL-Available}{o=\mathrm{order}(v)\quad
+ B_0=\emptyset\quad
+ B_{i+1}=B_i\cup\mathrm{binds}(\mathrm{body}[o_i])}
+ {\text{read }i\text{ may key on columns whose argument is a constant or in }B_i}
+\and
+\Rule{DL-LookupDemand}{d=(v,i,\kappa,j,R,K)\in D.\mathrm{demands}\quad
+ r=D.\mathrm{reads}(v,i)\quad r.\mathrm{kind}=\kappa\ne\mathrm{guard}\quad r.\mathrm{index}=j\\
+ \ell=\text{the layout of }r\text{ (declaration order when direct)}\quad
+ \ell.\mathrm{relation}=R\quad
+ \{\ell.\mathrm{columns}[0..|K|)\}=K\ne\emptyset}
+ {d\text{ is a leading-prefix read of }\ell}
+\and
+\Rule{DL-DemandLayout}{K_1\subseteq\dots\subseteq K_n\text{ the demands of read }r\quad
+ \sigma\text{ its written-order layout}\\
+ \sigma'=\begin{cases}\sigma&\sigma\text{ leads with every }K_m\\
+ \text{an earlier same-lifetime order of }R\text{ leading with them}&\text{no repeated variable}\\
+ K_1\mathbin{+\!\!+}(K_2\setminus K_1)\mathbin{+\!\!+}\dots\mathbin{+\!\!+}\text{rest (stable)}&\text{otherwise}\end{cases}}
+ {r\text{ reads }(\sigma',\ \text{longest available leading run})}
+\and
+\Rule{CK-DL-LookupDemand}{H\text{ a rule hole of Round program }P\quad
+ d\in\mathrm{lookups}(\mathrm{plan}(H))}
+ {d\in P.\mathrm{storage}.\mathrm{demands}}
+\end{mathpar}
+The Plan-Prefix order depends only on variable sets and clause positions,
+never on argument positions or host declarations, so binding the demands is
+a fixed point; the one exception, normalization keeping the first copy of a
+repeated variable, is why such an atom keeps its own order. Storage rewrites
+preserve the demands (they may rebind them, subject to
+\textsc{DL-LookupDemand}). A GPU native lookup is then a borrowed leading
+prefix of its maintained layout (\textsc{GPU-LeadingLookup}); there is no
+per-call re-sort.
 \paragraph{Recorded decisions.} Concrete provider types, canonical layout
 choice, container initializers, layout shape, maintenance and protocol,
 occurrence bindings, negative projections and the supported
