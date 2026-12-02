@@ -121,56 +121,137 @@ are positive, and all negative inputs are frozen.
 
 \subsection{DL-Specialize: filter atoms as views}
 \paragraph{Grammar.} DL-Strata plus an ordered list of views
-\code{view }$R_P$\code{ = }$R(a_1,\ldots,a_n)$\code{;}, each recorded as
-\code{View \{ name, base, args \}}; the declaration of $R_P$ is appended to the
-declarations with no value and no rules.
-A positive body atom $R(a_1,\ldots,a_n)$ is \emph{specialized} when some $a_i$
-is a constant (a non-variable expression other than \code{\_}, e.g.\ a literal
-or a host field such as \code{consts.s\_LOAD}) or a repeated variable (a variable
-already occurring at an earlier position $i'<i$ of the same atom). Its pattern
-$P$ is the constant positions with their expression tokens and the repeat
-equalities $\mathrm{col}_i=\mathrm{col}_{i'}$, $i'$ the first occurrence.
-The fixed positions $F(P)$ are the constant positions, then the repeat
-seconds, in pattern order; the columns of $R_P$ are the remaining positions
+\code{view }$R_P$\code{ = }$R(a_1,\ldots,a_n)$\code{ where }$p_1$\code{, where }$p_2$\code{;}
+(no \code{where} when the view has no predicate), each recorded as
+\code{View \{ name, base, args, predicates \}} with \code{predicates} a list of
+\code{cq\_syntax::Constraint}; the declaration of $R_P$ is appended to the
+declarations with no value and no rules. The program also records an ordered
+list of specialization certificates \code{Specialization \{ rule, source \}},
+printed after \code{invariants \{}\ldots\code{\}} as
+\code{specializations \{ rule }$N$\code{ \{ }$q$\code{ \} }\ldots\code{ \}}:
+rule $N$ of the target was rewritten from the unspecialized rule $q$.
+
+A view's \emph{pattern} $P=(\mathit{slots},\mathit{preds})$ has two parts.
+The slots of an atom $R(a_1,\ldots,a_n)$ are its constants (a non-variable
+expression other than \code{\_}, e.g.\ a literal or a host field such as
+\code{consts.s\_LOAD}) and its repeats (a variable already occurring at an
+earlier position $i'<i$ of the same atom): the constant positions with their
+expression tokens and the repeat equalities $\mathrm{col}_i=\mathrm{col}_{i'}$,
+$i'$ the first occurrence. The predicates are the hoisted predicates
+targeting the atom (below). The fixed positions $F(P)$ are the constant
+positions, then the repeat seconds, in pattern order; predicates fix no
+position. The columns of $R_P$ are the remaining positions
 $\bar c=[1..n]\setminus F(P)$ in $R$'s order, with $R$'s column types, logical
 type ids and code domains. Wildcards are kept as columns, so
-$\mathrm{proj}_{\bar c}$ is injective on the matching rows
-(\code{proj\_injective\_const}, \code{proj\_injective\_repeat}). The atom is
-replaced by $R_P(\bar b)$, $\bar b=(a_c)_{c\in\bar c}$.
-\paragraph{Identity and scope.} The pair $(R,P)$ identifies the view: equal
-pairs share one $R_P$, named fresh \code{\_\_cq\_view\_}$R$\code{\_}$n$ through
-the existing \code{Fresh}. Negated atoms, heads and atoms whose arguments are
-all distinct variables or \code{\_} are unchanged.
+$\mathrm{proj}_{\bar c}$ is injective on the rows matching the slots
+(\code{proj\_injective\_const}, \code{proj\_injective\_repeat}); a predicate
+only removes rows and keeps injectivity. A view \emph{filters} when its slots
+or its predicates are nonempty; every view filters.
+\paragraph{Hoisted predicates.} Predicates are hoisted only in a rule whose
+head's component is recursive: the component has step variants, i.e.\ some
+rule of the component reads a member of that component. Such a rule's
+compiled variants run once per round, and a predicate local to one atom would
+otherwise be re-evaluated over the whole relation by every call
+(H-FilterRank, O-Restrict). Other rules keep their predicates; the slot part
+of the rewrite applies to every rule. In a recursive-head rule, after
+\textsc{DL-Reflexive}, let $L$ be the entries of
+$\mathrm{local\_predicates}(\mathrm{body})$
+(\code{cq\_lang\_cq::hypergraph::local\_predicates}, the H-Local targets CQ
+ordering uses; one source of truth) that are written (not implied domains),
+have nonempty targets, have every target a top-level positive atom, and whose
+every \code{Term::Closed} parameter is closed (transparent, naming no rule
+variable: the test applied to view constants). These are the \emph{hoisted
+predicates}. The predicates $P_i$ of the atom at body position $i$ are the
+hoisted predicates whose targets contain $i$, in body order, each renamed by
+$\rho_i$ from rule variables to the view's argument names (the name at the
+variable's first-occurrence position in the atom, as the view's columns are
+named). Every hoisted predicate's \code{where} item is removed from the rule;
+each of its targets, one or several, reads a view enforcing it.
+\paragraph{Identity and scope.} The pair $(R,P)$ identifies the view,
+$P$ compared structurally: equal pairs share one $R_P$, named fresh
+\code{\_\_cq\_view\_}$R$\code{\_}$n$ through the existing \code{Fresh}.
+Negated atoms, heads and atoms with no slot and no hoisted predicate are
+unchanged.
 \begin{mathpar}
-\Rule{DL-Specialize}{R(\bar a)\text{ positive body atom}\quad
- P=\mathrm{pattern}(\bar a)\neq\emptyset\quad
+\Rule{DL-Specialize}{R(\bar a)\text{ positive top-level body atom at position }i\quad
+ \mathit{slots}=\mathrm{pattern}(\bar a)\\
+ \mathit{preds}=[\rho_i(p)\mid p\in L,\ i\in\mathsf{targets}(p)]\quad
+ \mathit{slots}\neq\emptyset\lor\mathit{preds}\neq[\,]\\
  \bar c=[1..n]\setminus F(P)\quad
- R_P=\mathrm{view}(R,P)\text{ shared per }(R,P)}
+ R_P=\mathrm{view}(R,(\mathit{slots},\mathit{preds}))\text{ shared per }(R,P)}
  {R(\bar a)\leadsto R_P(\bar a|_{\bar c})\quad
+  \mathsf{where}\ p\leadsto\epsilon\ (p\in L)\\
   \mathrm{component}[R_P]=\mathrm{component}[R]\quad
   \Delta R_P\text{ exists}\iff\Delta R\text{ exists}}
 \end{mathpar}
+\paragraph{Reflexive comparisons (DL-Reflexive).} In a recursive-head rule,
+a top-level \code{where x <= x}, \code{where x >= x} or \code{where x == x}
+(the same variable on both sides) holds for every value and is dropped. The
+irreflexive forms \code{x < x}, \code{x > x} and \code{x != x} admit no
+valuation; they are left as written (a hoisted one makes its views empty,
+which preserves the empty rule).
+\begin{mathpar}
+\Rule{DL-Reflexive}{\mathrm{component}(\mathrm{head}(r))\text{ recursive}\quad
+ \mathsf{where}\ x\mathrel{op}x\text{ a top-level item of }r\quad
+ op\in\{\le,\ge,==\}}
+ {r\leadsto r\setminus\{\mathsf{where}\ x\mathrel{op}x\}}
+\end{mathpar}
+Reflexivity is the comparison law of the column's type: $\le$ a total
+preorder and $==$ an equivalence (\code{reflexive\_drop},
+\code{irreflexive\_empty}). It is the provider premise already required by
+ordered layouts and admission, not a recognition of the Rust type; a type
+with incomparable values (IEEE NaN, \code{partial\_not\_reflexive}) violates
+it.
+\paragraph{Certificate and exact erasure.} A rule changed by
+\textsc{DL-Reflexive} or by the removal of a hoisted predicate is recorded as
+\code{Specialization \{ rule, source \}} holding its unspecialized rule. Erasure
+$\mathrm{erase}_{\mathrm{views}}$ replaces a certified rule by its
+\code{source}, restores every other rule's view atoms $R_P(\bar b)$ to
+$R(\bar a)$ by the occurrence substitution, and removes the views, their
+declarations and the certificates. Erasure is exact: it returns the
+authored Strata program.
+\begin{mathpar}
+\Rule{WF-DL-Specialization}{\mathrm{WF}_{\mathrm{Strata}}(S)\quad
+ (N,q)\in S.\mathrm{specializations}\quad
+ N<|S.\mathrm{rules}|\quad
+ N\text{ certified once}\\
+ q\text{ mentions no view}\quad
+ \mathrm{head}(q)=\mathrm{head}(S.\mathrm{rules}_N)\quad
+ \mathrm{component}(\mathrm{head}(q))\text{ recursive}}
+ {\mathrm{WF}_{\mathrm{Specialization}}(S,(N,q))}
+\end{mathpar}
 \paragraph{Meaning.} In every state
-$R_P=\{\mathrm{proj}_{\bar c}(t)\mid t\in R,\ t\models P\}$: an invariant, not
-a rule, so substitution preserves every valuation of the rewritten body
-(\code{specialize\_const}, \code{specialize\_repeat}; all theorems cited in this
-document for views are in \code{/data/design-notes/filter-view-proof/FilterView.v}).
+$R_P=\{\mathrm{proj}_{\bar c}(t)\mid t\in R,\ t\models\mathit{slots}\wedge\mathit{preds}\}$:
+an invariant, not a rule. Substituting the view and removing each hoisted
+predicate preserves every valuation of the rewritten body, also when a
+predicate targets several atoms (\code{specialize\_const},
+\code{specialize\_repeat} in
+\code{/data/design-notes/filter-view-proof/FilterView.v};
+\code{specialize\_pred}, \code{view\_reads}, \code{hoisted\_target\_enforces} and
+\code{reflexive\_drop} in \code{/data/design-notes/maintained-proof/Maintained.v}).
+Both H-Local premises are necessary: a predicate with no target cannot be
+removed (\code{drop\_without\_target\_unsound}), and a view may enforce a
+predicate only at an atom covering its variables (\code{wrong\_atom\_unsound}).
 An occurrence of $R_P$ is changing iff the same occurrence of $R$ would be; an
 EDB base gives an EDB-like view with no delta. $R_P$ belongs to no component's
 rule set.
 \begin{mathpar}
 \Rule{WF-DL-View}{\mathrm{WF}_{\mathrm{Strata}}(S)\quad
- v=(R_P,R,\bar a)\in S.\mathrm{views}\quad
+ v=(R_P,R,\bar a,\mathit{preds})\in S.\mathrm{views}\quad
  R\text{ declared}\quad |\bar a|=\mathrm{arity}(R)\\
- \mathrm{pattern}(\bar a)\neq\emptyset\quad
- \mathrm{columns}(R_P)=\mathrm{columns}(R)|_{\bar c}\quad
+ \mathrm{pattern}(\bar a)\neq\emptyset\lor\mathit{preds}\neq[\,]\quad
+ \mathrm{vars}(\mathit{preds})\subseteq\mathrm{vars}(\bar a|_{\bar c})\\
+ \text{every closed parameter of }\mathit{preds}\text{ is closed}\quad
+ \mathrm{columns}(R_P)=\mathrm{columns}(R)|_{\bar c}\\
  R_P\text{ heads no rule}\quad
  \text{every occurrence of }R_P\text{ is positive}}
  {\mathrm{WF}_{\mathrm{View}}(S,v)}
 \end{mathpar}
 \paragraph{Zero-column views (DL-ViewGuard).} When every argument of the
 atom is a constant, $\bar c=\emptyset$ and $R_P$ has no column: it is a
-proposition,
+proposition. It carries no predicate, since an H-Local target covers the
+predicate's nonempty variable set and such an atom has no variable;
+it is maintained by the host test below, never by a view hole:
 \[
  R_P=\{()\}\iff\exists t\in R.\ t\models P,\qquad R_P=\emptyset\text{ otherwise}.
 \]
@@ -359,8 +440,9 @@ ordinary read layout, and no layout is built for membership alone.
  \mathrm{spell}_\tau\text{ defined}\Rightarrow\sigma=\mathrm{spell}_\tau(K,V,h)\\
  \mathrm{reads}(\tau),\ \mathrm{supports}(\tau)\text{ list each entry once}\quad
  \mathrm{supports}(\tau)\neq\emptyset\Rightarrow\mathrm{exact}\in\mathrm{reads}(\tau)\\
- \ell.\mathrm{view}=\mathrm{some}(b)\iff \ell.\mathrm{relation}\text{ is a view}\quad
- \ell.\mathrm{view}=\mathrm{some}(b)\Rightarrow \ell.\mathrm{maintenance}=\mathsf{view\_of\_base}\wedge\textsc{DL-SubtreeView}(b,\ell)}
+ \ell.\mathrm{view}\neq\mathrm{none}\iff \ell.\mathrm{relation}\text{ is a view}\\
+ \ell.\mathrm{view}\neq\mathrm{none}\Rightarrow \ell.\mathrm{maintenance}=\mathsf{view\_of\_base}\quad
+ \ell.\mathrm{view}=\mathrm{some}(\mathrm{some}(b))\Rightarrow\textsc{DL-SubtreeView}(b,\ell)}
  {\mathrm{WF}_{\mathrm{Storage}}(I,D)}
 \end{mathpar}
 \paragraph{Provider tokens.} Every provider-bearing field (layouts, delta and
@@ -500,13 +582,19 @@ re-ordered layout.
 
 
 \paragraph{View layouts.} Each layout $\ell$ of a view relation $R_P$ records
-\code{view: Some(ViewLayout \{ base \})}, \code{base} an index into
-\code{layouts} (into \code{delta\_layouts} for a delta view); every other layout
-records \code{None}. Its maintenance is \code{view\_of\_base}: $\ell$ is never
-published on its own. The base layout $b$ satisfies
+\code{view: Some(ViewLayout \{ base \})}; every other layout records
+\code{None}. Its maintenance is \code{view\_of\_base}: $\ell$ is never
+published on its own. A \emph{filtered} layout (\code{base: None}) holds the
+view's own rows, which come only from the view's compiled view hole and view
+load (\textsc{DL-FilterView}, \textsc{DL-ViewHole}). A \emph{subtree} layout
+(\code{base: Some(}$b$\code{)}, $b$ an index into \code{layouts}, into
+\code{delta\_layouts} for a delta view) stores nothing and has no
+maintenance: it is legal only for a view whose pattern has constants, no
+repeat and no predicate, and its base layout $b$ satisfies
 $b.\mathrm{relation}=R$ and is ordered P-first:
 \begin{mathpar}
 \Rule{DL-SubtreeView}{b.\mathrm{relation}=R\quad
+ P=(\mathit{slots},[\,])\quad\mathit{slots}\text{ constants only}\\
  b.\mathrm{columns}=F(P)\mathbin{+\!\!+}\bar c[\ell.\mathrm{columns}]\quad
  b.\mathrm{key}\ge|F(P)|}
  {\{t\in b\mid t\models P\}\text{ is one contiguous interval of }b\quad
@@ -514,12 +602,13 @@ $b.\mathrm{relation}=R$ and is ordered P-first:
 \end{mathpar}
 Contiguity and suffix order are \code{subtree\_contiguous} and
 \code{subtree\_suffix\_order}; \code{nonleading\_not\_contiguous} shows the
-P-first precondition is needed. Storage creates such a base layout when none
-exists and orders exclusive layouts P-first. The CPU realization is a
-filtered layout of $R_P$ maintained in $R$'s admission loop
-(\textsc{DL-FilterView}), its delta layouts rebuilt from $R$'s filtered direct
-delta; the GPU realization is the subtree itself, a fixed-prefix alias of the
-base (\textsc{GPU-FixedPrefix}).
+P-first precondition is needed. A repeat or a predicate does not select a
+prefix of any order, so such a view is always filtered. The storage pass
+records every view layout as filtered; the GPU storage rewrite turns the
+layouts of a constant-only, predicate-free view into subtree aliases of a
+P-first base layout, creating it when none exists and ordering exclusive
+layouts P-first (\textsc{GPU-FixedPrefix}). Every other view, on every
+backend, is filtered and maintained by its view hole.
 \paragraph{Recorded decisions.} Concrete provider types, canonical layout
 choice, container initializers, layout shape, maintenance and protocol,
 occurrence bindings, negative projections and the supported
@@ -659,10 +748,59 @@ Rust copies. A prior generator-bound variable joined to a positive atom remains
 in the finite domain but is owned.
 \begin{mathpar}
 \Rule{WF-DL-Round}{\mathrm{WF}_{\mathrm{Storage}}(D)\quad
- H\text{ implements the recorded variants and frozen keys}\quad
+ H\text{ implements the recorded variants and frozen keys}\\
  E\text{ has complete ordered maintenance, termination and outputs}\\
- \text{each view layout is maintained in its base relation's publication transaction}}
+ \text{each filtered view has its view load and, for an IDB base,}\\
+ \text{its view hole in the base's publication transaction}}
  {\mathrm{WF}_{\mathrm{Round}}(D,H,E)}
+\end{mathpar}
+\paragraph{View holes (DL-ViewHole).} A filtered view
+$v=(R_P,R,\bar a,\mathit{preds})$ with at least one column is maintained by
+compiled CQ holes, never by printer code. Its defining query is
+\[
+ h_v:\quad H(\bar x|_{\bar c})\ \mathrel{:-}\ R(\bar x),\
+ \mathsf{where}\ \mathit{slots}(\bar x),\ \mathsf{where}\ \mathit{preds}(\bar x)
+\]
+over distinct column variables $\bar x$: the slot constants and repeats as
+\code{where} equalities and the view's predicates over its argument names.
+Fork builds it like a key hole and the hole's normal queue compiles it, so
+closed operands of code-domain columns are translated by the hole's own CQ
+lowering (A-Domain) and no printer re-implements predicate semantics. A
+\code{ViewHole \{ view, hole, scan \}} binds $h_v$'s atom: in
+\code{Stratum.view\_holes}, for a view whose base is a member of that stratum,
+to the base's direct delta (\code{InputSource::Delta}$(R)$); in
+\code{RoundContext.view\_loads}, for every filtered view, to the base's
+canonical full layout. A view hole is invoked inside the base's publication
+transaction after the base's own operations; a view load runs once where the
+view's base state is first published (EDB binding, initial rows). Their
+results are the view's fresh rows and feed the view's ordinary admitted-order,
+append, delta swap and delta rebuild operations with no admission: host
+printers (sequential, parallel, relational and the reference round) collect
+the hole's rows as the view's \code{next}; the GPU concatenates and sorts
+them (\textsc{GPU-ViewHole}). No printer tests a filtered view's pattern.
+Correspondence accounts every hole as exactly one of a key hole, a rule hole,
+a view hole or a view load; view holes and view loads, like key holes, are
+outside waves. Zero-column views keep their host test (\textsc{DL-ViewGuard}).
+\begin{mathpar}
+\Rule{DL-ViewHole}{v=(R_P,R,\bar a,\mathit{preds})\text{ filtered}\quad
+ \bar c\neq\emptyset\quad
+ h.\mathrm{cq}=h_v\\
+ (v,h,s)\in\mathrm{Stratum}.\mathrm{view\_holes}\Rightarrow R\in\mathrm{Stratum}.\mathrm{members}\wedge s=\Delta R\\
+ (v,h,s)\in\mathrm{view\_loads}\Rightarrow s=\mathrm{canonical}(R)}
+ {[\![h]\!](s)=\mathrm{proj}_{\bar c}(\sigma_{\mathit{slots}\wedge\mathit{preds}}(s))\text{, duplicate-free}\\
+  h\text{ is accounted once, as a view hole or a view load}}
+\end{mathpar}
+Duplicate-freedom is \code{hole\_rows\_nodup} (the scanned input is a set
+and $\mathrm{proj}_{\bar c}$ is injective on matching rows); freshness
+against the old view is \textsc{DL-FilterView}. Fork constructs view holes;
+Round correspondence re-derives $h_v$ from the view record alone and checks
+each recorded hole against it:
+\begin{mathpar}
+\Rule{CK-DL-ViewHole}{(v,h,s)\in\mathrm{Stratum}.\mathrm{view\_holes}\cup\mathrm{view\_loads}\quad
+ h.\mathrm{cq}=h_v\text{ re-derived from }v\\
+ s\text{ is }\Delta R\text{ (a hole of }R\text{'s stratum) or }\mathrm{canonical}(R)\text{ (a load)}\\
+ \text{each hole is exactly one of key, rule, view hole, view load}}
+ {\textsc{DL-ViewHole}\text{ holds for }h}
 \end{mathpar}
 \paragraph{Meaning.} A state machine over storage: evaluations see the
 committed snapshot; admission rejects known and duplicate candidate heads;
@@ -1087,20 +1225,25 @@ termination and Rust premises.
 
 
 \subsection{Specialize: Strata to Strata}
-After \code{stratify}, in every configuration, replace each specialized atom by
-its view (\textsc{DL-Specialize}), following the precedent of
-\code{stratify::invariants}. The checker re-derives every view from the
-authored source rather than trusting the recorded list.
+After \code{stratify}, in every configuration, apply \textsc{DL-Reflexive},
+hoist the hoisted predicates and replace each specialized atom by its view
+(\textsc{DL-Specialize}), following the precedent of
+\code{stratify::invariants}. The checker re-derives every view and every rule
+from the authored source rather than trusting the recorded lists, and checks
+the certificates against the rules the rewrite changed.
 \begin{mathpar}
 \Rule{CK-DL-Specialize}{\mathrm{WF}_{\mathrm{Strata}}(s)\quad
- \forall v\in t.\mathrm{views}.\ \mathrm{WF}_{\mathrm{View}}(t,v)\quad
- t.\mathrm{views}=\mathrm{rederive}(s)\\
- \mathrm{erase}_{\mathrm{views}}(t)=s\text{ by the occurrence substitution}\quad
+ \forall v\in t.\mathrm{views}.\ \mathrm{WF}_{\mathrm{View}}(t,v)\\
+ \forall c\in t.\mathrm{specializations}.\ \mathrm{WF}_{\mathrm{Specialization}}(t,c)\quad
+ (t.\mathrm{views},t.\mathrm{rules})=\mathrm{rederive}(s)\\
+ N\text{ certified}\iff\text{the rewrite beyond substitution changed }s.\mathrm{rules}_N\\
+ \mathrm{erase}_{\mathrm{views}}(t)=s\text{ exactly}\quad
  \mathrm{component}_t[R_P]=\mathrm{component}_s[R]}
  {\mathrm{check}_{\mathrm{specialize}}(s,t)}
 \end{mathpar}
-Refinement is \code{specialize\_const} and \code{specialize\_repeat} under the
-view invariant (\code{view\_invariant}).
+Refinement is \code{specialize\_const}, \code{specialize\_repeat},
+\code{specialize\_pred} and \code{reflexive\_drop} under the view invariant
+(\code{view\_invariant}, \code{view\_invariant\_pred}).
 \subsection{Incremental: Strata to Incremental}
 Construct fresh delta declarations and the default covering expansion.
 Independently check exact base preservation, erasure, coverage and substitutions;
