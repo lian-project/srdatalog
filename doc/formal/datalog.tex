@@ -147,13 +147,15 @@ $\mathrm{proj}_{\bar c}$ is injective on the rows matching the slots
 (\code{proj\_injective\_const}, \code{proj\_injective\_repeat}); a predicate
 only removes rows and keeps injectivity. A view \emph{filters} when its slots
 or its predicates are nonempty; every view filters.
-\paragraph{Hoisted predicates.} Predicates are hoisted only in a rule whose
-head's component is recursive: the component has step variants, i.e.\ some
-rule of the component reads a member of that component. Such a rule's
-compiled variants run once per round, and a predicate local to one atom would
+\paragraph{Hoisted predicates.} Predicates are hoisted only in a rule with
+step variants: some body occurrence of the rule reads a member of its head's
+component (its changing positions are nonempty). Only such a rule's compiled
+variants run once per round, and a predicate local to one atom would
 otherwise be re-evaluated over the whole relation by every call
-(H-FilterRank, O-Restrict). Other rules keep their predicates; the slot part
-of the rewrite applies to every rule. In a recursive-head rule, after
+(H-FilterRank, O-Restrict). A rule with seed variants only runs once, so a
+view would add maintenance and memory without removing any repeated work; it
+keeps its predicates. The slot part of the rewrite applies to every rule. In a
+rule with step variants, after
 \textsc{DL-Reflexive}, let $L$ be the entries of
 $\mathrm{local\_predicates}(\mathrm{body})$
 (\code{cq\_lang\_cq::hypergraph::local\_predicates}, the H-Local targets CQ
@@ -184,7 +186,7 @@ unchanged.
   \mathrm{component}[R_P]=\mathrm{component}[R]\quad
   \Delta R_P\text{ exists}\iff\Delta R\text{ exists}}
 \end{mathpar}
-\paragraph{Reflexive comparisons (DL-Reflexive).} In a recursive-head rule,
+\paragraph{Reflexive comparisons (DL-Reflexive).} In a rule with step variants,
 a top-level \code{where x <= x}, \code{where x >= x} or \code{where x == x}
 (the same variable on both sides) holds for every value and is dropped. The
 irreflexive forms \code{x < x}, \code{x > x} and \code{x != x} admit no
