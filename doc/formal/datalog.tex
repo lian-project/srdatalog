@@ -162,7 +162,13 @@ $\mathrm{local\_predicates}(\mathrm{body})$
 ordering uses; one source of truth) that are written (not implied domains),
 have nonempty targets, have every target a top-level positive atom, and whose
 every \code{Term::Closed} parameter is closed (transparent, naming no rule
-variable: the test applied to view constants). These are the \emph{hoisted
+variable: the test applied to view constants), and each of whose targets is
+read as a non-delta occurrence by some step variant: the rule has a changing
+occurrence other than that target. A target that is the rule's only changing
+occurrence is always the delta scan of the step version; there the predicate
+is a per-row test on fresh rows (H-FilterRank applies it on the scan) and a
+view would only add per-round maintenance, so the predicate stays in the
+body. These are the \emph{hoisted
 predicates}. The predicates $P_i$ of the atom at body position $i$ are the
 hoisted predicates whose targets contain $i$, in body order, each renamed by
 $\rho_i$ from rule variables to the view's argument names (the name at the
