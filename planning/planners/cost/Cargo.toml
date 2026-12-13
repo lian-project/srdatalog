@@ -1,0 +1,42 @@
+[package]
+name = "cq-cost"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+planner-calibration = ["dep:cq-storage", "cq-storage/planner-calibration", "dep:cq-load", "cq-load/planner-calibration"]
+
+[dependencies]
+cq-cost-model = { path = "../model", version = "0.1.0" }
+cq-syntax.workspace = true
+cq-evidence.workspace = true
+cq-lang-cq.workspace = true
+cq-lang-vo.workspace = true
+cq-planning.workspace = true
+cq-lang-datalog-round.workspace = true
+cq-datalog-configuration.workspace = true
+cq-stage.workspace = true
+cq-datalog-incremental.workspace = true
+cq-storage = { workspace = true, optional = true }
+cq-load = { workspace = true, optional = true }
+proc-macro2.workspace = true
+quote.workspace = true
+syn.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+num-bigint = "0.4"
+cq-datalog-stratify.workspace = true
+cq-datalog-storage.workspace = true
+cq-datalog-fork.workspace = true
+cq-datalog-partition = { path = "../../../backends/parallel/partition" }
+cq-load.workspace = true
+cq-planners.workspace = true
+cq-index-policy.workspace = true
+cq-physical-lowering.workspace = true
+cq-structure-selection.workspace = true
+cq-sequence-lowering.workspace = true

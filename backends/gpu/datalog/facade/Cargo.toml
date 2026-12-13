@@ -1,0 +1,29 @@
+[package]
+name = "cq-gpu-datalog"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+cq-gpu-datalog-core = { path = ".." }
+cq-gpu-datalog-macros = { path = "../macros" }
+
+[dev-dependencies]
+oracle-shared = { path = "../../../../applications/oracle/shared" }
+oracle-mini = { path = "../../../../applications/oracle/engines/mini" }
+oracle-mini-par = { path = "../../../../applications/oracle/parallel/engines/mini-par" }
+rayon = "1"
+cq-datalog = { path = "../../../../frontends/datalog/facade/cq-datalog" }
+mini-linq = { path = "../../../../distributions/mini-linq" }
+cq-storage = { path = "../../../../runtime/cq-storage" }
+cq-gpu-sequence = { path = "../../sequence" }
+cq-sequence-rewrites = { path = "../../../../extensions/sequence-rewrites" }
+cq-gpu-sequence-runtime = { path = "../../sequence-runtime" }
+cq-gpu-runtime = { path = "../../printer-runtime" }
+gpu-datalog-runtime = { path = "../../datalog-runtime" }
+gpu-compress = { path = "../../compress" }
+gpu-compress-host = { path = "../../compress-host" }
+cq-word = { path = "../../../../runtime/cq-word" }
+cq-datalog-canonical = { path = "../../../../frontends/datalog/passes/canonical" }
+cuda-device.workspace = true
+cuda-core.workspace = true
+cuda-host.workspace = true

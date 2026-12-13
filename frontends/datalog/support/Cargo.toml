@@ -1,0 +1,12 @@
+[package]
+name = "cq-datalog-support"
+version = "0.0.0"
+edition.workspace = true
+rust-version = "1.85.1"
+license.workspace = true
+
+[dependencies]
+cq-syntax.workspace = true
+proc-macro2.workspace = true
+quote.workspace = true
+syn.workspace = true

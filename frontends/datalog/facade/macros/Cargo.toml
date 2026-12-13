@@ -1,0 +1,39 @@
+[package]
+name = "cq-datalog-macros"
+version = "0.0.0"
+edition.workspace = true
+rust-version = "1.85.1"
+license.workspace = true
+publish = false
+
+[lib]
+proc-macro = true
+
+[features]
+hoist-invariants = ["cq-datalog-configuration/hoist-invariants"]
+phase-timing = ["cq-datalog-configuration/phase-timing"]
+planner-calibration = ["cq-datalog-print-rounds/planner-calibration"]
+
+[dependencies]
+cq-datalog-configuration.workspace = true
+cq-lang-datalog-source.workspace = true
+cq-lang-datalog-strata.workspace = true
+cq-lang-datalog-incremental.workspace = true
+cq-lang-datalog-storage.workspace = true
+cq-lang-datalog-round.workspace = true
+cq-datalog-storage.workspace = true
+cq-datalog-fork.workspace = true
+cq-datalog-print-rounds.workspace = true
+cq-stage.workspace = true
+cq-lang-physical.workspace = true
+cq-rewrite-passes.workspace = true
+proc-macro2.workspace = true
+quote.workspace = true
+syn.workspace = true
+
+[dev-dependencies]
+cq-datalog-stratify.workspace = true
+cq-datalog-specialize.workspace = true
+cq-datalog-incremental.workspace = true
+cq-cost-model = { path = "../../../../planning/planners/model", version = "0.1.0" }
+cq-cost = { path = "../../../../planning/planners/cost" }

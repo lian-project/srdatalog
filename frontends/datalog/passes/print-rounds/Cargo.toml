@@ -1,0 +1,19 @@
+[package]
+name = "cq-datalog-print-rounds"
+version = "0.0.0"
+edition.workspace = true
+rust-version = "1.85.1"
+license.workspace = true
+publish = false
+
+[features]
+planner-calibration = ["cq-datalog-print/planner-calibration"]
+
+[dependencies]
+cq-lang-datalog-round.workspace = true
+cq-datalog-print.workspace = true
+syn.workspace = true
+
+[package.metadata.cq]
+source = "cq-lang-datalog-round"
+target = "rust"

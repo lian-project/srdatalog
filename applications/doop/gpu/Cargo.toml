@@ -1,0 +1,33 @@
+[package]
+workspace = "../../../backends/gpu"
+name = "doop-gpu"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+# Hand-written rule holes in `src/manual.rs` replace the generated ones.
+manual-joins = []
+# Capture the generated (not manual) plan's inputs and candidate counts.
+capture-joins = ["dep:serde_json"]
+
+[dependencies]
+serde_json = { workspace = true, optional = true }
+bench-check = { path = "../../../testkit/bench-check" }
+doop-shared = { path = "../shared" }
+doop-mini = { path = "../engines/mini" }
+cq-datalog = { path = "../../../frontends/datalog/facade/cq-datalog" }
+cq-datalog-canonical = { path = "../../../frontends/datalog/passes/canonical" }
+mini-linq = { path = "../../../distributions/mini-linq" }
+cq-storage = { path = "../../../runtime/cq-storage" }
+cq-gpu-datalog = { path = "../../../backends/gpu/datalog/facade" }
+cq-gpu-sequence = { path = "../../../backends/gpu/sequence" }
+cq-sequence-rewrites = { path = "../../../extensions/sequence-rewrites" }
+cq-gpu-sequence-runtime = { path = "../../../backends/gpu/sequence-runtime" }
+cq-gpu-runtime = { path = "../../../backends/gpu/printer-runtime" }
+gpu-datalog-runtime = { path = "../../../backends/gpu/datalog-runtime" }
+gpu-compress = { path = "../../../backends/gpu/compress" }
+gpu-compress-host = { path = "../../../backends/gpu/compress-host" }
+cuda-device.workspace = true
+cuda-core.workspace = true
+cuda-host.workspace = true

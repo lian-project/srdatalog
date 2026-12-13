@@ -1,0 +1,19 @@
+[package]
+name = "polonius-plans"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85.1"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+proc-macro = true
+
+[dependencies]
+cq-stage = { path = "../../../compiler/cq-stage" }
+cq-planning = { path = "../../../planning/cq-planning" }
+cq-lang-vo = { path = "../../../languages/cq-lang-vo", default-features = false }
+cq-lang-datalog-round = { path = "../../../frontends/datalog/languages/dl-round" }
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", features = ["extra-traits", "full", "visit", "visit-mut"] }

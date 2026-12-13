@@ -1,0 +1,172 @@
+//! Named pipeline adapters for checked GPU Datalog realization.
+use proc_macro::TokenStream;
+
+#[proc_macro]
+pub fn device_storage(input: TokenStream) -> TokenStream {
+    cq_stage::rewrite::<cq_lang_datalog_storage::Program>(
+        input.into(),
+        cq_gpu_datalog_core::storage::compile_with,
+    )
+    .into()
+}
+
+/// `print_rounds(frontier("rule@delta", "rule@delta" => passes, ...), split("rule@delta", ...), share("rule@delta", ...), manual("rule@delta" => path["read", ...], ...), observe("rule@delta" => path, ...), recursion(sweep))`.
+/// Each section is optional. `frontier` selects the generated GPU frontier plan
+/// (two passes unless `=> passes`, at least two) and cannot replace a manual
+/// version. Observers may accompany either. A manual hook lists the hole inputs
+/// it takes, in its parameter order, as read descriptions (`delta R`,
+/// `R[columns]`, `keys R`; the scan first): the printer binds them by description
+/// and rejects a missing or undeclared input.
+/// `recursion(sweep)` evaluates every linear-recursion stratum by per-key sweep.
+/// `split` lists the versions whose generated terminal splits its first-level
+/// and terminal expansions over the grid (GPU-LevelSplit, GPU-OutputSplit).
+/// `share`, when present (it may be empty), lists the only versions whose
+/// generated dispatch keeps its expansion pool (GPU-ExpansionShare); every
+/// other generated version keeps none. Without it every version keeps the
+/// recorded share.
+#[proc_macro]
+pub fn print_rounds(input: TokenStream) -> TokenStream {
+    cq_stage::pass::<cq_lang_datalog_round::Program, syn::Expr>(input.into(), |source, args| {
+        cq_gpu_datalog_core::print::compile_with(source, &hooks(args)?)
+    })
+    .into()
+}
+
+fn hooks(args: proc_macro2::TokenStream) -> syn::Result<cq_gpu_datalog_core::print::HoleHooks> {
+    use syn::parse::{ParseStream, Parser};
+    let parse = |input: ParseStream| {
+        let mut hooks = cq_gpu_datalog_core::print::HoleHooks::default();
+        while !input.is_empty() {
+            let name: syn::Ident = input.parse()?;
+            if name == "recursion" {
+                let content;
+                syn::parenthesized!(content in input);
+                let strategy: syn::Ident = content.parse()?;
+                if strategy != "sweep" || !content.is_empty() {
+                    return Err(syn::Error::new_spanned(strategy, "expected recursion(sweep)"));
+                }
+                hooks.sweep = true;
+                if !input.is_empty() {
+                    input.parse::<syn::Token![,]>()?;
+                }
+                continue;
+            }
+            if name != "frontier" && name != "manual" && name != "observe" && name != "split" && name != "share" {
+                return Err(syn::Error::new_spanned(name, "expected frontier(...), split(...), share(...), manual(...), observe(...) or recursion(sweep)"));
+            }
+            let content;
+            syn::parenthesized!(content in input);
+            if name == "share" {
+                hooks.share.get_or_insert_with(Default::default);
+            }
+            while !content.is_empty() {
+                let label: syn::LitStr = content.parse()?;
+                let key = label.value();
+                let duplicate = if name == "split" {
+                    !hooks.split.insert(key)
+                } else if name == "share" {
+                    !hooks.share.as_mut().expect("the share section is recorded").insert(key)
+                } else if name == "frontier" {
+                    let passes = if content.peek(syn::Token![=>]) {
+                        content.parse::<syn::Token![=>]>()?;
+                        let passes: syn::LitInt = content.parse()?;
+                        let value: u32 = passes.base10_parse()?;
+                        if value < 2 {
+                            return Err(syn::Error::new_spanned(passes, "a frontier needs at least two passes"));
+                        }
+                        value
+                    } else {
+                        2
+                    };
+                    hooks.frontier.insert(key, passes).is_some()
+                } else {
+                    content.parse::<syn::Token![=>]>()?;
+                    let path: syn::Path = content.parse()?;
+                    if name == "manual" {
+                        let list;
+                        syn::bracketed!(list in content);
+                        let reads = syn::punctuated::Punctuated::<syn::LitStr, syn::Token![,]>::parse_terminated(&list)?
+                            .iter()
+                            .map(syn::LitStr::value)
+                            .collect();
+                        let hook = cq_gpu_datalog_core::print::ManualHook { path, reads };
+                        hooks.manual.insert(key, hook).is_some()
+                    } else {
+                        hooks.observe.insert(key, path).is_some()
+                    }
+                };
+                if duplicate {
+                    let message = format!("duplicate {name} label `{}`", label.value());
+                    return Err(syn::Error::new_spanned(label, message));
+                }
+                if !content.is_empty() {
+                    content.parse::<syn::Token![,]>()?;
+                }
+            }
+            if !input.is_empty() {
+                input.parse::<syn::Token![,]>()?;
+            }
+        }
+        Ok(hooks)
+    };
+    parse.parse2(args)
+}
+
+#[proc_macro]
+pub fn bind_inputs(input: TokenStream) -> TokenStream {
+    cq_stage::Structures::<cq_lang_structures::physical::Program, cq_lang_structures::Program>::rewrite(
+        input.into(),
+        |physical: &cq_lang_structures::physical::Program, source: &cq_lang_structures::Program, args| {
+            let target = cq_gpu_datalog_core::bind_inputs(physical, source, args)?;
+            Ok((physical.clone(), target))
+        },
+    )
+    .into()
+}
+
+#[proc_macro]
+pub fn bind_round(input: TokenStream) -> TokenStream {
+    cq_stage::rewrite::<cq_lang_datalog_round::Program>(
+        input.into(),
+        cq_gpu_datalog_core::bindings::compile_with,
+    )
+    .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::hooks;
+
+    #[test]
+    fn frontier_labels_are_bare_strings_with_optional_passes_and_can_be_observed() {
+        let parsed = hooks(r#"observe("A@0" => watch), frontier("A@0", "B@seed" => 3,)"#.parse().unwrap()).unwrap();
+        assert_eq!(parsed.frontier.len(), 2);
+        assert!(parsed.frontier.get("A@0") == Some(&2) && parsed.observe.contains_key("A@0"));
+        assert_eq!(parsed.frontier.get("B@seed"), Some(&3));
+        assert!(hooks(r#"frontier("A@0" => watch)"#.parse().unwrap()).is_err());
+        assert!(hooks(r#"frontier("A@0" => 1)"#.parse().unwrap()).is_err());
+    }
+
+    #[test]
+    fn rejects_duplicate_frontier_labels_across_sections() {
+        let error = hooks(r#"frontier("A@0"), frontier("A@0")"#.parse().unwrap()).err().unwrap();
+        assert!(error.to_string().contains("duplicate frontier label `A@0`"));
+    }
+
+    #[test]
+    fn an_empty_share_section_shares_nothing_and_no_section_leaves_the_recorded_share() {
+        assert!(hooks(r#"split("A@0")"#.parse().unwrap()).unwrap().share.is_none());
+        assert!(hooks("share()".parse().unwrap()).unwrap().share.is_some_and(|share| share.is_empty()));
+        let parsed = hooks(r#"recursion(sweep), share("A@0", "B@seed")"#.parse().unwrap()).unwrap();
+        assert!(parsed.sweep && parsed.share.is_some_and(|share| share.len() == 2 && share.contains("B@seed")));
+        let error = hooks(r#"share("A@0"), share("A@0")"#.parse().unwrap()).err().unwrap();
+        assert!(error.to_string().contains("duplicate share label `A@0`"));
+    }
+
+    #[test]
+    fn manual_hooks_declare_their_inputs_in_parameter_order() {
+        let parsed = hooks(r#"manual("A@0" => my::hole["delta A", "E[1, 0]"])"#.parse().unwrap()).unwrap();
+        assert_eq!(parsed.manual["A@0"].reads, ["delta A", "E[1, 0]"]);
+        assert!(hooks(r#"manual("A@0" => my::hole)"#.parse().unwrap()).is_err());
+    }
+}

@@ -1,0 +1,32 @@
+[package]
+workspace = "../../../backends/gpu"
+name = "ddisasm-full-gpu"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+shared-filters = ["dep:cq-cost", "dep:cq-cost-model", "dep:syn", "dep:serde_json"]
+shared-filters-force = []
+
+[build-dependencies]
+cq-cost-model = { path = "../../../planning/planners/model", version = "0.1.0", optional = true }
+cq-cost = { path = "../../../planning/planners/cost", optional = true }
+serde_json = { workspace = true, optional = true }
+syn = { version = "2", optional = true }
+
+[dependencies]
+datalog-ddisasm-full = { path = "..", default-features = false }
+cq-datalog = { path = "../../../frontends/datalog/facade/cq-datalog" }
+cq-datalog-canonical = { path = "../../../frontends/datalog/passes/canonical" }
+mini-linq = { path = "../../../distributions/mini-linq" }
+cq-storage = { path = "../../../runtime/cq-storage" }
+cq-gpu-datalog = { path = "../../../backends/gpu/datalog/facade" }
+cq-gpu-sequence = { path = "../../../backends/gpu/sequence" }
+cq-sequence-rewrites = { path = "../../../extensions/sequence-rewrites" }
+cq-gpu-sequence-runtime = { path = "../../../backends/gpu/sequence-runtime" }
+cq-gpu-runtime = { path = "../../../backends/gpu/printer-runtime" }
+gpu-datalog-runtime = { path = "../../../backends/gpu/datalog-runtime" }
+cuda-device.workspace = true
+cuda-core.workspace = true
+cuda-host.workspace = true

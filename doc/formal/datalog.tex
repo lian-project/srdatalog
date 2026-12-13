@@ -162,7 +162,13 @@ $\mathrm{local\_predicates}(\mathrm{body})$
 ordering uses; one source of truth) that are written (not implied domains),
 have nonempty targets, have every target a top-level positive atom, and whose
 every \code{Term::Closed} parameter is closed (transparent, naming no rule
-variable: the test applied to view constants). These are the \emph{hoisted
+variable: the test applied to view constants), and each of whose targets is
+read as a non-delta occurrence by some step variant: the rule has a changing
+occurrence other than that target. A target that is the rule's only changing
+occurrence is always the delta scan of the step version; there the predicate
+is a per-row test on fresh rows (H-FilterRank applies it on the scan) and a
+view would only add per-round maintenance, so the predicate stays in the
+body. These are the \emph{hoisted
 predicates}. The predicates $P_i$ of the atom at body position $i$ are the
 hoisted predicates whose targets contain $i$, in body order, each renamed by
 $\rho_i$ from rule variables to the view's argument names (the name at the
@@ -1159,7 +1165,7 @@ the largest preoptimization CGU share remained above $51\%$, compile wall/CPU
 time increased, and unchanged runtime was not established. The experimental
 terminal was removed; the ordinary pull terminal remains the default.
 Full measurements are recorded in
-\code{features/datalog/doop/codegen-evidence.json}.
+\code{applications/doop/codegen-evidence.json}.
 \paragraph{Rewrite check.} Check both contracts and preserve Storage exactly.
 The target may change checked execution records, timing and each hole's CQ
 sub-pipeline independently; it must retain the typed terminal registry, context
@@ -1542,7 +1548,7 @@ Ascent as full tuple sets on cassandra, avrora, lusearch, xalan, tomcat, and
 zxing, for sequential/parallel aHash and Fx and parallel Ascent (30 complete
 application/engine comparisons). Build statistics, all CGU sizes, commands,
 and all 24 raw timing samples are retained in
-\code{features/datalog/doop/codegen-evidence.json}.
+\code{applications/doop/codegen-evidence.json}.
 
 \paragraph{Default and alternative hash-provider selection.}
 Datalog directly records unkeyed Fx providers for Storage's native layout
@@ -2177,7 +2183,7 @@ All 26 output relations matched sequential Ascent as full tuple sets for
 both Fx configurations on every application (12 configuration/application
 checks, not cardinality-only comparisons).
 The reproducible runner and all 72 raw samples are
-\code{features/datalog-parallel/doop/hash\_sweep.py} and
+\code{applications/doop/parallel/hash\_sweep.py} and
 \code{hasher-samples.csv}; \code{hasher-summary.csv} retains full precision.
 
 The sequential oracle's \code{bench --engine both} warms both implementations
@@ -2203,9 +2209,9 @@ nonlinear TC & 512 & 77263.500 & 51439.500 & 1.502\\
 Short reach-chain results are mixed, including a 5.5\% slowdown at 1024 nodes;
 the result is not a universal microbenchmark improvement. The full 14-fixture
 table, including random reach and same-generation cases, is retained in
-\code{features/datalog/oracle/hasher-summary.tsv}. Machine/protocol details,
+\code{applications/oracle/hasher-summary.tsv}. Machine/protocol details,
 binary hashes, exactness markers and expansion hashes are recorded in
-\code{features/datalog-parallel/doop/hasher-evidence.json}.
+\code{applications/doop/parallel/hasher-evidence.json}.
 
 The pre-discharge expanded Fx engines in this measurement each recorded 385
 Fx provider sites: 124 native layout maps, 32 EDB canonical sets, 71 IDB seen
@@ -2232,7 +2238,7 @@ the default reach example,
 execution-test expansion and DOOP engine expansion are byte-identical
 (13\,364, 835\,398 and 5\,128\,081 bytes respectively).
 
-\paragraph{Crate layout (inside \code{features/datalog}).}
+\paragraph{Crate layout (inside \code{frontends/datalog}).}
 \begin{center}
 \begin{tabular}{ll}
 \toprule
@@ -2266,7 +2272,7 @@ Pass libraries depend on their endpoint languages and required public support.
 The facade owns defaults, configuration and macro re-exports.
 The configuration library imports the CQ default-queue helper from the fork
 producer; the generic CQ configuration and stage protocol remain unchanged.
-The \code{features/datalog-parallel} packages own all parallel-specific execution
+The \code{backends/parallel} packages own all parallel-specific execution
 and printing code while sharing the root development workspace for build reuse.
 There are no compatibility
 aliases for the replaced monolithic language or hard-coded resume macros.

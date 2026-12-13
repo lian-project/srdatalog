@@ -1,0 +1,42 @@
+
+[package]
+name = "cq-datalog-parallel"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+description = "Checked sharded Datalog execution extension"
+
+[lib]
+proc-macro = true
+
+[features]
+default = []
+counters = ["cq-datalog/counters", "cq-storage/counters"]
+phase-timing = ["cq-datalog/phase-timing"]
+hole-timing = ["cq-datalog-rayon-print/hole-timing"]
+planner-calibration = ["cq-datalog/planner-calibration", "cq-storage/planner-calibration", "cq-datalog-rayon-print/planner-calibration"]
+
+[dependencies]
+cq-stage = { version = "0.1.0", path = "../../compiler/cq-stage" }
+cq-lang-datalog-round = { path = "../../frontends/datalog/languages/dl-round" }
+cq-datalog-partition = { path = "partition" }
+cq-datalog-rayon-print = { path = "print" }
+syn = { version = "2", features = ["full"] }
+
+[dev-dependencies]
+cq-datalog-schedule = { path = "../../frontends/datalog/passes/schedule" }
+cq-datalog-hasher = { path = "../../frontends/datalog/passes/hasher" }
+cq-datalog-parallel-runtime = { path = "runtime" }
+cq-datalog = { path = "../../frontends/datalog/facade/cq-datalog" }
+mini-linq = { version = "0.1.0", path = "../../distributions/mini-linq" }
+cq-storage = { version = "0.1.0", path = "../../runtime/cq-storage" }
+ascent = { version = "0.8", default-features = false, features = ["par"] }
+rayon = "1"
+cq-datalog-testkit = { path = "../../frontends/datalog/testkit" }
+cq-datalog-test-passes = { path = "../../frontends/datalog/test-passes" }
+cq-datalog-parallel-test-passes = { path = "test-passes" }
+
+[[test]]
+name = "counters"
+required-features = ["counters"]

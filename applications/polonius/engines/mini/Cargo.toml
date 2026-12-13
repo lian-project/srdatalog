@@ -1,0 +1,41 @@
+[package]
+name = "polonius-mini"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85.1"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[features]
+phase-timing = ["cq-datalog/phase-timing"]
+# polonius-calibrate: completed-run calibration of a program variant (cq-cost).
+calibration = [
+    "cq-datalog/planner-calibration",
+    "dep:cq-cost", "dep:cq-cost-model", "dep:cq-load", "dep:cq-syntax", "dep:cq-evidence",
+    "dep:syn", "dep:quote", "dep:serde_json", "dep:sha2",
+]
+
+[dependencies]
+polonius-shared = { path = "../../shared" }
+cq-datalog = { path = "../../../../frontends/datalog/facade/cq-datalog" }
+mini-linq = { path = "../../../../distributions/mini-linq" }
+cq-storage = { path = "../../../../runtime/cq-storage" }
+polonius-plans = { path = "../../plans" }
+cq-cost-model = { path = "../../../../planning/planners/model", version = "0.1.0", optional = true }
+cq-cost = { path = "../../../../planning/planners/cost", optional = true }
+cq-load = { workspace = true, optional = true }
+cq-syntax = { workspace = true, optional = true }
+cq-evidence = { workspace = true, optional = true }
+syn = { workspace = true, optional = true }
+quote = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+sha2 = { version = "0.10", optional = true }
+
+[[bin]]
+name = "polonius-mini"
+path = "src/main.rs"
+
+[[bin]]
+name = "polonius-calibrate"
+path = "src/bin/polonius-calibrate.rs"
+required-features = ["calibration"]

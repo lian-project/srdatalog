@@ -1,0 +1,21 @@
+[package]
+name = "cq-lang-datalog-round"
+version = "0.0.0"
+edition.workspace = true
+rust-version = "1.85.1"
+license.workspace = true
+publish = false
+
+[dependencies]
+cq-datalog-support.workspace = true
+cq-lang-datalog-storage.workspace = true
+cq-lang-cq.workspace = true
+cq-lang-ix.workspace = true
+cq-lang-vo.workspace = true
+cq-planning.workspace = true
+cq-stage.workspace = true
+cq-syntax.workspace = true
+cq-evidence.workspace = true
+proc-macro2.workspace = true
+quote.workspace = true
+syn.workspace = true

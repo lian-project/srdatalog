@@ -1,0 +1,16 @@
+[package]
+name = "srd-doop-harness"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+planner-calibration = ["dep:cq-cost", "dep:cq-cost-model", "cq-cost/planner-calibration", "dep:cq-evidence"]
+
+[dependencies]
+bench-check = { path = "../../../../testkit/bench-check" }
+srd-doop-shared = { path = "../../srd" }
+serde_json = "1"
+cq-cost-model = { path = "../../../../planning/planners/model", version = "0.1.0", optional = true }
+cq-cost = { path = "../../../../planning/planners/cost", optional = true }
+cq-evidence = { workspace = true, optional = true }

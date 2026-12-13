@@ -1,0 +1,29 @@
+[package]
+name = "datalog-ddisasm-full"
+version = "0.1.0"
+edition.workspace = true
+rust-version = "1.85.1"
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "ddisasm-full"
+path = "src/main.rs"
+
+[features]
+default = ["par"]
+# Sharded rayon CPU engine (`engine::run_par`).
+par = ["dep:cq-datalog-parallel", "dep:cq-datalog-parallel-runtime", "dep:rayon"]
+# Sequential default-pipeline CPU engine (`engine::run_seq`).
+seq = []
+phase-timing = ["cq-datalog/phase-timing"]
+hole-timing = ["cq-datalog-parallel?/hole-timing"]
+
+[dependencies]
+cq-datalog.workspace = true
+mini-linq.workspace = true
+cq-storage.workspace = true
+cq-word.workspace = true
+cq-datalog-parallel = { path = "../../backends/parallel", optional = true }
+cq-datalog-parallel-runtime = { path = "../../backends/parallel/runtime", optional = true }
+rayon = { version = "1", optional = true }

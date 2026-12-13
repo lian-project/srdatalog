@@ -1,0 +1,278 @@
+//! File acquisition belongs to this explicit front end, never a compiler printer.
+use cq_cost::{cost, export::{self, CheckInput}};
+use cq_cost_model::record::{self, Configuration, Target};
+use std::collections::BTreeMap;
+use cq_cost::artifacts::publish;
+use std::path::Path;
+
+const USAGE: &str = "cq-cost export --language cq|datalog --source INPUT --compiler-hash sha256:HEX --out plans.json\n  [--target cpu|cpu-par|gpu]                            (default cpu)\n  [--plan-options 'order(...)']                        (CPU CQ compilation only)\n  [--cq NORMAL.cq --vo CHECKED.vo]                      (consumed backend-neutral CQ)\n  [--round CHECKED.round --cq HOLE0.cq --vo HOLE0.vo ...] (consumed target Datalog)\n\nEach consumed valuation requires its separately recorded normalized CQ, in the\nsame hole order. Without checked records, compile the common CPU route once\nusing the production parsers/passes. Non-CPU targets require consumed records.\nCQ VO is backend-neutral; Datalog targets must agree with recorded device,\nbatch and parallel execution facts. No dataset is opened and no cost/advice is\ngenerated. Evidence is the source's separate declared_evidence attachment, not\nplan evidence. The compiler hash is the caller's build identity; retain\ninput_hash and full Identity for later check_against. A self-hash is not\nauthentication.";
+
+type Result<T, E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+
+fn run() -> Result<()> {
+    let mut args = std::env::args().skip(1);
+    let Some(command) = args.next() else { return Err(USAGE.into()); };
+    if command == "--help" || command == "-h" {
+        println!("{USAGE}\n\ncq-cost check --plans plans.json\ncq-cost advise --plans plans.json --evidence evidence.json --target cpu|cpu-par|gpu --out costs.json --advice orders.dl\n  [--partial-reads rows|distinct]                      (default rows: a sub-atom read visits one frame per row;\n                                                         distinct declares that the adopting target enumerates each key once)\n  [--phased N]                                         (default 1: the most occurrences a candidate reads in phases;\n                                                         0 searches atom orders only)\ncq-cost bound --plans plans.json --evidence evidence.json --out bounds.json\n  Structural upper bounds of every derived Datalog relation from exact input facts; a worst case, not an estimate.");
+        println!("cq-cost profile --plans plans.json --evidence evidence.json [--observed observed.json] [--calibrated facts.json] --out profile.json [--into profile0.json]\n  Add one example to a profile: what a completed run produced, beside the structural bounds of the same dataset.\n  --calibrated: the degree facts that run measured (the facts a calibrated run writes); advise --profile carries\n  them to a dataset it holds none of and plans its variable orders from them.\ncq-cost advise ... --profile profile.json\n  Read derived relations the evidence does not bind through estimates: this dataset's structural bound times the\n  profile's median observed/bound ratio. Decisions that rest on an estimate are marked predicted.");
+        println!("cq-cost orders --plans plans.json --evidence facts.json [--advice orders.dl] [--requests requests.json]\n  Plan every rule as a variable order from the evidence's degree facts and print the directives production accepts;\n  --requests lists the degree facts planning this program asks for (a calibrated run collects them).");
+        return Ok(());
+    }
+    if command == "check" {
+        if args.next().as_deref() != Some("--plans") {
+            return Err("usage: cq-cost check --plans plans.json".into());
+        }
+        let path = args.next().ok_or("missing --plans path")?;
+        if args.next().is_some() {
+            return Err("unexpected check option".into());
+        }
+        let record = record::from_stored(&std::fs::read_to_string(path)?)?;
+        record.check()?;
+        println!("{}", record.input_hash);
+        return Ok(());
+    }
+    if command == "advise" { return advise(args); }
+    if command == "bound" { return bound(args); }
+    if command == "profile" { return profile(args); }
+    if command == "orders" { return orders(args); }
+    if command != "export" { return Err(format!("expected export, check, advise, orders, bound or profile\n{USAGE}").into()); }
+    let mut flags = BTreeMap::new();
+    let mut vos = Vec::new();
+    let mut cqs = Vec::new();
+    while let Some(flag) = args.next() {
+        if !matches!(flag.as_str(), "--language" | "--target" | "--source" | "--compiler-hash" | "--out" | "--plan-options" | "--round" | "--cq" | "--vo") {
+            return Err(format!("unknown export option {flag}").into());
+        }
+        let value = args.next().ok_or_else(|| format!("missing value for {flag}"))?;
+        if flag == "--vo" { vos.push(value); }
+        else if flag == "--cq" { cqs.push(value); }
+        else if flags.insert(flag.clone(), value).is_some() { return Err(format!("duplicate {flag}").into()); }
+    }
+    let required = |flag: &str| -> Result<&str> {
+        flags.get(flag).map(String::as_str).ok_or_else(|| format!("missing {flag}\n{USAGE}").into())
+    };
+    let language = required("--language")?;
+    let target = match flags.get("--target").map(String::as_str).unwrap_or("cpu") {
+        "cpu" => Target::Cpu,
+        "cpu-par" => Target::CpuPar,
+        "gpu" => Target::Gpu,
+        _ => return Err("--target must be cpu, cpu-par or gpu".into()),
+    };
+    let source = std::fs::read_to_string(required("--source")?)?;
+    let compiler_hash = required("--compiler-hash")?.to_owned();
+    let out = required("--out")?;
+    let options_text = flags.get("--plan-options").map(String::as_str).unwrap_or("");
+    if cqs.len() != vos.len() { return Err("each --vo requires one separately recorded --cq".into()); }
+    let plans = cqs.iter().zip(&vos).map(|(cq, vo)| -> Result<_> {
+        let normal = syn::parse_str(&std::fs::read_to_string(cq)?)?;
+        let valuation = syn::parse::Parser::parse_str(
+            |input: syn::parse::ParseStream| cq_lang_vo::Program::parse(input, &normal),
+            &std::fs::read_to_string(vo)?,
+        )?;
+        Ok((normal, valuation))
+    }).collect::<Result<Vec<_>>>()?;
+    let consumed = !plans.is_empty() || flags.contains_key("--round");
+    if consumed && flags.contains_key("--plan-options") {
+        return Err("consumed records cannot also request a new plan".into());
+    }
+    let configuration = Configuration {
+        compiler_hash, target,
+        invocation: if consumed { format!("cq-cost export {language}: consumed checked records") }
+            else { format!("cq-cost export {language}: production CPU default route; plan({options_text})") },
+    };
+    let record = match language {
+        "cq" => {
+            if flags.contains_key("--round") { return Err("--round is Datalog-only".into()); }
+            if consumed {
+                if plans.len() != 1 { return Err("CQ export requires exactly one --vo".into()); }
+                export::export_cq(&source, &plans[0].0, &plans[0].1, configuration)?
+            } else {
+                let options = syn::parse_str(options_text)?;
+                export::compile_cq(&source, &options, configuration)?
+            }
+        }
+        "datalog" => {
+            if flags.contains_key("--plan-options") { return Err("Datalog advice must be supplied in consumed checked records".into()); }
+            if consumed {
+                let path = required("--round")?;
+                let round = syn::parse_str(&std::fs::read_to_string(path)?)?;
+                export::export_datalog(&source, &round, &plans, configuration)?
+            } else {
+                export::compile_datalog(&source, configuration)?
+            }
+        }
+        _ => return Err("--language must be cq or datalog".into()),
+    };
+    // Validate completely in memory before opening the output. Rename publishes
+    // either the complete document or nothing, even after an interrupted write.
+    record.check()?;
+    let json = record.to_stored()?;
+    publish(Path::new(out), json.as_bytes())?;
+    println!("{}", record.input_hash);
+    Ok(())
+}
+
+fn advise(mut args: impl Iterator<Item = String>) -> Result<()> {
+    let mut flags = BTreeMap::new();
+    while let Some(flag) = args.next() {
+        if !matches!(flag.as_str(), "--plans" | "--evidence" | "--target" | "--out" | "--advice" | "--expected-input-hash" | "--partial-reads" | "--phased" | "--profile") {
+            return Err(format!("unknown advise option {flag}").into());
+        }
+        let value = args.next().ok_or_else(|| format!("missing value for {flag}"))?;
+        if flags.insert(flag.clone(), value).is_some() { return Err(format!("duplicate {flag}").into()); }
+    }
+    let required = |flag: &str| -> Result<&str> {
+        flags.get(flag).map(String::as_str).ok_or_else(|| format!("missing {flag}").into())
+    };
+    // analyze establishes the complete compiler-record contract once.
+    let input = record::from_stored(&std::fs::read_to_string(required("--plans")?)?)?;
+    if flags.get("--expected-input-hash").is_some_and(|hash| hash != &input.input_hash) {
+        return Err("planner input differs from --expected-input-hash".into());
+    }
+    let evidence = cq_evidence::parse_bytes(&std::fs::read(required("--evidence")?)?)?;
+    let output = Path::new(required("--out")?);
+    let advice = Path::new(required("--advice")?);
+    let identity = |path: &Path| -> Result<std::path::PathBuf> {
+        if path.exists() { return Ok(path.canonicalize()?); }
+        let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        Ok(parent.canonicalize()?.join(path.file_name().ok_or("output must name a file")?))
+    };
+    let outputs = [identity(output)?, identity(advice)?];
+    if outputs[0] == outputs[1] { return Err("report and advice need distinct output paths".into()); }
+    for flag in ["--plans", "--evidence"] {
+        if outputs.contains(&Path::new(required(flag)?).canonicalize()?) {
+            return Err("advice output would overwrite an input".into());
+        }
+    }
+    let mut space = cq_cost_model::Space::default();
+    if let Some(policy) = flags.get("--partial-reads") { space.partial_reads = policy.parse()?; }
+    if let Some(bound) = flags.get("--phased") {
+        space.phased = bound.parse().map_err(|_| "--phased takes a count of occurrences")?;
+    }
+    let report = match flags.get("--profile") {
+        Some(path) => {
+            let profile: cq_cost_model::estimate::Profile = serde_json::from_slice(&std::fs::read(path)?)?;
+            cost::analyze_predicted(&input, &evidence, required("--target")?, space, &profile)?
+        }
+        None => cost::analyze_with(&input, &evidence, required("--target")?, space)?,
+    };
+    let json = serde_json::to_vec_pretty(&report)?;
+    publish(output, &json)?;
+    publish(advice, report.advice.as_bytes())?;
+    let changed = report.holes.iter().filter(|hole| hole.decision == cq_cost_model::Decision::Changed).count();
+    let unknown = report.holes.iter().filter(|hole| hole.decision == cq_cost_model::Decision::Unknown).count();
+    let predicted = report.holes.iter().filter(|hole| hole.basis == cq_cost_model::Basis::Predicted).count();
+    let measured = report.holes.iter().filter(|hole| hole.basis == cq_cost_model::Basis::Measured).count();
+    println!("dataset={} holes={} changed={changed} unknown={unknown} predicted={predicted} measured={measured}", report.dataset_hash, report.holes.len());
+    if !report.missing_relations.is_empty() {
+        println!("missing estimate inputs: {}", report.missing_relations.iter().map(String::as_str).collect::<Vec<_>>().join("; "));
+    }
+    Ok(())
+}
+
+/// `cq-cost orders`: plan every rule as a variable order from the degree
+/// facts of the evidence, or list the facts planning asks for.
+fn orders(mut args: impl Iterator<Item = String>) -> Result<()> {
+    let mut flags = BTreeMap::new();
+    while let Some(flag) = args.next() {
+        if !matches!(flag.as_str(), "--plans" | "--evidence" | "--target" | "--advice" | "--requests") {
+            return Err(format!("unknown orders option {flag}").into());
+        }
+        let value = args.next().ok_or_else(|| format!("missing value for {flag}"))?;
+        if flags.insert(flag.clone(), value).is_some() { return Err(format!("duplicate {flag}").into()); }
+    }
+    let required = |flag: &str| -> Result<&str> {
+        flags.get(flag).map(String::as_str).ok_or_else(|| format!("missing {flag}").into())
+    };
+    let input = record::from_stored(&std::fs::read_to_string(required("--plans")?)?)?;
+    let evidence = cq_evidence::parse_bytes(&std::fs::read(required("--evidence")?)?)?;
+    let planner = cq_cost_model::variables::Planner::new(&input, &evidence)?;
+    if let Some(path) = flags.get("--requests") {
+        let requests = planner.requests()?;
+        publish(Path::new(path), &serde_json::to_vec_pretty(&requests)?)?;
+        println!("requests={}", requests.len());
+    }
+    if let Some(path) = flags.get("--advice") {
+        use quote::ToTokens;
+        let advised = cost::advice::advise(&planner, required("--target")?)?;
+        let text: String = advised.plans.iter().map(|plan| cost::advice::AdviceList(vec![plan.clone()]).to_token_stream().to_string() + "\n").collect();
+        publish(Path::new(path), text.as_bytes())?;
+        for (hole, reason) in &advised.rejected { eprintln!("hole {hole} keeps its own order: {reason}"); }
+        println!("dataset={} adopted={} rejected={}", evidence.dataset.hash, advised.adopted.len(), advised.rejected.len());
+    }
+    if !flags.contains_key("--requests") && !flags.contains_key("--advice") { return Err("orders needs --advice or --requests".into()); }
+    Ok(())
+}
+
+fn bound(mut args: impl Iterator<Item = String>) -> Result<()> {
+    let mut flags = BTreeMap::new();
+    while let Some(flag) = args.next() {
+        if !matches!(flag.as_str(), "--plans" | "--evidence" | "--out") {
+            return Err(format!("unknown bound option {flag}").into());
+        }
+        let value = args.next().ok_or_else(|| format!("missing value for {flag}"))?;
+        if flags.insert(flag.clone(), value).is_some() { return Err(format!("duplicate {flag}").into()); }
+    }
+    let required = |flag: &str| -> Result<&str> {
+        flags.get(flag).map(String::as_str).ok_or_else(|| format!("missing {flag}").into())
+    };
+    let input = record::from_stored(&std::fs::read_to_string(required("--plans")?)?)?;
+    let evidence = cq_evidence::parse_bytes(&std::fs::read(required("--evidence")?)?)?;
+    let output = Path::new(required("--out")?);
+    for flag in ["--plans", "--evidence"] {
+        if output.exists() && output.canonicalize()? == Path::new(required(flag)?).canonicalize()? {
+            return Err("bound output would overwrite an input".into());
+        }
+    }
+    let report = cost::inferred::analyze(&input, &evidence)?;
+    publish(output, &serde_json::to_vec_pretty(&report)?)?;
+    let unknown = report.relations.iter().filter(|relation| relation.rows.is_none()).count();
+    println!("dataset={} derived={} unknown={unknown}", report.dataset_hash, report.relations.len());
+    Ok(())
+}
+
+fn profile(mut args: impl Iterator<Item = String>) -> Result<()> {
+    use cq_cost_model::estimate;
+    let mut flags = BTreeMap::new();
+    while let Some(flag) = args.next() {
+        if !matches!(flag.as_str(), "--plans" | "--evidence" | "--observed" | "--calibrated" | "--out" | "--into") {
+            return Err(format!("unknown profile option {flag}").into());
+        }
+        let value = args.next().ok_or_else(|| format!("missing value for {flag}"))?;
+        if flags.insert(flag.clone(), value).is_some() { return Err(format!("duplicate {flag}").into()); }
+    }
+    let required = |flag: &str| -> Result<&str> {
+        flags.get(flag).map(String::as_str).ok_or_else(|| format!("missing {flag}").into())
+    };
+    let input = record::from_stored(&std::fs::read_to_string(required("--plans")?)?)?;
+    let evidence = cq_evidence::parse_bytes(&std::fs::read(required("--evidence")?)?)?;
+    if !flags.contains_key("--observed") && !flags.contains_key("--calibrated") { return Err("profile needs --observed or --calibrated".into()); }
+    // An example of degree facts alone observes no relation.
+    let observed: estimate::Observed = match flags.get("--observed") {
+        Some(path) => serde_json::from_slice(&std::fs::read(path)?)?,
+        None => estimate::Observed { schema: estimate::OBSERVED_SCHEMA.into(), program_hash: input.identity.program_hash.clone(),
+            dataset_hash: evidence.dataset.hash.clone(), relations: BTreeMap::new() },
+    };
+    let mut profile = match flags.get("--into") {
+        Some(path) => serde_json::from_slice(&std::fs::read(path)?)?,
+        None => estimate::Profile::new(input.identity.program_hash.clone()),
+    };
+    if profile.program_hash != input.identity.program_hash { return Err("the profile is of another program".into()); }
+    let mut example = cost::estimate::example(&input, &evidence, &observed)?;
+    if let Some(path) = flags.get("--calibrated") {
+        example = estimate::with_degrees(example, &cq_evidence::parse_bytes(&std::fs::read(path)?)?)?;
+    }
+    let (relations, degrees) = (example.relations.len(), example.degrees.len());
+    profile.add(example);
+    publish(Path::new(required("--out")?), &serde_json::to_vec_pretty(&profile)?)?;
+    println!("dataset={} relations={relations} degrees={degrees} examples={}", evidence.dataset.hash, profile.examples.len());
+    Ok(())
+}
+
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("cq-cost: {error}");
+        std::process::exit(1);
+    }
+}

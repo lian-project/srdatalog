@@ -1,0 +1,20 @@
+[package]
+name = "doop-mini-par"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85.1"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[features]
+phase-timing = ["cq-datalog/phase-timing"]
+hole-timing = ["cq-datalog-parallel/hole-timing"]
+
+[dependencies]
+doop-shared = { path = "../../../shared" }
+cq-datalog = { path = "../../../../../frontends/datalog/facade/cq-datalog" }
+mini-linq = { path = "../../../../../distributions/mini-linq" }
+cq-storage = { path = "../../../../../runtime/cq-storage" }
+cq-datalog-parallel = { path = "../../../../../backends/parallel" }
+cq-datalog-parallel-runtime = { path = "../../../../../backends/parallel/runtime" }
+rayon = "1"

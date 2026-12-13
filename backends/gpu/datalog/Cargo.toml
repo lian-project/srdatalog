@@ -1,0 +1,24 @@
+[package]
+name = "cq-gpu-datalog-core"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+cq-lang-datalog-storage = { path = "../../../frontends/datalog/languages/dl-storage" }
+cq-lang-datalog-round = { path = "../../../frontends/datalog/languages/dl-round" }
+cq-datalog-print = { path = "../../../frontends/datalog/print" }
+cq-datalog-support = { path = "../../../frontends/datalog/support" }
+cq-gpu-sequence-core = { path = "../sequence/core" }
+cq-lang-structures = { path = "../../../languages/cq-lang-structures" }
+cq-stage = { path = "../../../compiler/cq-stage" }
+cq-syntax = { path = "../../../foundation/cq-syntax" }
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", features = ["full", "extra-traits", "visit"] }
+
+[dev-dependencies]
+cq-datalog-storage = { path = "../../../frontends/datalog/passes/storage" }
+cq-datalog-fork = { path = "../../../frontends/datalog/passes/fork" }
+cq-datalog-stratify = { path = "../../../frontends/datalog/passes/stratify" }
+cq-datalog-specialize = { path = "../../../frontends/datalog/passes/specialize" }
+cq-datalog-incremental = { path = "../../../frontends/datalog/passes/incremental" }

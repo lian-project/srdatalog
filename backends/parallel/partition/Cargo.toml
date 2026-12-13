@@ -1,0 +1,24 @@
+[package]
+name = "cq-datalog-partition"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+
+[package.metadata.cq]
+source = "cq-lang-datalog-round"
+target = "cq-lang-datalog-round"
+
+[dependencies]
+cq-datalog-support = { path = "../../../frontends/datalog/support" }
+cq-lang-datalog-round = { path = "../../../frontends/datalog/languages/dl-round" }
+proc-macro2 = "1"
+syn = { version = "2", features = ["full", "extra-traits"] }
+quote = "1"
+cq-stage = { version = "0.1.0", path = "../../../compiler/cq-stage" }
+
+[dev-dependencies]
+cq-datalog-stratify = { path = "../../../frontends/datalog/passes/stratify" }
+cq-datalog-incremental = { path = "../../../frontends/datalog/passes/incremental" }
+cq-datalog-storage = { path = "../../../frontends/datalog/passes/storage" }
+cq-datalog-fork = { path = "../../../frontends/datalog/passes/fork" }

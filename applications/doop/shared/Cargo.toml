@@ -1,0 +1,20 @@
+[package]
+name = "doop-shared"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85.1"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[features]
+# Completed-run calibration (cq-cost): symbols take part in degree statistics by their code.
+planner-calibration = ["cq-storage/planner-calibration"]
+
+[dependencies]
+bench-check = { path = "../../../testkit/bench-check" }
+ahash = "0.8"
+cq-storage = { path = "../../../runtime/cq-storage" }
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"

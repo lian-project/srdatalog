@@ -1,0 +1,25 @@
+[package]
+workspace = "../../../backends/gpu"
+name = "polonius-gpu"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+polonius-shared = { path = "../shared" }
+polonius-mini = { path = "../engines/mini" }
+cq-datalog = { path = "../../../frontends/datalog/facade/cq-datalog" }
+cq-datalog-canonical = { path = "../../../frontends/datalog/passes/canonical" }
+cq-datalog-schedule = { path = "../../../frontends/datalog/passes/schedule" }
+mini-linq = { path = "../../../distributions/mini-linq" }
+cq-storage = { path = "../../../runtime/cq-storage" }
+cq-gpu-datalog = { path = "../../../backends/gpu/datalog/facade" }
+cq-gpu-sequence = { path = "../../../backends/gpu/sequence" }
+cq-sequence-rewrites = { path = "../../../extensions/sequence-rewrites" }
+cq-gpu-sequence-runtime = { path = "../../../backends/gpu/sequence-runtime" }
+cq-gpu-runtime = { path = "../../../backends/gpu/printer-runtime" }
+gpu-datalog-runtime = { path = "../../../backends/gpu/datalog-runtime" }
+cuda-device.workspace = true
+cuda-core.workspace = true
+cuda-host.workspace = true
+polonius-plans = { path = "../plans" }

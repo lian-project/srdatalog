@@ -1,0 +1,18 @@
+[package]
+name = "oracle-mini"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[features]
+default = []
+counters = ["oracle-shared/counters", "cq-datalog/counters", "cq-storage/counters"]
+phase-timing = ["cq-datalog/phase-timing"]
+
+[dependencies]
+oracle-shared = { path = "../../shared" }
+cq-datalog = { path = "../../../../frontends/datalog/facade/cq-datalog" }
+mini-linq = { path = "../../../../distributions/mini-linq" }
+cq-storage = { path = "../../../../runtime/cq-storage" }

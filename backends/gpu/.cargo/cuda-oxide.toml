@@ -1,0 +1,6 @@
+backend = "/data/cuda-oxide/cuda-oxide/crates/rustc-codegen-cuda/target/release/librustc_codegen_cuda.so"
+default-arch = "sm_89"
+
+[env]
+# cargo-oxide preserves device codegen and provenance-checks build-time cubin assembly.
+CUDA_OXIDE_MATERIALIZE_CUBIN = "1"

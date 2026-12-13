@@ -1,0 +1,2187 @@
+{
+  "codec": {
+    "dynamic_columns": [
+      "const_value_reg_used.Value",
+      "got_relative_operand.Dest",
+      "jump_table_element_access.TableStart",
+      "jump_table_max.TableEnd",
+      "jump_table_max.TableStart",
+      "jump_table_signed.TableStart",
+      "jump_table_start.Scale",
+      "jump_table_start.TableRef",
+      "jump_table_start.TableStart",
+      "last_value_reg_limit.Steps",
+      "last_value_reg_limit.Value",
+      "range689_elem.end",
+      "range689_elem.from",
+      "range689_elem.x",
+      "range689_src.TableStart2",
+      "range689_src.end",
+      "range689_src.from",
+      "relative_jump_table_entry_candidate.Reference",
+      "relative_jump_table_entry_candidate.Scale",
+      "stack_def_use_live_var_at_block_end.Var_StackPos",
+      "stack_def_use_live_var_used.LiveVar_StackPos",
+      "stack_def_use_live_var_used.Moves",
+      "stack_def_use_live_var_used_in_block.LiveVar_StackPos",
+      "stack_def_use_live_var_used_in_block.Moves",
+      "tls_desc_call.Dest",
+      "tls_get_addr.Dest",
+      "value_reg.Multiplier",
+      "value_reg.Offset",
+      "value_reg.Steps",
+      "value_reg_limit.Value"
+    ],
+    "totals": {
+      "decoded_compares": 17,
+      "interns": 57,
+      "lookups": 14,
+      "matched_stores": 8
+    }
+  },
+  "dropped": [
+    {
+      "head": "arch_cmp_zero_operation",
+      "kind": "false body",
+      "line": 154
+    },
+    {
+      "head": "arch_pc_relative_addr",
+      "kind": "false body",
+      "line": 175
+    },
+    {
+      "head": "arch_store_immediate",
+      "kind": "false body",
+      "line": 189
+    },
+    {
+      "head": "value_reg",
+      "kind": "subsumption",
+      "line": 470
+    },
+    {
+      "head": "value_reg",
+      "kind": "subsumption",
+      "line": 1518
+    },
+    {
+      "head": "value_reg",
+      "kind": "subsumption",
+      "line": 1520
+    },
+    {
+      "head": "value_reg",
+      "kind": "subsumption",
+      "line": 1522
+    }
+  ],
+  "inputs": {
+    "adjusts_stack_in_block": "adjusts_stack_in_block.facts",
+    "after_end": "after_end.facts",
+    "arch_call": "arch.call.facts",
+    "arch_cmp_operation": "arch.cmp_operation.facts",
+    "arch_cmp_zero_operation": "arch.cmp_zero_operation.facts",
+    "arch_condition_flags_reg": "arch.condition_flags_reg.facts",
+    "arch_conditional": "arch.conditional.facts",
+    "arch_extend_load": "arch.extend_load.facts",
+    "arch_extend_reg": "arch.extend_reg.facts",
+    "arch_jump": "arch.jump.facts",
+    "arch_memory_access": "arch.memory_access.facts",
+    "arch_move_reg_imm": "arch.move_reg_imm.facts",
+    "arch_move_reg_reg": "arch.move_reg_reg.facts",
+    "arch_pc_relative_addr": "arch.pc_relative_addr.facts",
+    "arch_reg_arithmetic_operation": "arch.reg_arithmetic_operation.facts",
+    "arch_reg_reg_arithmetic_operation": "arch.reg_reg_arithmetic_operation.facts",
+    "arch_register_size_bytes": "arch.register_size_bytes.facts",
+    "arch_return_reg": "arch.return_reg.facts",
+    "arch_stack_pointer": "arch.stack_pointer.facts",
+    "arch_store_immediate": "arch.store_immediate.facts",
+    "base_address": "base_address.facts",
+    "base_relative_operation": "base_relative_operation.facts",
+    "binary_format": "binary_format.facts",
+    "block": "block.facts",
+    "block_instruction_next": "block_instruction_next.facts",
+    "block_last_instruction": "block_last_instruction.facts",
+    "call_tls_get_addr": "call_tls_get_addr.facts",
+    "cmp_immediate_to_reg": "cmp_immediate_to_reg.facts",
+    "cmp_reg_to_reg": "cmp_reg_to_reg.facts",
+    "code_in_block": "code_in_block.facts",
+    "conditional_jump": "conditional_jump.facts",
+    "data_access": "data_access.facts",
+    "data_segment": "data_segment.facts",
+    "defined_symbol": "defined_symbol.facts",
+    "direct_call": "direct_call.facts",
+    "direct_jump": "direct_jump.facts",
+    "got_reference_pointer": "got_reference_pointer.facts",
+    "got_section": "got_section.facts",
+    "instruction": "instruction.facts",
+    "instruction_displacement_offset": "instruction_displacement_offset.facts",
+    "instruction_get_dest_op": "instruction_get_dest_op.facts",
+    "instruction_get_op": "instruction_get_op.facts",
+    "instruction_get_src_op": "instruction_get_src_op.facts",
+    "instruction_has_relocation": "instruction_has_relocation.facts",
+    "inter_procedural_edge": "inter_procedural_edge.facts",
+    "is_padding": "is_padding.facts",
+    "is_xor_reset": "is_xor_reset.facts",
+    "limit_reg_op": "limit_reg_op.facts",
+    "limit_type_map": "limit_type_map.facts",
+    "loaded_section": "loaded_section.facts",
+    "lsda_callsite_addresses": "lsda_callsite_addresses.facts",
+    "may_fallthrough": "may_fallthrough.facts",
+    "next": "next.facts",
+    "no_return_call_propagated": "no_return_call_propagated.facts",
+    "no_value_reg_limit": "no_value_reg_limit.facts",
+    "op_immediate": "op_immediate.facts",
+    "op_immediate_and_reg": "op_immediate_and_reg.facts",
+    "op_indirect": "op_indirect.facts",
+    "op_indirect_mapped": "op_indirect_mapped.facts",
+    "op_regdirect": "op_regdirect.facts",
+    "op_regdirect_contains_reg": "op_regdirect_contains_reg.facts",
+    "pc_relative_operand": "pc_relative_operand.facts",
+    "possible_rva_operand": "possible_rva_operand.facts",
+    "reg_call": "reg_call.facts",
+    "reg_def_use_block_last_def": "reg_def_use.block_last_def.facts",
+    "reg_def_use_def": "reg_def_use.def.facts",
+    "reg_def_use_defined_in_block": "reg_def_use.defined_in_block.facts",
+    "reg_def_use_flow_def": "reg_def_use.flow_def.facts",
+    "reg_def_use_live_var_def": "reg_def_use.live_var_def.facts",
+    "reg_def_use_ref_in_block": "reg_def_use.ref_in_block.facts",
+    "reg_def_use_return_block_end": "reg_def_use.return_block_end.facts",
+    "reg_def_use_used": "reg_def_use.used.facts",
+    "reg_def_use_used_in_block": "reg_def_use.used_in_block.facts",
+    "reg_jump": "reg_jump.facts",
+    "reg_map": "reg_map.facts",
+    "reg_used_for": "reg_used_for.facts",
+    "register_access": "register_access.facts",
+    "relative_address": "relative_address.facts",
+    "relative_address_start": "relative_address_start.facts",
+    "relocation": "relocation.facts",
+    "relocation_adjustment_total": "relocation_adjustment_total.facts",
+    "simple_data_access_pattern": "simple_data_access_pattern.facts",
+    "stack_base_reg_move": "stack_base_reg_move.facts",
+    "stack_def_use_block_last_def": "stack_def_use.block_last_def.facts",
+    "stack_def_use_def": "stack_def_use.def.facts",
+    "stack_def_use_defined_in_block": "stack_def_use.defined_in_block.facts",
+    "stack_def_use_live_var_def": "stack_def_use.live_var_def.facts",
+    "stack_def_use_moves_limit": "stack_def_use.moves_limit.facts",
+    "stack_def_use_ref_in_block": "stack_def_use.ref_in_block.facts",
+    "stack_def_use_used": "stack_def_use.used.facts",
+    "stack_def_use_used_in_block": "stack_def_use.used_in_block.facts",
+    "step_limit": "step_limit.facts",
+    "symbol": "symbol.facts",
+    "symbolic_expr_from_relocation": "symbolic_expr_from_relocation.facts",
+    "take_address": "take_address.facts",
+    "tls_descriptor": "tls_descriptor.facts",
+    "tls_index": "tls_index.facts",
+    "tls_segment": "tls_segment.facts",
+    "track_register": "track_register.facts"
+  },
+  "mixed": [
+    "base_relative_operation",
+    "no_value_reg_limit"
+  ],
+  "outputs": [
+    "value_reg",
+    "base_relative_jump",
+    "base_relative_operand",
+    "block_next",
+    "cmp_defines",
+    "compare_and_jump_immediate",
+    "compare_and_jump_indirect",
+    "compare_and_jump_register",
+    "const_value_reg_used",
+    "def_used_for_address",
+    "flags_and_jump_pair",
+    "got_relative_operand",
+    "jump_table_element_access",
+    "jump_table_max",
+    "jump_table_signed",
+    "jump_table_start",
+    "jump_table_target",
+    "last_value_reg_limit",
+    "reg_def_use_def_used",
+    "reg_def_use_live_var_at_block_end",
+    "reg_def_use_live_var_at_prior_used",
+    "reg_def_use_live_var_used",
+    "reg_def_use_return_val_used",
+    "reg_has_base_image",
+    "reg_has_got",
+    "reg_reg_arithmetic_operation_defs",
+    "relative_jump_table_entry_candidate",
+    "stack_def_use_def_used",
+    "stack_def_use_live_var_at_block_end",
+    "stack_def_use_live_var_at_prior_used",
+    "stack_def_use_live_var_used",
+    "stack_def_use_live_var_used_in_block",
+    "tls_desc_call",
+    "tls_get_addr",
+    "value_reg_edge",
+    "value_reg_limit",
+    "value_reg_unsupported"
+  ],
+  "plans": [
+    {
+      "line": 1001,
+      "text": "1:(3,1,2)"
+    },
+    {
+      "line": 1022,
+      "text": "1:(2,1)"
+    },
+    {
+      "line": 1064,
+      "text": "1:(3,1,2,4), 2:(4,1,2,3)"
+    },
+    {
+      "line": 1187,
+      "text": "1:(3,1,2)"
+    },
+    {
+      "line": 1206,
+      "text": "1:(2,1)"
+    }
+  ],
+  "printsize_extra": [
+    "reg_jump",
+    "base_relative_operation"
+  ],
+  "rules": [
+    {
+      "head": "no_value_reg_limit",
+      "label": "L0261_no_value_reg_limit_input",
+      "line": 261,
+      "memory_reads": 0
+    },
+    {
+      "head": "base_relative_operation",
+      "label": "L0193_base_relative_operation_input",
+      "line": 193,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "block_next",
+      "label": "L0367_block_next",
+      "line": 367,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "block_next",
+      "label": "L0373_block_next",
+      "line": 373,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "block_next",
+      "label": "L0379_block_next",
+      "line": 379,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "compare_and_jump_immediate",
+      "label": "L0383_compare_and_jump_immediate",
+      "line": 383,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "compare_and_jump_immediate",
+      "label": "L0390_compare_and_jump_immediate",
+      "line": 390,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "compare_and_jump_register",
+      "label": "L0399_compare_and_jump_register",
+      "line": 399,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "def_used_for_address",
+      "label": "L0403_def_used_for_address",
+      "line": 403,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 1,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "got_relative_operand",
+      "label": "L0405_got_relative_operand",
+      "line": 405,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "jump_table_element_access",
+      "label": "L0411_jump_table_element_access",
+      "line": 411,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "jump_table_element_access",
+      "label": "L0418_jump_table_element_access",
+      "line": 418,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "reg_def_use_def_used",
+      "label": "L0424_reg_def_use_def_used",
+      "line": 424,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "reg_def_use_live_var_used",
+      "label": "L0427_reg_def_use_live_var_used",
+      "line": 427,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "reg_has_base_image",
+      "label": "L0430_reg_has_base_image",
+      "line": 430,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "reg_has_base_image",
+      "label": "L0437_reg_has_base_image",
+      "line": 437,
+      "memory_reads": 1
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "relative_jump_table_entry_candidate",
+      "label": "L0446_relative_jump_table_entry_candidate",
+      "line": 446,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "stack_def_use_def_used",
+      "label": "L0455_stack_def_use_def_used",
+      "line": 455,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "stack_def_use_live_var_used_in_block",
+      "label": "L0458_stack_def_use_live_var_used_in_block",
+      "line": 458,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "value_reg",
+      "label": "L0460_value_reg",
+      "line": 460,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 1,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "value_reg",
+      "label": "L0463_value_reg",
+      "line": 463,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "base_relative_jump",
+      "label": "L0476_base_relative_jump",
+      "line": 476,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "base_relative_operand",
+      "label": "L0479_base_relative_operand",
+      "line": 479,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "base_relative_operand",
+      "label": "L0484_base_relative_operand",
+      "line": 484,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "base_relative_operand",
+      "label": "L0493_base_relative_operand",
+      "line": 493,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "base_relative_operand",
+      "label": "L0502_base_relative_operand",
+      "line": 502,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "base_relative_operand",
+      "label": "L0513_base_relative_operand",
+      "line": 513,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "base_relative_operand",
+      "label": "L0525_base_relative_operand",
+      "line": 525,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "base_relative_operation",
+      "label": "L0537_base_relative_operation",
+      "line": 537,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "base_relative_operation",
+      "label": "L0541_base_relative_operation",
+      "line": 541,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "block_next",
+      "label": "L0546_block_next",
+      "line": 546,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "cmp_defines",
+      "label": "L0550_cmp_defines",
+      "line": 550,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "cmp_defines",
+      "label": "L0554_cmp_defines",
+      "line": 554,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "compare_and_jump_immediate",
+      "label": "L0558_compare_and_jump_immediate",
+      "line": 558,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "compare_and_jump_indirect",
+      "label": "L0564_compare_and_jump_indirect",
+      "line": 564,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "compare_and_jump_register",
+      "label": "L0573_compare_and_jump_register",
+      "line": 573,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "const_value_reg_used",
+      "label": "L0577_const_value_reg_used",
+      "line": 577,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "def_used_for_address",
+      "label": "L0581_def_used_for_address",
+      "line": 581,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "def_used_for_address",
+      "label": "L0585_def_used_for_address",
+      "line": 585,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "def_used_for_address",
+      "label": "L0589_def_used_for_address",
+      "line": 589,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "flags_and_jump_pair",
+      "label": "L0598_flags_and_jump_pair",
+      "line": 598,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "got_relative_operand",
+      "label": "L0604_got_relative_operand",
+      "line": 604,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 1,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "got_relative_operand",
+      "label": "L0612_got_relative_operand",
+      "line": 612,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 1,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "got_relative_operand",
+      "label": "L0620_got_relative_operand",
+      "line": 620,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "jump_table_element_access",
+      "label": "L0628_jump_table_element_access",
+      "line": 628,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "jump_table_element_access",
+      "label": "L0641_jump_table_element_access",
+      "line": 641,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "jump_table_element_access",
+      "label": "L0654_jump_table_element_access",
+      "line": 654,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 1,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "jump_table_element_access",
+      "label": "L0664_jump_table_element_access",
+      "line": 664,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 1,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "jump_table_max",
+      "label": "L0675_jump_table_max",
+      "line": 675,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 1,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "jump_table_max",
+      "label": "L0682_jump_table_max",
+      "line": 682,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 1,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "range689_src",
+      "label": "L0689_range689_src",
+      "line": 689,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 1,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "range689_elem",
+      "label": "L0689_range689_elem_seed",
+      "line": 689,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "range689_elem",
+      "label": "L0689_range689_elem_seed0",
+      "line": 689,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 1,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "range689_elem",
+      "label": "L0689_range689_elem_step",
+      "line": 689,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 1,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "jump_table_max",
+      "label": "L0689_jump_table_max",
+      "line": 689,
+      "memory_reads": 1
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 1,
+        "matched_stores": 0
+      },
+      "head": "jump_table_signed",
+      "label": "L0699_jump_table_signed",
+      "line": 699,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 1,
+        "matched_stores": 0
+      },
+      "head": "jump_table_signed",
+      "label": "L0704_jump_table_signed",
+      "line": 704,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "jump_table_signed",
+      "label": "L0710_jump_table_signed",
+      "line": 710,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "jump_table_signed",
+      "label": "L0723_jump_table_signed",
+      "line": 723,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 1,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "jump_table_start",
+      "label": "L0727_jump_table_start",
+      "line": 727,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "jump_table_start",
+      "label": "L0732_jump_table_start",
+      "line": 732,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "jump_table_start",
+      "label": "L0740_jump_table_start",
+      "line": 740,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "jump_table_start",
+      "label": "L0748_jump_table_start",
+      "line": 748,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "jump_table_start",
+      "label": "L0756_jump_table_start",
+      "line": 756,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "jump_table_start",
+      "label": "L0766_jump_table_start",
+      "line": 766,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "jump_table_start",
+      "label": "L0776_jump_table_start",
+      "line": 776,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "jump_table_start",
+      "label": "L0787_jump_table_start",
+      "line": 787,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "jump_table_target",
+      "label": "L0798_jump_table_target",
+      "line": 798,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "last_value_reg_limit",
+      "label": "L0802_last_value_reg_limit",
+      "line": 802,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 1,
+        "interns": 1,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "last_value_reg_limit",
+      "label": "L0805_last_value_reg_limit",
+      "line": 805,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 1,
+        "interns": 1,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "last_value_reg_limit",
+      "label": "L0814_last_value_reg_limit",
+      "line": 814,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 1,
+        "interns": 1,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "last_value_reg_limit",
+      "label": "L0823_last_value_reg_limit",
+      "line": 823,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 1,
+        "interns": 1,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "last_value_reg_limit",
+      "label": "L0833_last_value_reg_limit",
+      "line": 833,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 1,
+        "interns": 1,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "last_value_reg_limit",
+      "label": "L0843_last_value_reg_limit",
+      "line": 843,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 1,
+        "interns": 1,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "last_value_reg_limit",
+      "label": "L0853_last_value_reg_limit",
+      "line": 853,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 2,
+        "interns": 1,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "last_value_reg_limit",
+      "label": "L0863_last_value_reg_limit",
+      "line": 863,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 2,
+        "interns": 1,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "last_value_reg_limit",
+      "label": "L0875_last_value_reg_limit",
+      "line": 875,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 1,
+        "interns": 2,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "last_value_reg_limit",
+      "label": "L0887_last_value_reg_limit",
+      "line": 887,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 1,
+        "interns": 2,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "last_value_reg_limit",
+      "label": "L0900_last_value_reg_limit",
+      "line": 900,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 1,
+        "interns": 2,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "last_value_reg_limit",
+      "label": "L0913_last_value_reg_limit",
+      "line": 913,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 1,
+        "interns": 2,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "last_value_reg_limit",
+      "label": "L0929_last_value_reg_limit",
+      "line": 929,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "no_value_reg_limit",
+      "label": "L0945_no_value_reg_limit",
+      "line": 945,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "no_value_reg_limit",
+      "label": "L0948_no_value_reg_limit",
+      "line": 948,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "no_value_reg_limit",
+      "label": "L0951_no_value_reg_limit",
+      "line": 951,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "no_value_reg_limit",
+      "label": "L0954_no_value_reg_limit",
+      "line": 954,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "no_value_reg_limit",
+      "label": "L0957_no_value_reg_limit",
+      "line": 957,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "no_value_reg_limit",
+      "label": "L0960_no_value_reg_limit",
+      "line": 960,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "no_value_reg_limit",
+      "label": "L0964_no_value_reg_limit",
+      "line": 964,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "no_value_reg_limit",
+      "label": "L0969_no_value_reg_limit",
+      "line": 969,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "no_value_reg_limit",
+      "label": "L0975_no_value_reg_limit",
+      "line": 975,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "no_value_reg_limit",
+      "label": "L0981_no_value_reg_limit",
+      "line": 981,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "no_value_reg_limit",
+      "label": "L0988_no_value_reg_limit",
+      "line": 988,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "reg_def_use_def_used",
+      "label": "L0993_reg_def_use_def_used",
+      "line": 993,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "reg_def_use_def_used",
+      "label": "L0997_reg_def_use_def_used",
+      "line": 997,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "reg_def_use_def_used",
+      "label": "L1003_reg_def_use_def_used",
+      "line": 1003,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "reg_def_use_def_used",
+      "label": "L1008_reg_def_use_def_used",
+      "line": 1008,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "reg_def_use_live_var_at_block_end",
+      "label": "L1013_reg_def_use_live_var_at_block_end",
+      "line": 1013,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "reg_def_use_live_var_at_block_end",
+      "label": "L1018_reg_def_use_live_var_at_block_end",
+      "line": 1018,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "reg_def_use_live_var_at_prior_used",
+      "label": "L1024_reg_def_use_live_var_at_prior_used",
+      "line": 1024,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "reg_def_use_live_var_used",
+      "label": "L1029_reg_def_use_live_var_used",
+      "line": 1029,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "reg_def_use_return_val_used",
+      "label": "L1034_reg_def_use_return_val_used",
+      "line": 1034,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "reg_has_base_image",
+      "label": "L1039_reg_has_base_image",
+      "line": 1039,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "reg_has_base_image",
+      "label": "L1044_reg_has_base_image",
+      "line": 1044,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "reg_has_got",
+      "label": "L1050_reg_has_got",
+      "line": 1050,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "reg_reg_arithmetic_operation_defs",
+      "label": "L1056_reg_reg_arithmetic_operation_defs",
+      "line": 1056,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 1,
+        "matched_stores": 1
+      },
+      "head": "relative_jump_table_entry_candidate",
+      "label": "L1066_relative_jump_table_entry_candidate",
+      "line": 1066,
+      "memory_reads": 1
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 1,
+        "matched_stores": 0
+      },
+      "head": "relative_jump_table_entry_candidate",
+      "label": "L1077_relative_jump_table_entry_candidate",
+      "line": 1077,
+      "memory_reads": 1
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 1,
+        "matched_stores": 1
+      },
+      "head": "relative_jump_table_entry_candidate",
+      "label": "L1092_relative_jump_table_entry_candidate",
+      "line": 1092,
+      "memory_reads": 1
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 1,
+        "matched_stores": 0
+      },
+      "head": "relative_jump_table_entry_candidate",
+      "label": "L1103_relative_jump_table_entry_candidate",
+      "line": 1103,
+      "memory_reads": 1
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 2,
+        "matched_stores": 2
+      },
+      "head": "relative_jump_table_entry_candidate",
+      "label": "L1118_relative_jump_table_entry_candidate",
+      "line": 1118,
+      "memory_reads": 1
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 2,
+        "matched_stores": 1
+      },
+      "head": "relative_jump_table_entry_candidate",
+      "label": "L1132_relative_jump_table_entry_candidate",
+      "line": 1132,
+      "memory_reads": 1
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 2,
+        "matched_stores": 2
+      },
+      "head": "relative_jump_table_entry_candidate",
+      "label": "L1150_relative_jump_table_entry_candidate",
+      "line": 1150,
+      "memory_reads": 1
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 2,
+        "matched_stores": 1
+      },
+      "head": "relative_jump_table_entry_candidate",
+      "label": "L1165_relative_jump_table_entry_candidate",
+      "line": 1165,
+      "memory_reads": 1
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "stack_def_use_def_used",
+      "label": "L1183_stack_def_use_def_used",
+      "line": 1183,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "stack_def_use_def_used",
+      "label": "L1189_stack_def_use_def_used",
+      "line": 1189,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "stack_def_use_def_used",
+      "label": "L1196_stack_def_use_def_used",
+      "line": 1196,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "stack_def_use_live_var_at_block_end",
+      "label": "L1201_stack_def_use_live_var_at_block_end",
+      "line": 1201,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "stack_def_use_live_var_at_block_end",
+      "label": "L1208_stack_def_use_live_var_at_block_end",
+      "line": 1208,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "stack_def_use_live_var_at_prior_used",
+      "label": "L1212_stack_def_use_live_var_at_prior_used",
+      "line": 1212,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "stack_def_use_live_var_used",
+      "label": "L1218_stack_def_use_live_var_used",
+      "line": 1218,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 1,
+        "interns": 1,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "stack_def_use_live_var_used_in_block",
+      "label": "L1221_stack_def_use_live_var_used_in_block",
+      "line": 1221,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 1,
+        "interns": 1,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "stack_def_use_live_var_used_in_block",
+      "label": "L1230_stack_def_use_live_var_used_in_block",
+      "line": 1230,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "stack_def_use_live_var_used_in_block",
+      "label": "L1239_stack_def_use_live_var_used_in_block",
+      "line": 1239,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 1,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "stack_def_use_live_var_used_in_block",
+      "label": "L1245_stack_def_use_live_var_used_in_block",
+      "line": 1245,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 1,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "stack_def_use_live_var_used_in_block",
+      "label": "L1253_stack_def_use_live_var_used_in_block",
+      "line": 1253,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "stack_def_use_live_var_used_in_block",
+      "label": "L1260_stack_def_use_live_var_used_in_block",
+      "line": 1260,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 1,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "tls_desc_call",
+      "label": "L1265_tls_desc_call",
+      "line": 1265,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 1,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "tls_desc_call",
+      "label": "L1273_tls_desc_call",
+      "line": 1273,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 1,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "tls_get_addr",
+      "label": "L1281_tls_get_addr",
+      "line": 1281,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "value_reg",
+      "label": "L1289_value_reg",
+      "line": 1289,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "value_reg",
+      "label": "L1294_value_reg",
+      "line": 1294,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "value_reg",
+      "label": "L1298_value_reg",
+      "line": 1298,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "value_reg",
+      "label": "L1302_value_reg",
+      "line": 1302,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "value_reg",
+      "label": "L1306_value_reg",
+      "line": 1306,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 1,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "value_reg",
+      "label": "L1310_value_reg",
+      "line": 1310,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 3,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "value_reg",
+      "label": "L1317_value_reg",
+      "line": 1317,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 3,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "value_reg",
+      "label": "L1324_value_reg",
+      "line": 1324,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "value_reg",
+      "label": "L1331_value_reg",
+      "line": 1331,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "value_reg",
+      "label": "L1335_value_reg",
+      "line": 1335,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "value_reg",
+      "label": "L1339_value_reg",
+      "line": 1339,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "value_reg",
+      "label": "L1344_value_reg",
+      "line": 1344,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 3,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "value_reg",
+      "label": "L1351_value_reg",
+      "line": 1351,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 3,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "value_reg",
+      "label": "L1360_value_reg",
+      "line": 1360,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 2,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "value_reg",
+      "label": "L1370_value_reg",
+      "line": 1370,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "value_reg",
+      "label": "L1380_value_reg",
+      "line": 1380,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "value_reg",
+      "label": "L1387_value_reg",
+      "line": 1387,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "value_reg",
+      "label": "L1397_value_reg",
+      "line": 1397,
+      "memory_reads": 1
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "value_reg_edge",
+      "label": "L1407_value_reg_edge",
+      "line": 1407,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "value_reg_edge",
+      "label": "L1414_value_reg_edge",
+      "line": 1414,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "value_reg_edge",
+      "label": "L1420_value_reg_edge",
+      "line": 1420,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 1,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "value_reg_limit",
+      "label": "L1428_value_reg_limit",
+      "line": 1428,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 1,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "value_reg_limit",
+      "label": "L1435_value_reg_limit",
+      "line": 1435,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 1,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "value_reg_limit",
+      "label": "L1442_value_reg_limit",
+      "line": 1442,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 1,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "value_reg_limit",
+      "label": "L1451_value_reg_limit",
+      "line": 1451,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 1,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "value_reg_limit",
+      "label": "L1460_value_reg_limit",
+      "line": 1460,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 1,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "value_reg_limit",
+      "label": "L1469_value_reg_limit",
+      "line": 1469,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 1,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "value_reg_limit",
+      "label": "L1478_value_reg_limit",
+      "line": 1478,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 1,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "value_reg_limit",
+      "label": "L1490_value_reg_limit",
+      "line": 1490,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "value_reg_unsupported",
+      "label": "L1502_value_reg_unsupported",
+      "line": 1502,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "value_reg_unsupported",
+      "label": "L1507_value_reg_unsupported",
+      "line": 1507,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "value_reg_unsupported",
+      "label": "L1510_value_reg_unsupported",
+      "line": 1510,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "value_reg_unsupported",
+      "label": "L1514_value_reg_unsupported",
+      "line": 1514,
+      "memory_reads": 0
+    }
+  ],
+  "source_facts": [
+    "step_limit_small"
+  ],
+  "source_sha256": "1e20f2b5d333fae72bbe078847cc77cb44ab49a4ad6dc33101566e4a6a0f3a0f"
+}

@@ -1,0 +1,448 @@
+//! Choose stable storage layouts in the independently checked occurrence order.
+//! Each read's layout leads with the columns available at its written
+//! position (DL-Available: constants, earlier atoms, `let` and `for`), then
+//! with every lookup key set the planned rule hole probes it on
+//! (DL-DemandLayout): the demands come from the holes Fork builds and plans
+//! from this program with the same Fork arguments, and are recorded with their
+//! binding (DL-LookupDemand).
+//! A derived, returned or negated relation's canonical layout is the first
+//! full layout keyed by every column (a read binding all columns); otherwise
+//! the admission anti-join read adds the identity all-column-keyed layout.
+//! Any other input relation names its first read layout and adds none: its
+//! input is a set by the IO contract. It is an ordinary layout. Every
+//! layout keyed by all columns is a payload-free hash set; the others are
+//! grouped hash maps. Every negation projection records the default `hash_set`
+//! Fx key-set provider; Storage rewrites may select another and fork copies it.
+//! A DL-Specialize view gets its read layouts like any relation, each a
+//! filtered layout (`view: Some(ViewLayout { base: None })`, DL-FilterView)
+//! maintained with its base, and no canonical layout. A zero-column view gets
+//! no layout at all: its occurrences are guard reads (DL-ViewGuard).
+use cq_datalog_support::{columns, ensure, equalities, filters};
+use cq_lang_datalog_incremental as incremental;
+use cq_lang_datalog_storage::{
+    BodyItem, Demand, Hasher, Layout, Negative, Policy, Program, Provider, Providers, Read,
+    VIEW_OF_BASE, ViewLayout, default_key_set, guard_kind, leads, provider, read_columns, walk,
+};
+use cq_syntax::symbol_name;
+use proc_macro2::TokenStream;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Storage with the demands of the default Fork arguments.
+pub fn compile(source: &incremental::Program) -> syn::Result<Program> {
+    compile_with(source, TokenStream::new())
+}
+/// `args` is the Fork argument packet (`cq = ..; lower = ..; plan = ..;
+/// terminals = ..;`). The demands are the lookups of the holes Fork plans
+/// from the written-order layouts with these arguments. The plan does not
+/// depend on the layouts' column orders, so binding them is a fixed point;
+/// CK-DL-LookupDemand rechecks the final holes.
+pub fn compile_with(source: &incremental::Program, args: TokenStream) -> syn::Result<Program> {
+    let analysis = incremental::contract::check(source)?;
+    let written = storage(source, &analysis, &BTreeMap::new())?;
+    let mut demands: BTreeMap<_, Vec<Vec<usize>>> = BTreeMap::new();
+    for demand in cq_datalog_fork::lookups(&written, args)? {
+        demands
+            .entry((demand.variant, demand.position))
+            .or_default()
+            .push(demand.columns);
+    }
+    let target = storage(source, &analysis, &demands)?;
+    check(source, &target)?;
+    Ok(target)
+}
+/// Formal rule CK-DL-Storage: independent data-refinement correspondence.
+/// Target admission checks its embedded Incremental source; equality admits the input too.
+pub fn check(source: &incremental::Program, target: &Program) -> syn::Result<()> {
+    cq_lang_datalog_storage::contract::check(target)?;
+    ensure(
+        source == &target.incremental,
+        target,
+        "storage changed its incremental source",
+    )
+}
+/// The default Storage program whose reads serve `demands`, keyed by
+/// (variant, emitted position).
+fn storage(
+    source: &incremental::Program,
+    analysis: &incremental::Analysis,
+    demands: &BTreeMap<(usize, usize), Vec<Vec<usize>>>,
+) -> syn::Result<Program> {
+    let occurrences = bind(source, demands)?;
+    let (layouts, delta_layouts, canonical, reads) = choose_layouts(source, analysis, &occurrences);
+    let mut recorded: Vec<Demand> = Vec::new();
+    for read in &reads {
+        for columns in demands.get(&(read.variant, read.position)).into_iter().flatten() {
+            let relation = if read.kind == "direct" {
+                &source.strata.source.declarations[read.index].name
+            } else if read.kind == "delta" {
+                &delta_layouts[read.index].relation
+            } else {
+                &layouts[read.index].relation
+            };
+            recorded.push(Demand {
+                variant: read.variant,
+                position: read.position,
+                kind: read.kind.clone(),
+                index: read.index,
+                relation: relation.clone(),
+                columns: columns.clone(),
+            });
+        }
+    }
+    recorded.sort();
+    recorded.dedup();
+    Ok(Program {
+        incremental: source.clone(),
+        device: None,
+        // Base tokens; `hash_set` also types the recorded negation key sets.
+        tokens: vec![
+            provider::hash_set(),
+            provider::hash_map(),
+            provider::rows_vec(),
+        ],
+        providers: source
+            .strata
+            .source
+            .declarations
+            .iter()
+            .zip(canonical)
+            .map(|(declaration, canonical)| {
+                let rows = rows(declaration);
+                Providers {
+                    canonical,
+                    delta: rows.clone(),
+                    next: rows,
+                    delta_init: syn::parse_quote!(::std::vec::Vec::new()),
+                    next_init: syn::parse_quote!(::std::vec::Vec::new()),
+                }
+            })
+            .collect(),
+        layouts,
+        delta_layouts,
+        reads,
+        demands: recorded,
+        negations: negations(source, analysis),
+        policy: Policy {
+            insertion: syn::parse_quote!(all_columns),
+            negation_keys: syn::parse_quote!(borrowed),
+        },
+    })
+}
+/// The `rows_vec` buffer of a relation's full rows.
+fn rows(declaration: &cq_syntax::RelationDecl) -> Provider {
+    let token = provider::rows_vec();
+    let row = cq_lang_datalog_storage::row_type(declaration);
+    let ty = provider::spell(&token, &row, &syn::parse_quote!(()), Hasher::None)
+        .expect("rows_vec spells unhashed rows");
+    Provider {
+        token: token.token,
+        ty,
+    }
+}
+/// Default providers (DL-LayoutProtocol): a layout keyed by every column has no
+/// payload, so it is a `hash_set`; other layouts are `hash_map`s grouping their
+/// payload rows by key. Both record the default Fx hasher. A view's layout is
+/// filtered and maintained with its base.
+fn layout(
+    declaration: &cq_syntax::RelationDecl,
+    columns: Vec<usize>,
+    key: usize,
+    delta: bool,
+    view: bool,
+) -> Layout {
+    let token = if key == columns.len() {
+        provider::hash_set()
+    } else {
+        provider::hash_map()
+    };
+    let (key_row, payload) = cq_lang_datalog_storage::layout_schema(declaration, &columns, key);
+    let ty = provider::spell(&token, &key_row, &payload, Hasher::Fx)
+        .expect("base tokens spell the Fx hasher");
+    Layout {
+        relation: declaration.name.clone(),
+        columns,
+        key,
+        protocol: token
+            .protocol
+            .expect("base layout tokens declare a protocol"),
+        provider: Provider {
+            token: token.token,
+            ty,
+        },
+        hasher: Hasher::Fx,
+        maintenance: if view {
+            syn::Ident::new(VIEW_OF_BASE, proc_macro2::Span::call_site())
+        } else if delta {
+            syn::parse_quote!(replace_each_run)
+        } else {
+            syn::parse_quote!(admitted_rows)
+        },
+        view: view.then_some(ViewLayout { base: None }),
+    }
+}
+/// How one positive occurrence is read.
+enum Binding {
+    /// DL-ViewGuard: a zero-column view occurrence.
+    Guard,
+    /// The delta relation in declaration order.
+    Direct,
+    Layout { columns: Vec<usize>, key: usize },
+}
+/// One positive occurrence of a variant, in (rule, delta) order.
+struct Occurrence<'a> {
+    variant: usize,
+    position: usize,
+    /// The relation read: the base relation of a delta occurrence.
+    relation: &'a syn::Ident,
+    delta: bool,
+    binding: Binding,
+}
+/// Formal rule DL-DemandLayout: bind every positive occurrence. A read
+/// first takes its written-order layout: the columns available at its
+/// position (DL-Available) first, then the payload, both in declaration order;
+/// a key-zero changing first occurrence reads its delta directly and a
+/// factored root its J ++ P order (DL-FactorRoot). When that order does not
+/// lead with the occurrence's lookup demands (nested key sets; the hole
+/// probes it on each), the read takes the order of an earlier read of the
+/// same relation and lifetime that leads with them, or else its own order
+/// with the demanded columns moved first (smaller set first, otherwise
+/// stable). Its key is then the longest run of available leading columns. An
+/// atom repeating a variable keeps its own order: normalization probes the
+/// first copy in that order, so only its own order is a fixed point.
+fn bind<'a>(
+    source: &'a incremental::Program,
+    demands: &BTreeMap<(usize, usize), Vec<Vec<usize>>>,
+) -> syn::Result<Vec<Occurrence<'a>>> {
+    let mut ordered: Vec<_> = source.variants.iter().enumerate().collect();
+    ordered.sort_by_key(|(_, variant)| (variant.rule, variant.delta));
+    let mut occurrences = Vec::new();
+    // Read orders kept by occurrences without a rebinding, per lifetime and
+    // relation, in visit order; rebound orders are appended when chosen.
+    let mut orders: BTreeMap<(bool, String), Vec<Vec<usize>>> = BTreeMap::new();
+    // Occurrences to rebind, with their sorted lookups and whether the atom
+    // repeats a variable.
+    let mut pending: Vec<(usize, Vec<&[usize]>, bool)> = Vec::new();
+    for (variant_index, variant) in ordered {
+        let query = &source.strata.source.rules[variant.rule];
+        walk(query, variant, |position, entry, item, bound| {
+            let BodyItem::Positive { atom } = item else {
+                return Ok(());
+            };
+            let delta = variant.reads_delta(entry);
+            let mut chain: Vec<&[usize]> = demands
+                .get(&(variant_index, position))
+                .into_iter()
+                .flatten()
+                .map(Vec::as_slice)
+                .collect();
+            chain.sort_by_key(|demand| demand.len());
+            ensure(
+                chain.windows(2).all(|pair| {
+                    pair[0].iter().all(|column| pair[1].binary_search(column).is_ok())
+                }),
+                atom,
+                "DL-DemandLayout: the lookups of one occurrence must be nested key sets",
+            )?;
+            let (columns, key, factored) = read_columns(variant, position, atom, bound);
+            let binding = if source.strata.source.guard(&atom.relation) {
+                Binding::Guard
+            } else if delta && position == 0 && key == 0 && !factored && leads(&columns, &chain) {
+                Binding::Direct
+            } else if leads(&columns, &chain) {
+                orders
+                    .entry((delta, symbol_name(&atom.relation)))
+                    .or_default()
+                    .push(columns.clone());
+                Binding::Layout { columns, key }
+            } else {
+                ensure(
+                    !(position == 0
+                        && variant.factor
+                        && incremental::factored_root(variant).is_some()),
+                    atom,
+                    "DL-DemandLayout: a factored delta root keeps its J ++ P order, which does not lead with its lookups",
+                )?;
+                let mut names = BTreeSet::new();
+                let repeated = !atom
+                    .variables()
+                    .all(|variable| names.insert(symbol_name(variable)));
+                pending.push((occurrences.len(), chain, repeated));
+                // Rebound below; its written-order layout until then.
+                Binding::Layout { columns, key }
+            };
+            occurrences.push(Occurrence {
+                variant: variant_index,
+                position,
+                relation: &atom.relation,
+                delta,
+                binding,
+            });
+            Ok(())
+        })?;
+    }
+    for (index, chain, repeated) in pending {
+        let occurrence = &mut occurrences[index];
+        let Binding::Layout { columns: own, key } = &occurrence.binding else {
+            unreachable!("pending occurrences start from their written-order layout")
+        };
+        let available = &own[..*key];
+        let kept = orders
+            .entry((occurrence.delta, symbol_name(occurrence.relation)))
+            .or_default();
+        let order = match kept.iter().find(|order| !repeated && leads(order, &chain)) {
+            Some(order) => order.clone(),
+            None => {
+                let mut order: Vec<usize> = Vec::with_capacity(own.len());
+                for column in chain
+                    .iter()
+                    .flat_map(|demand| own.iter().filter(|column| demand.binary_search(column).is_ok()))
+                    .chain(own)
+                {
+                    if !order.contains(column) {
+                        order.push(*column);
+                    }
+                }
+                kept.push(order.clone());
+                order
+            }
+        };
+        let key = order
+            .iter()
+            .take_while(|column| available.contains(column))
+            .count();
+        occurrence.binding = Binding::Layout {
+            columns: order,
+            key,
+        };
+    }
+    Ok(occurrences)
+}
+/// Formal rule DL-Canonical: read layouts first, then one canonical member
+/// per relation. Layouts are created in (rule, delta) occurrence order, one per
+/// distinct lifetime, relation, order and key.
+fn choose_layouts(
+    source: &incremental::Program,
+    analysis: &incremental::Analysis,
+    occurrences: &[Occurrence<'_>],
+) -> (Vec<Layout>, Vec<Layout>, Vec<Option<usize>>, Vec<Read>) {
+    let mut layouts: Vec<Layout> = Vec::new();
+    let mut delta_layouts: Vec<Layout> = Vec::new();
+    let mut reads = Vec::new();
+    for occurrence in occurrences {
+        let relation = analysis.positions[&symbol_name(occurrence.relation)];
+        let (kind, index, columns) = match &occurrence.binding {
+            Binding::Guard => (guard_kind(occurrence.delta), relation, Vec::new()),
+            Binding::Direct => (
+                syn::parse_quote!(direct),
+                relation,
+                (0..source.strata.source.declarations[relation].arity()).collect(),
+            ),
+            Binding::Layout { columns, key } => {
+                let selected = if occurrence.delta {
+                    &mut delta_layouts
+                } else {
+                    &mut layouts
+                };
+                let index = selected
+                    .iter()
+                    .position(|layout| {
+                        layout.relation == *occurrence.relation
+                            && layout.columns == *columns
+                            && layout.key == *key
+                    })
+                    .unwrap_or_else(|| {
+                        let declaration = &source.strata.source.declarations[relation];
+                        let view = source.strata.source.view(occurrence.relation).is_some();
+                        let mut layout =
+                            layout(declaration, columns.clone(), *key, occurrence.delta, view);
+                        layout.relation = occurrence.relation.clone();
+                        selected.push(layout);
+                        selected.len() - 1
+                    });
+                let kind = if occurrence.delta {
+                    syn::parse_quote!(delta)
+                } else {
+                    syn::parse_quote!(full)
+                };
+                (kind, index, columns.clone())
+            }
+        };
+        reads.push(Read {
+            variant: occurrence.variant,
+            position: occurrence.position,
+            kind,
+            index,
+            columns,
+        });
+    }
+    reads.sort_by_key(|read| (read.variant, read.position));
+    // Admission, outputs and frozen-key scans read complete rows through an
+    // all-column key: reuse a full layout already keyed by all columns, else
+    // complete it in identity order. An input relation without those consumers
+    // names its first read layout; one with no read gets an empty-key layout.
+    // A view has none of these consumers and no canonical layout.
+    let canonical = source
+        .strata
+        .source
+        .declarations
+        .iter()
+        .enumerate()
+        .map(|(index, declaration)| {
+            if source.strata.source.view(&declaration.name).is_some() {
+                return None;
+            }
+            let name = symbol_name(&declaration.name);
+            let complete_key = analysis.component[index].is_some()
+                || source.strata.source.outputs.iter().any(|output| *output == declaration.name)
+                || source.variants.iter().any(|variant| {
+                    variant.query.body.iter().any(|item| {
+                        matches!(item, BodyItem::Negation(negative) if negative.atom.relation == declaration.name)
+                    })
+                });
+            let arity = declaration.arity();
+            Some(layouts
+                .iter()
+                .position(|layout| symbol_name(&layout.relation) == name && layout.key == arity)
+                .or_else(|| {
+                    (!complete_key)
+                        .then(|| layouts.iter().position(|layout| symbol_name(&layout.relation) == name))
+                        .flatten()
+                })
+                .unwrap_or_else(|| {
+                    let key = if complete_key { arity } else { 0 };
+                    layouts.push(layout(declaration, (0..arity).collect(), key, false, false));
+                    layouts.len() - 1
+                }))
+        })
+        .collect();
+    (layouts, delta_layouts, canonical, reads)
+}
+/// The default `hash_set` Fx negation key sets, one per distinct projection
+/// of each component, in variant order.
+fn negations(source: &incremental::Program, analysis: &incremental::Analysis) -> Vec<Negative> {
+    let mut negations: Vec<Negative> = Vec::new();
+    for variant in &source.variants {
+        let head = analysis.positions[&symbol_name(&variant.query.head.relation)];
+        let component = analysis.component[head].expect("checked IDB component");
+        for item in &variant.query.body {
+            let BodyItem::Negation(negative) = item else {
+                continue;
+            };
+            let atom = &negative.atom;
+            let (provider, hasher) = default_key_set();
+            let entry = Negative {
+                component,
+                relation: analysis.positions[&symbol_name(&atom.relation)],
+                columns: columns(atom),
+                filters: filters(atom),
+                equalities: equalities(atom),
+                provider,
+                hasher,
+            };
+            if !negations.iter().any(|n| n.same_projection(&entry)) {
+                negations.push(entry);
+            }
+        }
+    }
+    negations
+}

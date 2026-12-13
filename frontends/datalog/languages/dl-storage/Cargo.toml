@@ -1,0 +1,18 @@
+[package]
+name = "cq-lang-datalog-storage"
+version = "0.0.0"
+edition.workspace = true
+rust-version = "1.85.1"
+license.workspace = true
+publish = false
+
+[dependencies]
+cq-datalog-support.workspace = true
+cq-lang-datalog-incremental.workspace = true
+cq-lang-cq.workspace = true
+cq-lang-structures.workspace = true
+cq-stage.workspace = true
+cq-syntax.workspace = true
+proc-macro2.workspace = true
+quote.workspace = true
+syn.workspace = true

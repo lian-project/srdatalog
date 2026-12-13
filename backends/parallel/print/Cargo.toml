@@ -1,0 +1,34 @@
+[package]
+name = "cq-datalog-rayon-print"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+
+[features]
+default = []
+hole-timing = []
+planner-calibration = ["cq-datalog-print/planner-calibration"]
+
+[dependencies]
+cq-lang-datalog-round = { path = "../../../frontends/datalog/languages/dl-round" }
+cq-datalog-print = { path = "../../../frontends/datalog/print" }
+cq-datalog-partition = { path = "../partition" }
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", features = ["full"] }
+
+[dev-dependencies]
+cq-datalog-fork = { path = "../../../frontends/datalog/passes/fork" }
+cq-datalog-storage = { path = "../../../frontends/datalog/passes/storage" }
+cq-datalog-stratify = { path = "../../../frontends/datalog/passes/stratify" }
+cq-datalog-incremental = { path = "../../../frontends/datalog/passes/incremental" }
+cq-stage = { path = "../../../compiler/cq-stage" }
+cq-planners-plan = { path = "../../../planning/planners/plan" }
+cq-index-policy = { path = "../../../passes/cq-index-policy" }
+cq-physical-lowering = { path = "../../../passes/cq-physical-lowering" }
+cq-structure-selection = { path = "../../../passes/cq-structure-selection" }
+cq-sequence-lowering = { path = "../../../passes/cq-sequence-lowering" }
+cq-sequence-pull = { path = "../../cpu/cq-sequence-pull" }
+cq-lang-structures = { path = "../../../languages/cq-lang-structures" }
+cq-lang-sequence = { path = "../../../languages/cq-lang-sequence" }
