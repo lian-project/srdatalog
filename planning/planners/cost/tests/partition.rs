@@ -89,18 +89,9 @@ fn device_round(source: &str, program: cq_datalog_configuration::DatalogConfigur
     cq_gpu_datalog_core::bindings::compile_with(&round, args())
 }
 
-#[test]
-fn gpu_formula_replays_per_variant_ownership_and_seed_history() {
-    use cq_cost::cost::{estimate, formula};
-    use cq_cost_model::estimate::{Profile, Observed, ObservedRelation, OBSERVED_SCHEMA};
+fn gpu_input(p: &Program, db: &Database) -> (PlannerInput, DatasetEvidence, String) {
     use cq_datalog_configuration::DatalogConfiguration;
-    let p = program();
-    let db = Database::from([
-        ("Base", Rows::from([vec![0, 1]])),
-        ("E", (1..8).map(|i| vec![i, i + 100]).collect()),
-        ("F", (1..8).map(|i| vec![i + 100, i + 1]).collect()),
-    ]);
-    let mut evidence = profiled(&p, &db);
+    let mut evidence = profiled(p, db);
     let config = Configuration { target: Target::Gpu, ..config() };
     let mut target = evidence.targets.remove("cpu").unwrap();
     target.configuration_hash = record::sha256(serde_json::to_vec(&config).unwrap());
@@ -130,6 +121,50 @@ fn gpu_formula_replays_per_variant_ownership_and_seed_history() {
         cq_planning::prefix_valuation(&hole.cq, &opts).unwrap()
     }).collect::<Vec<_>>();
     let input = export::export_datalog(&source, &round, &plans, config).unwrap();
+    (input, evidence, plain)
+}
+
+#[test]
+fn guarded_step_can_be_pinned_without_changing_its_seed_or_expansion_policy() {
+    use cq_cost::cost::formula::{self, Recursion, Tuning};
+    let mut p = program();
+    p.rules[1] = rule(atom("R", &[Var("a"), Var("c")]), &[
+        atom("R", &[Var("a"), Var("b")]),
+        atom("E", &[Var("b"), Var("c")]),
+        atom("F", &[Var("c"), Var("a")]),
+    ]);
+    let db = Database::from([
+        ("Base", Rows::from([vec![0, 1]])),
+        ("E", (1..8).map(|i| vec![i, i + 1]).collect()),
+        ("F", (1..8).map(|i| vec![i + 1, 0]).collect()),
+    ]);
+    let (input, evidence, plain) = gpu_input(&p, &db);
+    let mut hashes = std::collections::BTreeSet::new();
+    for (pin, expected) in [(None, Recursion::Adaptive), (Some(false), Recursion::Rounds), (Some(true), Recursion::Sweep)] {
+        let tuning = Tuning { sweep: pin, input_hash: Some(input.input_hash.clone()), ..Default::default() };
+        let plan = formula::plan_constrained(&input, &evidence, None, Default::default(), &tuning, |env| env.standard()).unwrap();
+        assert_eq!(plan.scheduling[&0].recursion, None);
+        assert_eq!(plan.scheduling[&1].recursion, Some(expected));
+        assert_eq!(plan.scheduling[&1].pool, formula::Pool::Private);
+        assert!(hashes.insert(plan.pipeline_hash));
+        let replay = device_round(&plain, syn::parse_str(&plan.pipeline).unwrap()).unwrap();
+        let shape = cq_lang_datalog_round::propagation::recognize(&replay, 0).unwrap();
+        assert_eq!(shape.guards[0].columns, [1, 0]);
+    }
+}
+
+#[test]
+fn gpu_formula_replays_per_variant_ownership_and_seed_history() {
+    use cq_cost::cost::{estimate, formula};
+    use cq_cost_model::estimate::{Profile, Observed, ObservedRelation, OBSERVED_SCHEMA};
+    use cq_datalog_configuration::DatalogConfiguration;
+    let p = program();
+    let db = Database::from([
+        ("Base", Rows::from([vec![0, 1]])),
+        ("E", (1..8).map(|i| vec![i, i + 100]).collect()),
+        ("F", (1..8).map(|i| vec![i + 100, i + 1]).collect()),
+    ]);
+    let (input, evidence, plain) = gpu_input(&p, &db);
     let cold = formula::gpu(&input, &evidence, None).unwrap();
     assert_eq!(cold.maintenance["R"].ratio, 8);
     assert!(cold.maintenance["R"].cost.is_none());

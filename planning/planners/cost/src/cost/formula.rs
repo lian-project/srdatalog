@@ -18,7 +18,7 @@ mod device;
 pub mod feedback;
 mod parallel;
 mod tuning;
-pub use device::{Maintenance, Scheduling};
+pub use device::{Maintenance, Recursion, Scheduling};
 pub use parallel::Parallel;
 pub use tuning::{Delivery, HostRates, Pool, Price, Serial, Tuning, Variant};
 

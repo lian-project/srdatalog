@@ -92,6 +92,8 @@ pub struct Tuning {
     pub variants: BTreeMap<usize, Variant>,
     #[serde(default)]
     pub ratios: BTreeMap<String, usize>,
+    /// None plans guarded propagation; false pins rounds and true requests
+    /// immediate sweep on legal, otherwise unscheduled linear steps.
     pub sweep: Option<bool>,
 }
 

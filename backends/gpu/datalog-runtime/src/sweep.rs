@@ -9,9 +9,15 @@
 //! guard holds and no negated guard does. Instead of one semi-naive round per
 //! graph step (one host round trip, sort, subtract and merge each), it is
 //! computed by chaotic iteration in reverse postorder of the propagation graph:
-//! one device thread owns 32 keys (one bit each) and sweeps all points in RPO
-//! until a pass changes nothing (≤ d+2 passes, d = loop connectedness). Columns
-//! converge independently, so the whole closure is one launch.
+//! one device thread owns up to 32 keys within an edge-disjoint point range
+//! and sweeps that range until a pass changes nothing. Keys confined to
+//! different ranges can reuse the same bit. Columns and ranges converge
+//! independently, so the propagation takes one launch.
+//!
+//! Unpinned guarded plans begin with sparse rounds and can switch to
+//! partitioned closure. For controlled comparisons GPU_DATALOG_SWEEP selects
+//! `0` (rounds), `1` (immediate whole graph), `partition` (immediate, split
+//! at edge-free cuts) or `adaptive`. These never change the sharing policy.
 //!
 //! The fresh rows (closure minus seeds) are emitted once, sorted in the
 //! relation's canonical packing, for the ordinary publication path.
@@ -21,6 +27,8 @@ use crate::{
 };
 use cuda_core::LaunchConfig1D;
 use std::sync::Arc;
+
+mod partition;
 
 /// The propagation edges: a row `(…, from, …, to, …)` of `rows` lets a key
 /// that holds at point `from` reach point `to`. Field indices are in the
@@ -75,8 +83,44 @@ fn decline<T>(reason: &str, started: std::time::Instant) -> Result<Option<T>> {
     Ok(None)
 }
 
-/// Fresh rows of the closure of `relation` (whose committed rows are exactly
-/// the seeds), sorted in `relation`'s packing, or `None` when this shape or
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Strategy {
+    Rounds,
+    Whole,
+    Partition,
+    Adaptive,
+}
+
+impl Strategy {
+    pub fn select(automatic: bool) -> Self {
+        match std::env::var_os("GPU_DATALOG_SWEEP").as_deref().and_then(|s| s.to_str()) {
+            Some("0") => Self::Rounds,
+            Some("1") => Self::Whole,
+            Some("partition") => Self::Partition,
+            Some("adaptive") => Self::Adaptive,
+            _ if automatic => Self::Adaptive,
+            _ => Self::Whole,
+        }
+    }
+
+    /// Seed publication increments the round counter to one. Budget a
+    /// sparse step per 256 edges, capped at 32 launches or an estimated
+    /// MiB of additional committed rows at the initial frontier width.
+    pub fn attempt(self, edges: usize, seeds: usize, guarded_input: bool, observed: bool) -> Option<usize> {
+        match self {
+            Self::Rounds => None,
+            Self::Adaptive if !guarded_input || edges == 0 => None,
+            Self::Adaptive if !observed => {
+                let rows = (1 << 20) / size_of::<u64>();
+                Some(1 + (edges / 256).min(32).min(rows / seeds.max(1)))
+            }
+            _ => Some(1),
+        }
+    }
+}
+
+/// Fresh rows of the closure of `relation` (including any sparse prefix),
+/// sorted in `relation`'s packing, or `None` when this shape or
 /// size is not supported and the caller must run its rounds instead.
 ///
 /// `keys` and `point` are field indices of `relation`'s packing.
@@ -87,11 +131,11 @@ pub fn closure<K: 'static, W: Word + 'static>(
     point: usize,
     edges: Edges<'_>,
     guards: &[Guard<'_>],
+    strategy: Strategy,
 ) -> Result<Option<SortedBatch<W>>> {
     let started = std::time::Instant::now();
-    if std::env::var_os("GPU_DATALOG_SWEEP").as_deref() == Some(std::ffi::OsStr::new("0")) {
-        return decline("disabled", started);
-    }
+    let adaptive = strategy == Strategy::Adaptive;
+    let partitioned = adaptive || strategy == Strategy::Partition;
     let packing = relation.packing();
     let fields: Vec<PackedField> = packing.packed_fields().collect();
     if W::BITS != 64
@@ -111,6 +155,16 @@ pub fn closure<K: 'static, W: Word + 'static>(
         let output = unsafe { Buffer::<W>::uninitialized(state.pool().clone(), 1)? };
         return Ok(Some(unsafe { SortedBatch::from_sorted(output, 0)? }));
     }
+    if relation.len() == 0 {
+        return decline("no seeds", started);
+    }
+    // Avoid copying a dominant guard back to the host for a very sparse
+    // frontier. Sparse rounds can probe it directly in the existing layout.
+    if adaptive && relation.len().saturating_mul(32) < edges.rows.len()
+        && guards.iter().any(|g| g.positive && g.rows.len() > edges.rows.len())
+    {
+        return decline("sparse guarded frontier", started);
+    }
     // Emission walks keys in key-word order, then points in code order: that is
     // the packed order exactly when the point is the least significant field.
     let sorted = fields[point].shift == 0;
@@ -129,9 +183,6 @@ pub fn closure<K: 'static, W: Word + 'static>(
     let mut key_words: Vec<u64> = seeds.iter().map(|&(key, _)| key).collect();
     key_words.sort_unstable();
     key_words.dedup();
-    if key_words.is_empty() {
-        return decline("no seeds", started);
-    }
     let (edge_rows, edge_arity) = rows_u32(edges.rows)?;
     let pairs: Vec<(u32, u32)> = edge_rows
         .chunks_exact(edge_arity)
@@ -145,20 +196,32 @@ pub fn closure<K: 'static, W: Word + 'static>(
     points.sort_unstable();
     points.dedup();
     let nodes = points.len();
-    let words = key_words.len().div_ceil(32);
-    let cells = nodes.checked_mul(words).ok_or("sweep matrix overflow")?;
-    if cells.saturating_mul(12) > MAX_MATRIX_BYTES || nodes > u32::MAX as usize / 2 {
+    let dense_words = key_words.len().div_ceil(32);
+    if nodes > u32::MAX as usize / 2 || key_words.len() > u32::MAX as usize
+        || (!partitioned && nodes.saturating_mul(dense_words).saturating_mul(12) > MAX_MATRIX_BYTES)
+    {
         return decline("matrix budget", started);
     }
-    let node = |code: u32| points.binary_search(&code).ok().map(|index| index as u32);
+    // A declined sweep also pays to build the graph. On a contiguous domain
+    // the rank is arithmetic, including for guards outside the graph.
+    let base = points[0];
+    let contiguous = (points[nodes - 1] - base) as usize == nodes - 1;
+    let node = |code: u32| {
+        if contiguous {
+            let index = code.wrapping_sub(base);
+            (index < nodes as u32).then_some(index)
+        } else {
+            points.binary_search(&code).ok().map(|index| index as u32)
+        }
+    };
     let key = |word: u64| key_words.binary_search(&word).ok().map(|index| index as u32);
 
     // Reverse postorder of the propagation graph: roots first, then the rest.
     let mut successor_offsets = vec![0u32; nodes + 1];
     let mut indegree = vec![0u32; nodes];
     let edge_nodes: Vec<(u32, u32)> = pairs
-        .iter()
-        .map(|&(from, to)| (node(from).expect("edge point"), node(to).expect("edge point")))
+        .into_iter()
+        .map(|(from, to)| (node(from).expect("edge point"), node(to).expect("edge point")))
         .collect();
     for &(from, to) in &edge_nodes {
         successor_offsets[from as usize + 1] += 1;
@@ -173,12 +236,31 @@ pub fn closure<K: 'static, W: Word + 'static>(
         successors[cursor[from as usize] as usize] = to;
         cursor[from as usize] += 1;
     }
-    let mut visited = vec![false; nodes];
+    let cuts = if partitioned { partition::cuts(&edge_nodes, &mut cursor[..nodes]) } else { Vec::new() };
+    let whole = [0, nodes as u32];
+    let ranges = if cuts.is_empty() { &whole[..] } else { &cuts[..] };
     let mut postorder = Vec::with_capacity(nodes);
+    if partitioned {
+        let span = ranges.windows(2).map(|p| p[1] - p[0]).max().unwrap() as usize;
+        let fallback = adaptive && partition::shallow(
+            span, &successor_offsets, &successors, &indegree, &mut cursor[..nodes], &mut postorder,
+        );
+        if trace() {
+            eprintln!("gpu_datalog_sweep_plan\tnodes={nodes}\twords={dense_words}\tranges={}\tspan={span}\tfallback={fallback}", ranges.len() - 1);
+        }
+        if fallback {
+            return decline("shallow propagation", started);
+        }
+        postorder.clear();
+    }
+    let mut visited = vec![false; nodes];
     let mut stack: Vec<(u32, u32)> = Vec::new();
-    let roots = (0..nodes as u32)
-        .filter(|&index| indegree[index as usize] == 0)
-        .chain(0..nodes as u32);
+    // Postorder is reversed below. Visit ranges in reverse so their original
+    // boundaries are also the boundaries in RPO, including isolated seeds.
+    let roots = ranges.windows(2).rev().flat_map(|pair| {
+        let range = pair[0]..pair[1];
+        range.clone().filter(|&index| indegree[index as usize] == 0).chain(range)
+    });
     for root in roots {
         if visited[root as usize] {
             continue;
@@ -220,18 +302,35 @@ pub fn closure<K: 'static, W: Word + 'static>(
         *slot += 1;
     }
 
-    // (key, RPO node) pairs of the seeds and of every guard.
+    let mut seed_pairs: (Vec<u32>, Vec<u32>) = seeds.iter().map(|&(word, code)| {
+        (key(word).expect("seed key"), rpo[node(code).expect("seed point") as usize])
+    }).unzip();
+    let columns = partition::Columns::assign(
+        &cuts, key_words.len(), &seed_pairs.0, &seed_pairs.1, &mut cursor[..nodes],
+    );
+    let words = columns.width.div_ceil(32);
+    let cells = nodes.checked_mul(words).ok_or("sweep matrix overflow")?;
+    if cells.saturating_mul(12) > MAX_MATRIX_BYTES {
+        return decline("matrix budget", started);
+    }
+    for (k, &rank) in seed_pairs.0.iter_mut().zip(&seed_pairs.1) {
+        *k = columns.bit(*k, rank).expect("key owns every seed");
+    }
+
+    // Restrict each guard to its logical key's domain before remapping.
     let collect = |rows: &[u32], arity: usize, at: &[usize], point: usize| -> (Vec<u32>, Vec<u32>) {
         let (mut key_list, mut node_list) = (Vec::new(), Vec::new());
         for row in rows.chunks_exact(arity) {
             if let (Some(k), Some(n)) = (key(key_word(row, at)), node(row[point])) {
-                key_list.push(k);
-                node_list.push(rpo[n as usize]);
+                let rank = rpo[n as usize];
+                if let Some(bit) = columns.bit(k, rank) {
+                    key_list.push(bit);
+                    node_list.push(rank);
+                }
             }
         }
         (key_list, node_list)
     };
-    let seed_pairs = collect(&seed_rows, arity, keys, point);
     let mut kill = (Vec::new(), Vec::new());
     let mut positive = None;
     for guard in guards {
@@ -290,17 +389,35 @@ pub fn closure<K: 'static, W: Word + 'static>(
         cuda_core::simt::memory::memcpy_dtod_async(reached.cu_deviceptr(), seed_matrix.cu_deviceptr(), cells * 4, stream.cu_stream())?;
     }
     let offsets = Buffer::from_host_async(pool.clone(), &predecessor_offsets)?;
-    let preds = Buffer::from_host_async(pool.clone(), &predecessors.iter().copied().chain([0]).collect::<Vec<_>>())?;
+    let preds = Buffer::from_host_async(pool.clone(), &predecessors)?;
     let passes = Buffer::<u32>::zeroed(pool.clone(), 1)?;
-    module.sweep(
-        stream, &module.prepare_sweep(LaunchConfig1D::new(words.div_ceil(32) as u32, 32, 0))?,
-        allowed.ptr(), reached.ptr(), offsets.ptr(), preds.ptr(), nodes as u32, words as u32, passes.ptr(),
-    )?;
+    let warps = words.div_ceil(32);
+    if cuts.is_empty() {
+        module.sweep(
+            stream, &module.prepare_sweep(LaunchConfig1D::new(warps as u32, 32, 0))?,
+            allowed.ptr(), reached.ptr(), offsets.ptr(), preds.ptr(), nodes as u32, words as u32, passes.ptr(),
+        )?;
+    } else {
+        // At most one block per matrix cell; the matrix budget bounds grid.x.
+        let grid = (cuts.len() - 1) * warps;
+        let bounds = Buffer::from_host_async(pool.clone(), &cuts)?;
+        module.sweep_partitioned(
+            stream, &module.prepare_sweep_partitioned(LaunchConfig1D::new(grid as u32, 32, 0))?,
+            allowed.ptr(), reached.ptr(), offsets.ptr(), preds.ptr(), bounds.ptr(), warps as u32,
+            words as u32, passes.ptr(),
+        )?;
+    }
     drop(allowed);
 
     // Emission: one block per (key, 1024-point chunk) in key-major order.
     let chunks = nodes.div_ceil(1024);
-    let blocks = key_words.len() * chunks;
+    let jobs = columns.jobs();
+    let blocks = if jobs.is_empty() { key_words.len() * chunks } else { jobs.len() / 4 };
+    let job_ids = (!jobs.is_empty()).then(|| Buffer::from_host_async(pool.clone(), &jobs)).transpose()?;
+    let ids = job_ids.as_ref().map_or(std::ptr::null(), |ids| ids.ptr() as *const u32);
+    if trace() {
+        eprintln!("gpu_datalog_sweep_emission\tblocks={blocks}\tdense={}\twords={words}\tdense_words={dense_words}", key_words.len() * chunks);
+    }
     let order = Buffer::from_host_async(pool.clone(), &rpo)?;
     let point_words: Vec<u64> = points.iter().map(|&code| (code as u64) << fields[point].shift).collect();
     let point_words = Buffer::from_host_async(pool.clone(), &point_words)?;
@@ -309,7 +426,7 @@ pub fn closure<K: 'static, W: Word + 'static>(
     let grid = blocks.clamp(1, 142 * 64) as u32;
     module.emit_count(
         stream, &module.prepare_emit_count(LaunchConfig1D::new(grid, 256, 4))?,
-        reached.ptr(), seed_matrix.ptr(), order.ptr(), nodes as u32, key_words.len() as u32,
+        reached.ptr(), seed_matrix.ptr(), order.ptr(), nodes as u32, ids, blocks as u64,
         words as u32, chunks as u32, counts.ptr(),
     )?;
     let (starts, total) = crate::interval::exclusive_scan(&pool, &counts, blocks)?;
@@ -327,8 +444,8 @@ pub fn closure<K: 'static, W: Word + 'static>(
     if fresh != 0 {
         module.emit_write(
             stream, &module.prepare_emit_write(LaunchConfig1D::new(grid, 256, 64))?,
-            reached.ptr(), seed_matrix.ptr(), order.ptr(), nodes as u32, key_words.len() as u32,
-            words as u32, chunks as u32, starts.ptr(), key_list.ptr(), point_words.ptr(),
+            reached.ptr(), seed_matrix.ptr(), order.ptr(), nodes as u32, ids, blocks as u64,
+            words as u32, chunks as u32, counts.ptr(), starts.ptr(), key_list.ptr(), point_words.ptr(),
             output.ptr().cast::<u64>(),
         )?;
     }
@@ -351,30 +468,9 @@ pub fn closure<K: 'static, W: Word + 'static>(
     Ok(Some(batch))
 }
 
-static LINKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Marks that the executable contains a program whose translation runs a
-/// stratum by sweep. Not called by hand: the compiler emits an `.init_array`
-/// entry pointing here for every swept stratum, so the flag is set before
-/// `main` exactly in executables that link such a program.
-#[doc(hidden)]
-pub extern "C" fn linked() {
-    LINKED.store(true, std::sync::atomic::Ordering::Relaxed);
-}
-
-/// Loads the sweep kernels and the scan kernels they use into `pool`'s
-/// context when the executable links a swept program ([`linked`]).
-/// [`crate::thread_pool`] calls it once when it creates the pool, so the
-/// one-time module load is a pool-creation cost like context creation, not a
-/// cost of the first swept stratum (it dominated small bodies: mime_guess
-/// fixpoint 0.023 → 0.050 s with the load on first use), and executables
-/// without a swept program (DOOP, ddisasm) pay nothing.
+/// Immediate sweep plans load at program entry. Automatic plans load lazily
+/// so a short fixpoint pays neither module load, even in a mixed binary.
 pub fn preload(pool: &Pool) -> Result<()> {
-    if !LINKED.load(std::sync::atomic::Ordering::Relaxed)
-        || std::env::var_os("GPU_DATALOG_SWEEP").as_deref() == Some(std::ffi::OsStr::new("0"))
-    {
-        return Ok(());
-    }
     let started = std::time::Instant::now();
     module(pool)?;
     crate::interval::preload(pool)?;
@@ -458,23 +554,44 @@ mod sweep_kernels {
         passes: *mut u32,
     ) {
         let column = thread::index_1d().get() as usize;
-        if column >= words as usize {
+        sweep_range(allowed, reached, offsets, preds, 0, nodes as usize, column, words as usize, passes);
+    }
+
+    #[kernel]
+    #[launch_bounds(32)]
+    #[launch_contract(domain = 1, block = (32, 1, 1))]
+    pub fn sweep_partitioned(
+        allowed: *const u32, reached: *mut u32, offsets: *const u32, preds: *const u32,
+        bounds: *const u32, warps: u32, words: u32, passes: *mut u32,
+    ) {
+        let block = thread::blockIdx_x();
+        let range = (block / warps) as usize;
+        let column = ((block % warps) * 32 + thread::threadIdx_x()) as usize;
+        let (first, end) = unsafe { (*bounds.add(range), *bounds.add(range + 1)) };
+        sweep_range(allowed, reached, offsets, preds, first as usize, end as usize, column, words as usize, passes);
+    }
+
+    // No predecessor can be in another range. Each thread is the only
+    // writer of its column in [first, count), including across repeated passes.
+    #[device]
+    fn sweep_range(
+        allowed: *const u32, reached: *mut u32, offsets: *const u32, preds: *const u32,
+        first: usize, count: usize, column: usize, width: usize, passes: *mut u32,
+    ) {
+        if column >= width {
             return;
         }
-        let width = words as usize;
-        let count = nodes as usize;
         let mut pass = 0u32;
         loop {
             let mut changed = false;
             let mut carry = 0u32;
             unsafe {
-                let mut begin = *offsets;
-                // Software pipeline: the next point's loads do not depend on
-                // this point's result, so issue them before it is computed.
-                let mut next_end = if count > 0 { *offsets.add(1) } else { 0 };
-                let mut next_allowed = if count > 0 { *allowed.add(column) } else { 0 };
-                let mut next_reached = if count > 0 { *reached.add(column) } else { 0 };
-                let mut y = 0usize;
+                let mut begin = *offsets.add(first);
+                // Every range is nonempty. Pipeline loads within this range.
+                let mut next_end = *offsets.add(first + 1);
+                let mut next_allowed = *allowed.add(first * width + column);
+                let mut next_reached = *reached.add(first * width + column);
+                let mut y = first;
                 while y < count {
                     let end = next_end;
                     let gate = next_allowed;
@@ -512,6 +629,18 @@ mod sweep_kernels {
     }
 
     #[device]
+    fn emission_job(ids: *const u32, block: u64, chunks: u32, points: u32) -> (u32, u32, u32, u32) {
+        if ids.is_null() {
+            let key = (block / chunks as u64) as u32;
+            return (key, key, (block % chunks as u64) as u32 * 1024, points);
+        }
+        unsafe {
+            let job = ids.add(4 * block as usize);
+            (*job, *job.add(1), *job.add(2), *job.add(3))
+        }
+    }
+
+    #[device]
     fn fresh_bit(
         reached: *const u32, seeds: *const u32, order: *const u32, j: u32, points: u32,
         words: u32, word: usize, bit: u32,
@@ -530,26 +659,24 @@ mod sweep_kernels {
     #[launch_bounds(256)]
     #[launch_contract(domain = 1, block = (256, 1, 1), dynamic_shared_range = (4, 4))]
     pub fn emit_count(
-        reached: *const u32, seeds: *const u32, order: *const u32, points: u32, keys: u32,
+        reached: *const u32, seeds: *const u32, order: *const u32, points: u32, ids: *const u32, total: u64,
         words: u32, chunks: u32, counts: *mut u32,
     ) {
         let shared = DynamicSharedArray::<u32>::get();
         let tid = thread::threadIdx_x();
-        let total = keys as u64 * chunks as u64;
         let mut block = thread::blockIdx_x() as u64;
         while block < total {
-            let key = (block / chunks as u64) as u32;
-            let chunk = (block % chunks as u64) as u32;
+            let (_, slot, start, end) = emission_job(ids, block, chunks, points);
             if tid == 0 {
                 unsafe { *shared = 0 };
             }
             thread::sync_threads();
-            let (word, bit) = ((key / 32) as usize, 1u32 << (key % 32));
+            let (word, bit) = ((slot / 32) as usize, 1u32 << (slot % 32));
             let mut local = 0u32;
             let mut round = 0u32;
             while round < 4 {
-                let j = chunk * 1024 + round * 256 + tid;
-                local += fresh_bit(reached, seeds, order, j, points, words, word, bit) as u32;
+                let j = start + round * 256 + tid;
+                local += fresh_bit(reached, seeds, order, j, end, words, word, bit) as u32;
                 round += 1;
             }
             if local != 0 {
@@ -569,25 +696,28 @@ mod sweep_kernels {
     #[launch_bounds(256)]
     #[launch_contract(domain = 1, block = (256, 1, 1), dynamic_shared_range = (64, 64))]
     pub fn emit_write(
-        reached: *const u32, seeds: *const u32, order: *const u32, points: u32, keys: u32,
-        words: u32, chunks: u32, starts: *const u64, key_words: *const u64,
+        reached: *const u32, seeds: *const u32, order: *const u32, points: u32, ids: *const u32, total: u64,
+        words: u32, chunks: u32, counts: *const u32, starts: *const u64, key_words: *const u64,
         point_words: *const u64, output: *mut u64,
     ) {
         let warp_counts = DynamicSharedArray::<u32>::get();
         let tid = thread::threadIdx_x();
         let (warp_id, lane) = (tid / 32, warp::lane_id());
-        let total = keys as u64 * chunks as u64;
         let mut block = thread::blockIdx_x() as u64;
         while block < total {
-            let key = (block / chunks as u64) as u32;
-            let chunk = (block % chunks as u64) as u32;
-            let (word, bit) = ((key / 32) as usize, 1u32 << (key % 32));
+            // Block-uniform skip: no lane bypasses a sibling's barrier.
+            if unsafe { *counts.add(block as usize) } == 0 {
+                block += thread::gridDim_x() as u64;
+                continue;
+            }
+            let (key, slot, start, end) = emission_job(ids, block, chunks, points);
+            let (word, bit) = ((slot / 32) as usize, 1u32 << (slot % 32));
             let base = unsafe { *key_words.add(key as usize) };
             let mut position = unsafe { *starts.add(block as usize) };
             let mut round = 0u32;
             while round < 4 {
-                let j = chunk * 1024 + round * 256 + tid;
-                let fresh = fresh_bit(reached, seeds, order, j, points, words, word, bit);
+                let j = start + round * 256 + tid;
+                let fresh = fresh_bit(reached, seeds, order, j, end, words, word, bit);
                 let ballot = warp::ballot_sync(u32::MAX, fresh);
                 if lane == 0 {
                     unsafe { *warp_counts.add(warp_id as usize) = ballot.count_ones() };

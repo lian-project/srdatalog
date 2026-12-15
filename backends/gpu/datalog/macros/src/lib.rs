@@ -17,7 +17,11 @@ pub fn device_storage(input: TokenStream) -> TokenStream {
 /// it takes, in its parameter order, as read descriptions (`delta R`,
 /// `R[columns]`, `keys R`; the scan first): the printer binds them by description
 /// and rejects a missing or undeclared input.
-/// `recursion(sweep)` evaluates every linear-recursion stratum by per-key sweep.
+/// Guarded linear propagation over input edges is planned automatically.
+/// `recursion(rounds)` keeps ordinary rounds; `recursion(sweep)` requests
+/// immediate per-key closure for all supported linear strata.
+/// `recursion(adaptive, 1, 3)` restricts automatic selection to the listed
+/// Incremental step variants and checks their eligibility on replay.
 /// `split` requests grid-wide lists for eligible first and final expansions.
 /// `share` allows the listed versions to retain eligible expansion pools.
 /// An empty list requests private expansion throughout. Cooperative witness
@@ -42,10 +46,28 @@ fn hooks(args: proc_macro2::TokenStream) -> syn::Result<cq_gpu_datalog_core::pri
                 let content;
                 syn::parenthesized!(content in input);
                 let strategy: syn::Ident = content.parse()?;
-                if strategy != "sweep" || !content.is_empty() {
-                    return Err(syn::Error::new_spanned(strategy, "expected recursion(sweep)"));
+                use cq_gpu_datalog_core::print::Recursion;
+                let plan = if strategy == "adaptive" {
+                    let mut variants = std::collections::BTreeSet::new();
+                    loop {
+                        content.parse::<syn::Token![,]>()?;
+                        let index: syn::Index = content.parse()?;
+                        if !variants.insert(index.index as usize) {
+                            return Err(syn::Error::new_spanned(index, "duplicate adaptive recursion variant"));
+                        }
+                        if content.is_empty() { break; }
+                    }
+                    Recursion::Adaptive(variants)
+                } else if strategy == "sweep" && content.is_empty() {
+                    Recursion::Sweep
+                } else if strategy == "rounds" && content.is_empty() {
+                    Recursion::Rounds
+                } else {
+                    return Err(syn::Error::new_spanned(strategy, "expected recursion(sweep), recursion(rounds) or recursion(adaptive, variants...)"));
+                };
+                if hooks.recursion.replace(plan).is_some() {
+                    return Err(syn::Error::new_spanned(strategy, "duplicate recursion strategy"));
                 }
-                hooks.sweep = true;
                 if !input.is_empty() {
                     input.parse::<syn::Token![,]>()?;
                 }
@@ -158,7 +180,13 @@ mod tests {
         assert!(hooks(r#"split("A@0")"#.parse().unwrap()).unwrap().share.is_none());
         assert!(hooks("share()".parse().unwrap()).unwrap().share.is_some_and(|share| share.is_empty()));
         let parsed = hooks(r#"recursion(sweep), share("A@0", "B@seed")"#.parse().unwrap()).unwrap();
-        assert!(parsed.sweep && parsed.share.is_some_and(|share| share.len() == 2 && share.contains("B@seed")));
+        use cq_gpu_datalog_core::print::Recursion;
+        assert!(parsed.recursion == Some(Recursion::Sweep) && parsed.share.is_some_and(|share| share.len() == 2 && share.contains("B@seed")));
+        assert_eq!(hooks("recursion(rounds)".parse().unwrap()).unwrap().recursion, Some(Recursion::Rounds));
+        assert_eq!(hooks("recursion(adaptive, 5, 1)".parse().unwrap()).unwrap().recursion,
+            Some(Recursion::Adaptive([1, 5].into())));
+        assert!(hooks("recursion(adaptive, 1, 1)".parse().unwrap()).is_err());
+        assert!(hooks("recursion(sweep), recursion(rounds)".parse().unwrap()).is_err());
         let error = hooks(r#"share("A@0"), share("A@0")"#.parse().unwrap()).err().unwrap();
         assert!(error.to_string().contains("duplicate share label `A@0`"));
     }

@@ -725,6 +725,15 @@ pub fn compile(program: &Program) -> syn::Result<syn::Expr> {
     compile_with(program, &HoleHooks::default())
 }
 
+/// A recursion policy never overrides a hand-scheduled step.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Recursion {
+    Rounds,
+    Sweep,
+    /// Incremental variants selected by the offline planner.
+    Adaptive(BTreeSet<usize>),
+}
+
 /// Round printer hooks keyed by `rule@delta` (the profile label without `#hole`).
 /// Scheduling selectors also admit `#variant` relative to this Incremental
 /// program. Manual Rust replacements always require a named version.
@@ -739,8 +748,9 @@ pub struct HoleHooks {
     pub manual: BTreeMap<String, ManualHook>,
     /// Obsolete input observer requests are diagnosed with their rule and path.
     pub observe: BTreeMap<String, syn::Path>,
-    /// `recursion(sweep)`: run linear-recursion strata as per-key sweeps.
-    pub sweep: bool,
+    /// Unpinned: plan guarded propagation. Explicit sweep or rounds pins
+    /// override the strategy, never the structural legality checks.
+    pub recursion: Option<Recursion>,
     /// GPU-LevelSplit / GPU-OutputSplit: versions whose generated terminal
     /// splits its first-level and terminal expansions over the grid (`split;`).
     pub split: BTreeSet<String>,
@@ -1520,6 +1530,13 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
         ));
     }
     let mut strata = Vec::new();
+    let mut sweep_graphs = BTreeMap::new();
+    let automatic = !matches!(hooks.recursion, Some(Recursion::Sweep));
+    let selected = match &hooks.recursion {
+        Some(Recursion::Adaptive(variants)) => Some(variants),
+        _ => None,
+    };
+    let mut matched = 0;
     for (index, stratum) in context.strata.iter().enumerate() {
         let mut keys = Vec::new();
         for key in &stratum.keys {
@@ -1594,15 +1611,21 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
             "any_delta" => quote!(false #(|| #lengths != 0)*),
             _ => unreachable!("checked termination"),
         };
-        let rounds = match stratum.loop_form.to_string().as_str() {
-            "while_nonempty" => quote!(while #condition { #step }),
-            "loop_until_empty" => quote!(loop { if !(#condition) { break; } #step }),
-            _ => unreachable!("checked loop"),
+        // A closure cannot replace an observed or hand-scheduled traversal.
+        let sweep = match stratum.steps.as_slice() {
+            [rule] if !matches!(hooks.recursion, Some(Recursion::Rounds))
+                && selected.is_none_or(|variants| variants.contains(&rule.variant))
+                && set_writers.contains(&rule.hole) && !excluded.contains(&rule.hole)
+                && !split_holes.contains(&rule.hole) && !factored.contains(&rule.hole) =>
+                crate::sweep::plan(program, index, automatic),
+            _ => None,
         };
-        // Translation choice: a linear-recursion stratum runs as one per-key
-        // sweep closure; the runtime may decline, and then the rounds run.
-        let rounds = match hooks.sweep.then(|| crate::sweep::plan(program, index)).flatten() {
-            Some((relation, call)) => {
+        let rounds = match sweep {
+            Some(crate::sweep::Plan { relation, edge_rows, guarded_input, call }) => {
+                matched += 1;
+                let next = sweep_graphs.len();
+                let observed = sweep_graphs.entry(edge_rows.clone()).or_insert_with(|| local("swept", next));
+                let seeds = context.relations[relation].delta_host.as_ref().expect("checked recursive delta");
                 let fresh = local("fresh", relation);
                 let orders = admitted_orders(program, relation, &fresh);
                 let layouts = context.layouts.iter().enumerate()
@@ -1619,24 +1642,31 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
                 }
                 publish.extend(view_refresh(program, &full_states, &holes, &stratum.view_holes, relation, &fresh)?);
                 quote!(
-                    {
-                        // Link-time registration (`sweep::linked`): only
-                        // executables containing a swept program preload the
-                        // sweep kernels at pool creation. The reference keeps
-                        // the entry in this program's linked object.
-                        #[used]
-                        #[unsafe(link_section = ".init_array")]
-                        static __CQ_GPU_SWEEP_LINKED: extern "C" fn() = ::gpu_datalog_runtime::sweep::linked;
-                        ::core::hint::black_box(&__CQ_GPU_SWEEP_LINKED);
-                    }
-                    #call
-                    match __cq_gpu_sweep {
-                        Some(#fresh) => if !#fresh.is_empty() { #orders #publish },
-                        None => { #rounds }
+                    // The seed is round zero. Spend the probe budget doing
+                    // useful sparse work; a short closure never reads back the
+                    // graph. A later sweep starts from *all* committed rows,
+                    // so its fresh set excludes the entire sparse prefix.
+                    let __cq_gpu_attempt = __cq_gpu_strategy.attempt(#edge_rows.len(), #seeds.len(), #guarded_input, #observed.get());
+                    while #condition {
+                        if Some(__cq_gpu_round) == __cq_gpu_attempt {
+                            #call
+                            if let Some(#fresh) = __cq_gpu_sweep {
+                                // Reuse evidence of depth, not the closure:
+                                // the next direction and guards can differ.
+                                #observed.set(true);
+                                if !#fresh.is_empty() { #orders #publish }
+                                break;
+                            }
+                        }
+                        #step
                     }
                 )
             }
-            None => rounds,
+            None => match stratum.loop_form.to_string().as_str() {
+                "while_nonempty" => quote!(while #condition { #step }),
+                "loop_until_empty" => quote!(loop { if !(#condition) { break; } #step }),
+                _ => unreachable!("checked loop"),
+            },
         };
         // Trim between strata, but leave the final stratum's free pages in
         // the pool for output materialization and eventual pool teardown.
@@ -1726,6 +1756,20 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
         let relation = context.relations[layout.relation].declaration.name.to_string();
         quote!(#host.trace_full_state(#relation, #index, #owner);)
     });
+    if !observes_witnesses && selected.is_some_and(|variants| matched != variants.len()) {
+        return Err(syn::Error::new_spanned(program, "adaptive recursion requires eligible, unscheduled guarded step variants"));
+    }
+    let strategy = (!sweep_graphs.is_empty()).then(|| {
+        let observed = sweep_graphs.values();
+        quote!(
+            let __cq_gpu_strategy = ::gpu_datalog_runtime::sweep::Strategy::select(#automatic);
+            if __cq_gpu_strategy == ::gpu_datalog_runtime::sweep::Strategy::Whole
+                || __cq_gpu_strategy == ::gpu_datalog_runtime::sweep::Strategy::Partition {
+                ::gpu_datalog_runtime::sweep::preload(&__cq_gpu_pool)?;
+            }
+            #(let #observed = ::core::cell::Cell::new(false);)*
+        )
+    });
     let input_setup = rule_inputs.setup();
     let (early_setup, input_setup) = if early_inputs { (input_setup, TokenStream::new()) } else { (TokenStream::new(), input_setup) };
     syn::parse2(quote!({
@@ -1733,6 +1777,7 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
         #(#hole_items)*
         (|| -> ::gpu_datalog_runtime::Result<_> {
             let __cq_gpu_pool = ::gpu_datalog_runtime::thread_pool()?;
+            #strategy
             ::gpu_datalog_runtime::phases::start();
             let __cq_gpu_edb_phase = |phase: &'static str, relation: &str| {
                 if ::gpu_datalog_runtime::profiling() {

@@ -9,9 +9,16 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use serde::Serialize;
 
+/// Requested execution of a steady variant. Adaptive retains ordinary
+/// rounds as both the probe and the fallback for unsuitable inputs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Recursion { Rounds, Adaptive, Sweep }
+
 /// What the emitter is asked to do, distinct from the abstract optimum.
 #[derive(Serialize)]
 pub struct Scheduling {
+    pub recursion: Option<Recursion>,
     pub factor: bool,
     pub split: bool,
     pub pool: Pool,
@@ -129,6 +136,21 @@ pub(super) fn assemble(env: &Environment<'_, '_>, assembly: &mut Assembly) -> Re
     let mut splits = Vec::new();
     let mut shares = Vec::new();
     let mut frontiers = Vec::new();
+    // The same logical proof is checked again against the replayed layouts.
+    // A schedule refers to stable Incremental variants, never hole numbers.
+    let mut recursion = vec![Recursion::Rounds; env.planned.storage.incremental.variants.len()];
+    if env.tuning.sweep != Some(false) {
+        for i in 0..env.planned.context.strata.len() {
+            let Some(shape) = round::propagation::recognize(env.planned, i) else { continue };
+            if shape.guards.iter().filter(|g| g.positive).count() > 1 { continue; }
+            if env.tuning.sweep == Some(true) {
+                recursion[shape.variant] = Recursion::Sweep;
+            } else if shape.guarded_input(env.planned) {
+                recursion[shape.variant] = Recursion::Adaptive;
+            }
+        }
+    }
+    let mut adaptive = Vec::new();
     for h in &env.report.holes {
         let Origin::Rule { variant, seed, .. } = h.origin else {
             continue;
@@ -200,9 +222,14 @@ pub(super) fn assemble(env: &Environment<'_, '_>, assembly: &mut Assembly) -> Re
                 .decompose
                 .extend(advice(reserve_previous, spread)?.into_passes());
         }
+        let strategy = if factor || split || frontier { Recursion::Rounds } else { recursion[variant] };
+        if strategy == Recursion::Adaptive {
+            adaptive.push(syn::Index::from(variant));
+        }
         assembly.scheduling.insert(
             variant,
             Scheduling {
+                recursion: (!seed).then_some(strategy),
                 factor,
                 split,
                 pool,
@@ -223,7 +250,13 @@ pub(super) fn assemble(env: &Environment<'_, '_>, assembly: &mut Assembly) -> Re
             .arguments
             .extend(quote!(factor_roots(#(#factors),*);));
     }
-    let sweep = env.tuning.sweep.unwrap_or(false).then(|| quote!(recursion(sweep),));
+    let sweep = if env.tuning.sweep == Some(true) {
+        quote!(recursion(sweep),)
+    } else if !adaptive.is_empty() {
+        quote!(recursion(adaptive, #(#adaptive),*),)
+    } else {
+        quote!(recursion(rounds),)
+    };
     assembly.program.print = Some(
         syn::parse_quote!(::cq_gpu_datalog::print_rounds(#sweep frontier(#(#frontiers),*), split(#(#splits),*), share(#(#shares),*))),
     );

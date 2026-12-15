@@ -1407,7 +1407,7 @@ fn guard_program(idb: bool) -> syn::Result<cq_lang_datalog_round::Program> {
         M((1u32), *x) :- R(x);
         R(*y) :- M((1u32), (2u32)), E(y, _);
     });
-    let source = syn::parse2(quote! {
+    bound_program(quote! {
         struct Guards;
         relation F(f:u32) = (f);
         relation E(x:u32,y:u32) = (e);
@@ -1417,7 +1417,42 @@ fn guard_program(idb: bool) -> syn::Result<cq_lang_datalog_round::Program> {
         R(*x) :- F((1u32)), E(x, _);
         R(*y) :- R(x), E(x, y);
         #derived
-    })?;
+    })
+}
+
+#[test]
+fn closure_does_not_displace_binary_union_or_ignore_residual_predicates() {
+    let p = program_with_symbols(syn::parse_quote!(u32), quote!());
+    assert!(crate::sweep::plan(&p, 0, true).is_none());
+    assert!(crate::sweep::plan(&p, 0, false).is_some());
+    for (tail, eligible) in [(quote!(), true), (quote!(, where k != y), false)] {
+        let p = bound_program(quote! {
+            struct Propagate;
+            relation Start(k:u32,x:u32) = (seeds);
+            relation E(x:u32,y:u32) = (edges);
+            relation Stop(k:u32,x:u32) = (stops);
+            relation R(k:u32,x:u32);
+            output R;
+            R(*k,*x) :- Start(k,x);
+            R(*k,*y) :- R(k,x), E(x,y), !Stop(k,y) #tail;
+        }).unwrap();
+        assert_eq!(crate::sweep::plan(&p, 0, true).is_some(), eligible);
+        let step = p.context.strata[0].steps[0].variant;
+        let replay = |variant| print::compile_with(&p, &print::HoleHooks {
+            recursion: Some(print::Recursion::Adaptive([variant].into())),
+            ..Default::default()
+        });
+        assert!(replay(p.context.strata[0].seeds[0].variant).unwrap_err().to_string().contains("adaptive recursion"));
+        if eligible {
+            replay(step).unwrap();
+        } else {
+            assert!(replay(step).unwrap_err().to_string().contains("adaptive recursion"));
+        }
+    }
+}
+
+fn bound_program(source: proc_macro2::TokenStream) -> syn::Result<cq_lang_datalog_round::Program> {
+    let source = syn::parse2(source)?;
     let strata = cq_datalog_stratify::compile(&source)?;
     let strata = cq_datalog_specialize::compile(&strata)?;
     let incremental = cq_datalog_incremental::compile(&strata)?;

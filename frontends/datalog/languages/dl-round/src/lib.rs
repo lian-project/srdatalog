@@ -50,6 +50,7 @@ mod correspondence;
 pub mod demands;
 pub mod evidence;
 pub mod origins;
+pub mod propagation;
 mod planning;
 pub use correspondence::check_storage;
 pub mod schedule;
