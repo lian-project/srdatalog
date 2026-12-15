@@ -1,6 +1,10 @@
+[lib]
+path = "../../../planning/planners/portfolios/datalog/codeql_gpu.rs"
+
 [package]
 workspace = "../../../backends/gpu"
 name = "codeql-blocks-gpu"
+
 version = "0.1.0"
 edition = "2024"
 publish = false

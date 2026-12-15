@@ -344,6 +344,7 @@
 
 pub use cq_datalog_configuration::DatalogConfiguration;
 pub use cq_datalog_macros::datalog;
+pub use cq_datalog_macros::{plan_template, with_plan};
 #[cfg(feature = "planner-calibration")]
 pub use cq_cost::calibration;
 pub use cq_lang_datalog_incremental as incremental;

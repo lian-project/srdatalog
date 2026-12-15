@@ -19,6 +19,10 @@ cq-planning.workspace = true
 cq-lang-datalog-round.workspace = true
 cq-datalog-configuration.workspace = true
 cq-stage.workspace = true
+cq-pipeline = { path = "../../../compiler/cq-pipeline" }
+cq-lang-gpu = { path = "../../../backends/gpu/sequence/ir" }
+cq-datalog-fork.workspace = true
+cq-datalog-partition = { path = "../../../backends/parallel/partition" }
 cq-datalog-incremental.workspace = true
 cq-storage = { workspace = true, optional = true }
 cq-load = { workspace = true, optional = true }
@@ -29,11 +33,10 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+cq-gpu-datalog-core = { path = "../../../backends/gpu/datalog" }
 num-bigint = "0.4"
 cq-datalog-stratify.workspace = true
 cq-datalog-storage.workspace = true
-cq-datalog-fork.workspace = true
-cq-datalog-partition = { path = "../../../backends/parallel/partition" }
 cq-load.workspace = true
 cq-planners.workspace = true
 cq-index-policy.workspace = true

@@ -18,12 +18,12 @@ pub fn device_storage(input: TokenStream) -> TokenStream {
 /// `R[columns]`, `keys R`; the scan first): the printer binds them by description
 /// and rejects a missing or undeclared input.
 /// `recursion(sweep)` evaluates every linear-recursion stratum by per-key sweep.
-/// `split` lists the versions whose generated terminal splits its first-level
-/// and terminal expansions over the grid (GPU-LevelSplit, GPU-OutputSplit).
-/// `share`, when present (it may be empty), lists the only versions whose
-/// generated dispatch keeps its expansion pool (GPU-ExpansionShare); every
-/// other generated version keeps none. Without it every version keeps the
-/// recorded share.
+/// `split` requests grid-wide lists for eligible first and final expansions.
+/// `share` allows the listed versions to retain eligible expansion pools.
+/// An empty list requests private expansion throughout. Cooperative witness
+/// chains retain their pools, and frontier versions use separate descriptors.
+/// Without a list the ordinary structural selection applies. An allowlisted
+/// version can still lose its pool, e.g. a single expansion without RootSelect.
 #[proc_macro]
 pub fn print_rounds(input: TokenStream) -> TokenStream {
     cq_stage::pass::<cq_lang_datalog_round::Program, syn::Expr>(input.into(), |source, args| {
@@ -154,7 +154,7 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_share_section_shares_nothing_and_no_section_leaves_the_recorded_share() {
+    fn an_empty_share_allowlist_differs_from_an_omitted_section() {
         assert!(hooks(r#"split("A@0")"#.parse().unwrap()).unwrap().share.is_none());
         assert!(hooks("share()".parse().unwrap()).unwrap().share.is_some_and(|share| share.is_empty()));
         let parsed = hooks(r#"recursion(sweep), share("A@0", "B@seed")"#.parse().unwrap()).unwrap();

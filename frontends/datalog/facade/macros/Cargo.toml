@@ -10,11 +10,16 @@ publish = false
 proc-macro = true
 
 [features]
+fixpoint-timing = ["cq-datalog-print-rounds/fixpoint-timing"]
 hoist-invariants = ["cq-datalog-configuration/hoist-invariants"]
 phase-timing = ["cq-datalog-configuration/phase-timing"]
 planner-calibration = ["cq-datalog-print-rounds/planner-calibration"]
 
+[build-dependencies]
+serde_json.workspace = true
+
 [dependencies]
+serde_json.workspace = true
 cq-datalog-configuration.workspace = true
 cq-lang-datalog-source.workspace = true
 cq-lang-datalog-strata.workspace = true

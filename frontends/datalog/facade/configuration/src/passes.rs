@@ -10,6 +10,7 @@ use syn::parse::ParseStream;
 
 mod kw {
     syn::custom_keyword!(hoist_invariants);
+    syn::custom_keyword!(source_hash);
     syn::custom_keyword!(shared_filters);
     syn::custom_keyword!(force);
     syn::custom_keyword!(factor_roots);
@@ -44,10 +45,12 @@ pub fn invariant_arguments(input: ParseStream<'_>) -> syn::Result<bool> {
 
 pub struct IncrementalArguments {
     pub hoist: bool,
-    /// DL-FactorRoot: record every key-factored delta root (`factor_roots;`);
-    /// `factor_roots(fan_back);` also applies DL-FanBack.
+    /// `factor_roots;` or `factor_roots(fan_back);` applies to all eligible variants.
     pub factor: bool,
     pub fan_back: bool,
+    /// Nonempty for `factor_roots(3, 5);` or `factor_roots(fan_back, 3, 5);`.
+    /// Indices are zero-based positions in the compiled Incremental variant list.
+    pub factor_variants: std::collections::BTreeMap<usize, proc_macro2::Span>,
     pub driver: cq_datalog_incremental::DriverPolicy,
     pub plans: Vec<cq_datalog_incremental::RulePlan>,
 }
@@ -56,6 +59,7 @@ pub fn incremental_arguments(input: ParseStream<'_>) -> syn::Result<IncrementalA
     let mut hoist = false;
     let mut factor = false;
     let mut fan_back = false;
+    let mut factor_variants = std::collections::BTreeMap::new();
     let mut driver = None;
     let mut plans = Vec::new();
     while !input.is_empty() {
@@ -74,8 +78,28 @@ pub fn incremental_arguments(input: ParseStream<'_>) -> syn::Result<IncrementalA
             if input.peek(syn::token::Paren) {
                 let argument;
                 syn::parenthesized!(argument in input);
-                argument.parse::<kw::fan_back>()?;
-                fan_back = true;
+                fan_back = argument.peek(kw::fan_back);
+                if fan_back {
+                    argument.parse::<kw::fan_back>()?;
+                }
+                if !fan_back || !argument.is_empty() {
+                    loop {
+                        if fan_back || !factor_variants.is_empty() {
+                            argument.parse::<Token![,]>()?;
+                        }
+                        let selector = argument.parse::<syn::LitInt>()?;
+                        let index = selector.base10_parse::<usize>()?;
+                        if factor_variants.insert(index, selector.span()).is_some() {
+                            return Err(syn::Error::new_spanned(
+                                selector,
+                                format!("duplicate factor_roots variant {index}"),
+                            ));
+                        }
+                        if argument.is_empty() {
+                            break;
+                        }
+                    }
+                }
             }
         } else if input.peek(kw::driver) {
             input.parse::<kw::driver>()?;
@@ -105,7 +129,7 @@ pub fn incremental_arguments(input: ParseStream<'_>) -> syn::Result<IncrementalA
             plans.push(argument.parse::<cq_datalog_incremental::RulePlan>()?);
         } else {
             return Err(
-                input.error("expected hoist_invariants;, factor_roots[(fan_back)];, driver(delta_first); or plan(..);")
+                input.error("expected hoist_invariants;, factor_roots; or factor_roots(..);, driver(delta_first); or plan(..);")
             );
         }
         input.parse::<Token![;]>()?;
@@ -114,6 +138,7 @@ pub fn incremental_arguments(input: ParseStream<'_>) -> syn::Result<IncrementalA
         hoist,
         factor,
         fan_back,
+        factor_variants,
         driver: driver.unwrap_or_default(),
         plans,
     })
@@ -138,6 +163,11 @@ pub fn surface_if_let(source: &TokenStream, arguments: TokenStream) -> syn::Resu
 /// to the same canonical Source, not file whitespace or volatile spans.
 pub fn shared_filter_hash(program: &source::Program) -> String {
     use quote::ToTokens;
+    token_hash(program.to_token_stream())
+}
+
+/// Fingerprint the source and slot arguments without depending on spans.
+pub fn token_hash(stream: TokenStream) -> String {
     use sha2::{Digest, Sha256};
     // rustc's and proc_macro2's stream printers can insert different spaces.
     // Frame leaves and group boundaries instead of hashing either rendering.
@@ -166,7 +196,7 @@ pub fn shared_filter_hash(program: &source::Program) -> String {
         }
     }
     let mut hash = Sha256::new();
-    tokens(&mut hash, program.to_token_stream());
+    tokens(&mut hash, stream);
     format!("sha256:{:x}", hash.finalize())
 }
 
@@ -176,7 +206,21 @@ pub fn stratify(source: &source::Program, arguments: TokenStream) -> syn::Result
         return cq_datalog_stratify::compile(source);
     }
     use syn::parse::Parser;
+    enum Advice {
+        Source(syn::LitStr),
+        SharedFilters(Option<(syn::LitStr, syn::LitStr)>),
+    }
     let parse = |input: ParseStream<'_>| {
+        if input.peek(kw::source_hash) {
+            input.parse::<kw::source_hash>()?;
+            let body;
+            syn::parenthesized!(body in input);
+            let hash = body.parse::<syn::LitStr>()?;
+            if !body.is_empty() {
+                return Err(body.error("expected one source hash"));
+            }
+            return Ok(Advice::Source(hash));
+        }
         input.parse::<kw::shared_filters>()?;
         let body;
         syn::parenthesized!(body in input);
@@ -189,9 +233,26 @@ pub fn stratify(source: &source::Program, arguments: TokenStream) -> syn::Result
             Some((before, body.parse::<syn::LitStr>()?))
         };
         if !body.is_empty() { return Err(body.error("unexpected shared-filter argument")); }
-        Ok(hashes)
+        Ok(Advice::SharedFilters(hashes))
     };
-    let hashes = parse.parse2(arguments)?;
+    let hashes = match parse.parse2(arguments)? {
+        Advice::SharedFilters(hashes) => hashes,
+        Advice::Source(hash) => {
+            // Evidence can be attached at replay time. Exclude it from the
+            // formula identity, but retain it in the stratified program.
+            let actual = if source.declared_evidence.is_some() {
+                let mut bare = source.clone();
+                bare.declared_evidence = None;
+                shared_filter_hash(&bare)
+            } else {
+                shared_filter_hash(source)
+            };
+            if hash.value() != actual {
+                return Err(syn::Error::new_spanned(hash, "Datalog source hash mismatch"));
+            }
+            return cq_datalog_stratify::compile(source);
+        }
+    };
     if let Some((before, _)) = &hashes {
         if before.value() != shared_filter_hash(source) {
             return Err(syn::Error::new_spanned(before, "shared-filter source mismatch"));
@@ -235,7 +296,21 @@ pub fn incremental(source: &strata::Program, arguments: TokenStream) -> syn::Res
         cq_datalog_incremental::compile_with_advice(source, arguments.driver, &arguments.plans)?
     };
     if arguments.factor {
-        incremental::factor_roots(&mut program, arguments.fan_back);
+        if arguments.factor_variants.is_empty() {
+            incremental::factor_roots(&mut program, arguments.fan_back);
+        } else {
+            for (index, span) in arguments.factor_variants {
+                let variant = program.variants.get_mut(index).ok_or_else(|| {
+                    syn::Error::new(span, format!("unknown factor_roots variant {index}"))
+                })?;
+                if !incremental::factor_root(variant, &program.strata, arguments.fan_back) {
+                    return Err(syn::Error::new(
+                        span,
+                        format!("ineligible factor_roots variant {index}"),
+                    ));
+                }
+            }
+        }
         // Diagnostic record of each DL-FactorRoot / DL-FanBack variant (build time).
         if let Some(path) = std::env::var_os("CQ_FACTOR_ROOTS_LOG") {
             use quote::ToTokens;
@@ -259,4 +334,80 @@ pub fn incremental(source: &strata::Program, arguments: TokenStream) -> syn::Res
         }
     }
     Ok(program)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use quote::quote;
+
+    #[test]
+    fn source_hash_rejects_stale_or_malformed_advice() {
+        let mut source: source::Program = syn::parse_quote! {
+            struct Reach;
+            relation E(a:i32,b:i32) = (edges);
+            relation R(a:i32,b:i32);
+            output R;
+            R(*a,*b) :- E(a,b);
+        };
+        let hash = shared_filter_hash(&source);
+        let advice = quote!(source_hash(#hash));
+        let ordinary = cq_datalog_stratify::compile(&source).unwrap();
+        assert_eq!(stratify(&source, advice.clone()).unwrap(), ordinary);
+        for invalid in [
+            quote!(source_hash()),
+            quote!(source_hash("sha256:bad")),
+            quote!(source_hash(#hash, #hash)),
+            quote!(source_hash(#hash);),
+        ] {
+            assert!(stratify(&source, invalid).is_err());
+        }
+        source.rules[0] = syn::parse_quote!(R(*b,*a) :- E(a,b););
+        let error = stratify(&source, advice).unwrap_err();
+        assert!(error.to_string().contains("source hash mismatch"), "{error}");
+    }
+
+    #[test]
+    fn factor_roots_selects_incremental_variants_and_scopes_fan_back() {
+        let source: source::Program = syn::parse_quote! {
+            struct Dispatch;
+            relation Seed(h:i32,v:i32) = (seed);
+            relation Edge(x:i32,y:i32) = (edge);
+            relation Tag(h:i32) = (tags);
+            relation R(h:i32,v:i32);
+            output R;
+            R(h,v) :- Seed(h,v);
+            R(h,y) :- R(h,x), Edge(x,y);
+            R(h,y) :- R(h,x), Edge(x,y), Tag(h);
+            R(y,v) :- R(x,v), Edge(x,y);
+        };
+        let strata = cq_datalog_stratify::compile(&source).unwrap();
+        let flags = |arguments| {
+            let program = incremental(&strata, arguments).unwrap();
+            cq_datalog_incremental::check(&program.strata, &program).unwrap();
+            program.variants.iter().map(|v| (v.factor, v.fanback)).collect::<Vec<_>>()
+        };
+        let plain = (false, false);
+        let factor = (true, false);
+        let back = (true, true);
+        assert_eq!(flags(quote!(factor_roots(3);)), [plain, plain, plain, factor]);
+        assert_eq!(flags(quote!(factor_roots(fan_back, 2, 1);)), [plain, factor, back, plain]);
+        assert_eq!(flags(quote!(factor_roots(fan_back, 3);)), [plain, plain, plain, factor]);
+        assert_eq!(flags(quote!(factor_roots;)), [plain, factor, plain, factor]);
+        assert_eq!(flags(quote!(factor_roots(fan_back);)), [plain, factor, back, factor]);
+
+        for (arguments, reason) in [
+            (quote!(factor_roots(1, 1);), "duplicate"),
+            (quote!(factor_roots(1); factor_roots(3);), "duplicate"),
+            (quote!(factor_roots(fan_back, 4);), "unknown"),
+            (quote!(factor_roots(0);), "ineligible"),
+            (quote!(factor_roots(1, 2);), "ineligible"),
+        ] {
+            let error = incremental(&strata, arguments).unwrap_err();
+            assert!(error.to_string().contains(reason), "{error}");
+        }
+        for arguments in [quote!(factor_roots();), quote!(factor_roots(fan_back,);), quote!(factor_roots(1, fan_back);)] {
+            assert!(incremental(&strata, arguments).is_err());
+        }
+    }
 }

@@ -98,15 +98,26 @@ impl syn::parse::Parse for Symbols {
 struct Advice {
     symbols: Symbols,
     ratio: usize,
+    ratios: Vec<(Ident, usize)>,
 }
+
+fn parse_ratio(input: syn::parse::ParseStream<'_>) -> syn::Result<usize> {
+    let literal: syn::LitInt = input.parse()?;
+    let ratio = literal.base10_parse()?;
+    ensure(ratio >= 2, &literal, "device maintenance ratio must be at least two")?;
+    Ok(ratio)
+}
+
 impl syn::parse::Parse for Advice {
     fn parse(input: syn::parse::ParseStream<'_>) -> syn::Result<Self> {
         let mut advice = Self {
             symbols: Symbols::default(),
             ratio: 4,
+            ratios: Vec::new(),
         };
         let mut seen_symbols = false;
         let mut seen_ratio = false;
+        let mut seen_ratios = false;
         while !input.is_empty() {
             let name: syn::Ident = input.parse()?;
             let content;
@@ -118,22 +129,27 @@ impl syn::parse::Parse for Advice {
                     seen_symbols = true;
                 }
                 "ratio" if !seen_ratio => {
-                    advice.ratio = content.parse::<syn::LitInt>()?.base10_parse()?;
+                    advice.ratio = parse_ratio(&content)?;
                     if !content.is_empty() {
                         return Err(content.error("unexpected ratio contents"));
                     }
-                    if advice.ratio < 2 {
-                        return Err(syn::Error::new_spanned(
-                            name,
-                            "device maintenance ratio must be at least two",
-                        ));
-                    }
                     seen_ratio = true;
+                }
+                "ratios" if !seen_ratios => {
+                    while !content.is_empty() {
+                        let relation: Ident = content.parse()?;
+                        content.parse::<syn::Token![=>]>()?;
+                        advice.ratios.push((relation, parse_ratio(&content)?));
+                        if !content.is_empty() {
+                            content.parse::<syn::Token![,]>()?;
+                        }
+                    }
+                    seen_ratios = true;
                 }
                 _ => {
                     return Err(syn::Error::new_spanned(
                         name,
-                        "expected unique symbols(...) or ratio(...) advice",
+                        "expected unique symbols(...), ratio(...) or ratios(Rel => n, ...) advice",
                     ));
                 }
             }
@@ -461,6 +477,7 @@ fn device_relation(input: InputSchema) -> syn::Result<DeviceRelation> {
         .iter()
         .map(|ty| quote!(<#ty as ::gpu_datalog_runtime::Scalar>::COLUMN));
     let relation = DeviceRelation {
+        ratio: None,
         word: word_type(types.iter().copied())?,
         packing: syn::parse_quote!(::gpu_datalog_runtime::Packing::with_columns(&[#(#columns),*])?),
         candidates: syn::parse_quote!(::std::vec::Vec<::gpu_datalog_runtime::CandidateBatch>),
@@ -538,9 +555,9 @@ pub(crate) fn filtered_view(program: &Program, relation: usize) -> bool {
 pub(crate) fn relation_state(program: &Program, relation: usize) -> syn::Result<DeviceState> {
     let device = program.device.as_ref()
         .ok_or_else(|| syn::Error::new_spanned(program, "missing device storage records"))?;
-    let input = device.relations[relation].input.clone();
-    let types = input.columns.iter().map(|column| &column.storage).collect::<Vec<_>>();
-    device_state(layout_type(&types), input.clone(), device.ratio)
+    let record = &device.relations[relation];
+    let types = record.input.columns.iter().map(|column| &column.storage).collect::<Vec<_>>();
+    device_state(layout_type(&types), record.input.clone(), record.ratio.unwrap_or(device.ratio))
 }
 
 /// The R delta layout serving a constant-only view's direct delta read: R's
@@ -620,42 +637,57 @@ fn append(layouts: &mut Vec<storage::Layout>, relation: &Ident, columns: Vec<usi
 /// Realize a default Storage program on the device: every layout becomes a
 /// bulk-maintained full-key `RadixLayout` set, and every
 /// relation, layout and negative key set records its state and initializers.
-fn realize(source: &Program, symbols: &Symbols, ratio: usize) -> syn::Result<Program> {
+fn realize(source: &Program, advice: Advice) -> syn::Result<Program> {
+    let Advice { symbols, ratio, ratios } = advice;
     let analysis = storage::contract::check(source)?;
     let declarations = &source.incremental.strata.source.declarations;
-    let device_types = |relation: usize, columns: &[usize]| -> Vec<Type> {
-        columns
-            .iter()
-            .map(|&column| symbols.device_type(&declarations[relation].columns[column]))
-            .collect()
-    };
+    let mut relations = declarations.iter().map(|declaration| {
+        device_relation(symbols.input(
+            &declaration.columns.iter().collect::<Vec<_>>(),
+            declaration.arity(),
+        ))
+    }).collect::<syn::Result<Vec<_>>>()?;
+    for (name, value) in ratios {
+        let index = analysis.positions.get(&cq_syntax::symbol_name(&name)).ok_or_else(|| {
+            syn::Error::new_spanned(&name, format!("unknown device maintenance relation `{name}`"))
+        })?;
+        let record = &mut relations[*index];
+        if record.ratio.replace(value).is_some() {
+            return Err(syn::Error::new_spanned(&name, format!("duplicate device maintenance ratio for `{name}`")));
+        }
+    }
+    // Only filtered views own a sorter and layouts. A subtree, including its
+    // direct delta, shares the base's physical runs and cannot tune them.
+    for view in &source.incremental.strata.source.views {
+        if view.repeats().is_empty() && view.predicates.is_empty() {
+            let index = analysis.positions[&cq_syntax::symbol_name(&view.name)];
+            let base = analysis.positions[&cq_syntax::symbol_name(&view.base)];
+            ensure(
+                relations[index].ratio.is_none(),
+                &view.name,
+                "a subtree view cannot override its base's device maintenance ratio",
+            )?;
+            relations[index].ratio = relations[base].ratio;
+        }
+    }
+    let ratio_for = |index: usize| relations[index].ratio.unwrap_or(ratio);
     let mut target = source.clone();
     subtree_views(&mut target, &analysis);
     for token in device_tokens() {
         provider::declare(&mut target.tokens, token);
     }
-    let mut relations = Vec::new();
     for (index, (provider, declaration)) in
         target.providers.iter_mut().zip(declarations).enumerate()
     {
-        let logical = declaration
-            .columns
-            .iter()
-            .map(|column| &column.ty)
-            .collect::<Vec<_>>();
-        let device = device_types(index, &(0..declaration.arity()).collect::<Vec<_>>());
-        let device = device.iter().collect::<Vec<_>>();
+        let logical = declaration.columns.iter().map(|column| &column.ty).collect::<Vec<_>>();
+        let device = relations[index].input.columns.iter().map(|column| &column.storage).collect::<Vec<_>>();
         *provider = device_provider(
             &logical,
             &device,
             declaration.value.is_some(),
             provider.canonical,
-            ratio,
+            ratio_for(index),
         )?;
-        relations.push(device_relation(symbols.input(
-            &declaration.columns.iter().collect::<Vec<_>>(),
-            logical.len(),
-        ))?);
     }
     let mut states = [Vec::new(), Vec::new()];
     for (states, layouts) in states
@@ -663,8 +695,8 @@ fn realize(source: &Program, symbols: &Symbols, ratio: usize) -> syn::Result<Pro
         .zip([&mut target.layouts, &mut target.delta_layouts])
     {
         for layout in layouts.iter_mut() {
-            let declaration =
-                &declarations[analysis.positions[&cq_syntax::symbol_name(&layout.relation)]];
+            let relation = analysis.positions[&cq_syntax::symbol_name(&layout.relation)];
+            let declaration = &declarations[relation];
             let logical = layout
                 .columns
                 .iter()
@@ -679,7 +711,7 @@ fn realize(source: &Program, symbols: &Symbols, ratio: usize) -> syn::Result<Pro
             layout.provider = instance(RADIX_RELATION, layout_type(&types));
             layout.hasher = Hasher::None;
             layout.protocol = LayoutProtocol::Bulk;
-            states.push(device_state(layout.provider.ty.clone(), input, ratio)?);
+            states.push(device_state(layout.provider.ty.clone(), input, ratio_for(relation))?);
         }
     }
     let [mut layouts, mut delta_layouts] = states;
@@ -699,7 +731,7 @@ fn realize(source: &Program, symbols: &Symbols, ratio: usize) -> syn::Result<Pro
                 .iter()
                 .map(|column| &column.storage)
                 .collect::<Vec<_>>();
-            device_state(layout_type(&types), input, ratio)
+            device_state(layout_type(&types), input, ratio_for(negative.relation))
         })
         .collect::<syn::Result<Vec<_>>>()?;
     for (negative, state) in target.negations.iter_mut().zip(&negations) {
@@ -757,7 +789,7 @@ fn realize(source: &Program, symbols: &Symbols, ratio: usize) -> syn::Result<Pro
     for index in 0..declarations.len() {
         if let Some(base) = direct_base(&target, index) {
             let ty = target.delta_layouts[base].provider.ty.clone();
-            let init = empty_view(&ty, ratio, 0, 32, 256);
+            let init = empty_view(&ty, delta_layouts[base].ratio, 0, 32, 256);
             let view = instance(RADIX_RELATION, ty);
             let providers = &mut target.providers[index];
             (providers.delta, providers.next) = (view.clone(), view);
@@ -766,7 +798,7 @@ fn realize(source: &Program, symbols: &Symbols, ratio: usize) -> syn::Result<Pro
     }
     target.device = Some(DeviceStorage {
         providers: vec![cq_gpu_sequence_core::providers::declaration(RADIX_RELATION)],
-        symbols: symbols.0.clone(),
+        symbols: symbols.0,
         ratio,
         relations,
         layouts,
@@ -827,9 +859,9 @@ pub fn compile(source: &Program) -> syn::Result<Program> {
 }
 
 pub fn compile_with(source: &Program, args: TokenStream) -> syn::Result<Program> {
-    let Advice { mut symbols, ratio } = syn::parse2(args)?;
-    symbols.intern(source)?;
-    let target = realize(source, &symbols, ratio)?;
+    let mut advice: Advice = syn::parse2(args)?;
+    advice.symbols.intern(source)?;
+    let target = realize(source, advice)?;
     check(source, &target)?;
     Ok(target)
 }
@@ -875,11 +907,6 @@ pub fn check_device(program: &Program) -> syn::Result<()> {
     let symbols = Symbols::from_program(program)?;
     let declarations = &program.incremental.strata.source.declarations;
     ensure(
-        advice.ratio >= 2,
-        program,
-        "device maintenance ratio must be at least two",
-    )?;
-    ensure(
         advice.relations.len() == declarations.len()
             && advice.layouts.len() == program.layouts.len()
             && advice.delta_layouts.len() == program.delta_layouts.len()
@@ -919,6 +946,7 @@ pub fn check_device(program: &Program) -> syn::Result<()> {
         .zip(&program.providers)
         .enumerate()
     {
+        let ratio = relation.ratio.unwrap_or(advice.ratio);
         let logical = declaration.columns.iter().collect::<Vec<_>>();
         check_input(&relation.input, &logical, logical.len(), &symbols, program)?;
         let types = relation
@@ -973,12 +1001,20 @@ pub fn check_device(program: &Program) -> syn::Result<()> {
                 "device storage realizes exactly the constant-only view layouts as subtrees",
             )?;
             if constant_only {
+                ensure(
+                    relation.ratio == advice.relations[analysis.positions[&base]].ratio,
+                    &view.name,
+                    "a subtree view must inherit its base's device maintenance ratio",
+                )?;
                 // A directly read view delta is a view of its P-first R delta layout.
                 let ty = match direct_base(program, index) {
                     Some(base) => program.delta_layouts[base].provider.ty.clone(),
+                    None if direct_read(program, index) => {
+                        return Err(syn::Error::new_spanned(&view.name, "missing subtree view delta base"));
+                    }
                     None => layout_type(&types),
                 };
-                let init = empty_view(&ty, advice.ratio, 0, 32, 256);
+                let init = empty_view(&ty, ratio, 0, 32, 256);
                 ensure(
                     providers.delta.token == RADIX_RELATION
                         && providers.next.token == RADIX_RELATION
@@ -1048,7 +1084,7 @@ pub fn check_device(program: &Program) -> syn::Result<()> {
         )?;
         if declaration.value.is_none() {
             let ty = layout_type(&types);
-            let init = empty_view(&ty, advice.ratio, 0, 32, 256);
+            let init = empty_view(&ty, ratio, 0, 32, 256);
             ensure(
                 providers.delta.token == RADIX_RELATION
                     && providers.next.token == RADIX_RELATION
@@ -1075,8 +1111,8 @@ pub fn check_device(program: &Program) -> syn::Result<()> {
         .iter()
         .flat_map(|layouts| layouts.0.iter().zip(layouts.1).map(move |pair| (layouts, pair)))
     {
-        let declaration =
-            &declarations[analysis.positions[&cq_syntax::symbol_name(&layout.relation)]];
+        let index = analysis.positions[&cq_syntax::symbol_name(&layout.relation)];
+        let declaration = &declarations[index];
         let logical = layout
             .columns
             .iter()
@@ -1103,8 +1139,8 @@ pub fn check_device(program: &Program) -> syn::Result<()> {
             )?;
             continue;
         }
-        check_state(state, advice.ratio, program)?;
-        let relation = &advice.relations[analysis.positions[&cq_syntax::symbol_name(&layout.relation)]];
+        let relation = &advice.relations[index];
+        check_state(state, relation.ratio.unwrap_or(advice.ratio), program)?;
         ensure(
             state.admitted_order.and_then(|index| relation.admitted_orders.get(index))
                 .is_some_and(|order| order.columns == layout.columns),
@@ -1128,7 +1164,8 @@ pub fn check_device(program: &Program) -> syn::Result<()> {
             .map(|&column| &declaration.columns[column])
             .collect::<Vec<_>>();
         check_input(&state.input, &logical, logical.len(), &symbols, program)?;
-        check_state(state, advice.ratio, program)?;
+        let relation = &advice.relations[negative.relation];
+        check_state(state, relation.ratio.unwrap_or(advice.ratio), program)?;
     }
     storage::contract::check(&restore(program, None)?)?;
     Ok(())
@@ -1880,6 +1917,126 @@ mod tests {
             assert_eq!(&restored, before);
         }
         assert!(compile(&target).is_err());
+    }
+
+    #[test]
+    fn relation_ratios_cover_owned_runs_and_survive_roundtrip() {
+        let host = source();
+        let target = compile_with(&host, quote!(ratios(Reach => 2, Blocked => 8,), ratio(5))).unwrap();
+        let target: Program = syn::parse2(quote!(#target)).unwrap();
+        check(&host, &target).unwrap();
+        let device = target.device.as_ref().unwrap();
+        for (layout, state) in target.layouts.iter().zip(&device.layouts)
+            .chain(target.delta_layouts.iter().zip(&device.delta_layouts))
+        {
+            let expected = match layout.relation.to_string().as_str() {
+                "Reach" => 2,
+                "Blocked" => 8,
+                _ => 5,
+            };
+            assert_eq!(state.ratio, expected);
+        }
+        assert_eq!(device.negations[0].ratio, 8);
+        assert_eq!(relation_state(&target, 2).unwrap().ratio, 2);
+        assert_eq!(relation_state(&target, 3).unwrap().ratio, 5);
+
+        // Even an internally consistent initializer cannot select a different
+        // ratio from the owner of the layout or frozen negation projection.
+        for collection in 0..3 {
+            let mut forged = target.clone();
+            let device = forged.device.as_mut().unwrap();
+            let state = match collection {
+                0 => &mut device.layouts[forged.providers[2].canonical_layout()],
+                1 => &mut device.delta_layouts[0],
+                _ => &mut device.negations[0],
+            };
+            state.ratio = 5;
+            refresh_state_initializers(state);
+            assert!(check_device(&forged).is_err());
+        }
+        let mut stale = target.clone();
+        stale.providers[2].delta_init = target.providers[3].delta_init.clone();
+        assert!(check_device(&stale).is_err());
+        let mut stale = target;
+        stale.device.as_mut().unwrap().relations[1].ratio = None;
+        assert!(check_device(&stale).is_err());
+    }
+
+    #[test]
+    fn relation_ratios_reject_stale_duplicate_and_invalid_keys() {
+        let host = source();
+        for args in [
+            quote!(ratios(Missing => 2)),
+            quote!(ratios(ReachChanges => 2)),
+            quote!(ratios(Reach => 2, r#Reach => 8)),
+            quote!(ratios(Reach => 2), ratios(Edge => 3)),
+            quote!(ratios(Reach => 1)),
+            quote!(ratios("Reach" => 2)),
+            quote!(ratios(Reach => 2, 3)),
+        ] {
+            assert!(compile_with(&host, args).is_err());
+        }
+    }
+
+    #[test]
+    fn subtree_ratios_follow_base_while_filtered_sorters_own_theirs() {
+        let host = crate::print_tests::view_storage(true).unwrap();
+        let source = &host.incremental.strata.source;
+        let view = |base: &str| source.views.iter().find(|view| view.base == base).unwrap();
+        let index = |name: &Ident| source.declarations.iter().position(|d| d.name == *name).unwrap();
+        let alias = &view("R").name;
+        let filtered = &view("Q").name;
+        let target = compile_with(&host, quote!(
+            symbols(Tok => TokCodec), ratio(5), ratios(E => 8, R => 2, Q => 3, #filtered => 6)
+        )).unwrap();
+        let device = target.device.as_ref().unwrap();
+        let owners = FullStates::build(&target).unwrap();
+        let e = target.layouts.iter().position(|layout| layout.relation == view("E").name).unwrap();
+        assert_eq!(device.layouts[e].ratio, 8);
+        assert_eq!(device.layouts[owners.owner(e)].ratio, 8);
+        let base = direct_base(&target, index(alias)).unwrap();
+        assert_eq!(device.delta_layouts[base].ratio, 2);
+        assert_eq!(relation_state(&target, index(alias)).unwrap().ratio, 2);
+        assert_eq!(relation_state(&target, index(filtered)).unwrap().ratio, 6);
+        assert_eq!(relation_state(&target, index(&view("Q").base)).unwrap().ratio, 3);
+        assert!(compile_with(&host, quote!(ratios(#alias => 9))).is_err());
+        let mut stale = target;
+        stale.device.as_mut().unwrap().relations[index(alias)].ratio = Some(5);
+        assert!(check_device(&stale).is_err());
+    }
+
+    #[test]
+    fn gpu_reads_and_emitted_run_constructors_consume_relation_ratios() {
+        let program = crate::print_tests::program_with_symbols(
+            syn::parse_quote!(i32),
+            quote!(ratios(Edge => 8, Reach => 2)),
+        );
+        let inputs = crate::bindings::input_providers(&program).unwrap();
+        let read_ratio = |name: &Ident| inputs[&name.to_string()].radix.as_ref().unwrap().ratio;
+        for layout in &program.context.layouts {
+            assert_eq!(read_ratio(&layout.name), if layout.relation == 0 { 8 } else { 2 });
+        }
+        assert_eq!(read_ratio(program.context.relations[1].delta.as_ref().unwrap()), 2);
+
+        #[derive(Default)]
+        struct RunParams(std::collections::BTreeSet<usize>);
+        impl<'ast> syn::visit::Visit<'ast> for RunParams {
+            fn visit_expr_struct(&mut self, expr: &'ast syn::ExprStruct) {
+                if expr.path.segments.last().unwrap().ident == "RadixRunParams" {
+                    let ratio = expr.fields.iter().find(|field| {
+                        matches!(&field.member, syn::Member::Named(name) if name == "ratio")
+                    }).unwrap();
+                    let syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Int(value), .. }) = &ratio.expr else {
+                        panic!("expected a resolved integer run ratio");
+                    };
+                    self.0.insert(value.base10_parse().unwrap());
+                }
+                syn::visit::visit_expr_struct(self, expr);
+            }
+        }
+        let mut emitted = RunParams::default();
+        syn::visit::Visit::visit_expr(&mut emitted, &crate::print::compile(&program).unwrap());
+        assert_eq!(emitted.0, [2, 8].into());
     }
 
     #[test]

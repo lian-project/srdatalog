@@ -1037,6 +1037,20 @@ fn grouped_abi_rejects_cross_epoch_replay_and_arbitrary_expressions() {
 }
 
 #[test]
+fn indexed_scheduling_addresses_only_its_variant_and_rejects_conflicting_aliases() {
+    let (round, binding) = multihead_round(syn::parse_quote!(*y));
+    let bound = crate::bindings::compile_with(&round, quote!(binding = #binding)).unwrap();
+    let mut hooks = print::HoleHooks::default();
+    hooks.split.insert("#0".into());
+    let code = print::compile_with(&bound, &hooks).unwrap().to_token_stream().to_string();
+    assert_eq!(code.matches("split ;").count(), 1);
+    hooks.split.clear();
+    hooks.frontier.insert("#0".into(), 2);
+    hooks.frontier.insert("FirstA@seed".into(), 3);
+    assert!(print::compile_with(&bound, &hooks).unwrap_err().to_string().contains("duplicate frontier"));
+}
+
+#[test]
 fn frontier_prefixes_only_its_terminal_and_preserves_the_arena_abi() {
     let (round, binding) = multihead_round(syn::parse_quote!(*y));
     for head in [false, true] {

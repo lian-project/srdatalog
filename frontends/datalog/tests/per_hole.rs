@@ -33,6 +33,15 @@ fn independently_selected_batch_and_positions_holes_match_default_and_ascent() {
         let oracle: BTreeSet<_> = oracle.reach.into_iter().collect();
         assert_eq!(default, oracle);
         assert_eq!(rewritten, default);
+        let mixed = evaluate! {
+            storage = ::cq_datalog::passes::storage(routes = [
+                1 => pipeline { print = ::cq_datalog::passes::print_push; print_input = structures; }
+            ];);
+            fork = ::cq_datalog::passes::fork(routes = [
+                1 => pipeline { print = ::cq_datalog::passes::print_push; print_input = structures; }
+            ];);
+        };
+        assert_eq!(mixed, oracle);
         let incremental = evaluate! {
             print = cq_datalog_test_passes::eval_incremental_from_round;
         };

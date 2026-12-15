@@ -13,9 +13,12 @@ fn run() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let Some(command) = args.next() else { return Err(USAGE.into()); };
     if command == "--help" || command == "-h" {
+        println!("cq-cost separate --requests products.jsonl --out storage.jsonl\n  Rank key separations by bytes saved from aligned product counts. Timing requires paired observations. No compiler directives are emitted.");
+        println!("cq-cost compare --plans plans.json --runs campaign.json --out chosen.json --candidate incumbent.rs --candidate generated.rs ...\n  Compare complete same-input pipelines, incumbent first. Costs are per-program median elapsed ns.");
         println!("{USAGE}\n\ncq-cost check --plans plans.json\ncq-cost advise --plans plans.json --evidence evidence.json --target cpu|cpu-par|gpu --out costs.json --advice orders.dl\n  [--partial-reads rows|distinct]                      (default rows: a sub-atom read visits one frame per row;\n                                                         distinct declares that the adopting target enumerates each key once)\n  [--phased N]                                         (default 1: the most occurrences a candidate reads in phases;\n                                                         0 searches atom orders only)\ncq-cost bound --plans plans.json --evidence evidence.json --out bounds.json\n  Structural upper bounds of every derived Datalog relation from exact input facts; a worst case, not an estimate.");
         println!("cq-cost profile --plans plans.json --evidence evidence.json [--observed observed.json] [--calibrated facts.json] --out profile.json [--into profile0.json]\n  Add one example to a profile: what a completed run produced, beside the structural bounds of the same dataset.\n  --calibrated: the degree facts that run measured (the facts a calibrated run writes); advise --profile carries\n  them to a dataset it holds none of and plans its variable orders from them.\ncq-cost advise ... --profile profile.json\n  Read derived relations the evidence does not bind through estimates: this dataset's structural bound times the\n  profile's median observed/bound ratio. Decisions that rest on an estimate are marked predicted.");
         println!("cq-cost orders --plans plans.json --evidence facts.json [--advice orders.dl] [--requests requests.json]\n  Plan every rule as a variable order from the evidence's degree facts and print the directives production accepts;\n  --requests lists the degree facts planning this program asks for (a calibrated run collects them).");
+        println!("cq-cost formula --plans plans.json --evidence evidence.json [--profile history.json] [--tuning restrictions.json] --out decisions.json --pipeline pipeline.rs\n  Generate a complete Datalog program of passes for the consumed target. Replay with the authored Source.");
         return Ok(());
     }
     if command == "check" {
@@ -31,11 +34,13 @@ fn run() -> Result<()> {
         println!("{}", record.input_hash);
         return Ok(());
     }
-    if command == "advise" { return advise(args); }
+    if command == "compare" { return compare(args); }
+    if command == "separate" { return separate(args); }
+    if command == "advise" || command == "formula" { return advise(args, command == "formula"); }
     if command == "bound" { return bound(args); }
     if command == "profile" { return profile(args); }
     if command == "orders" { return orders(args); }
-    if command != "export" { return Err(format!("expected export, check, advise, orders, bound or profile\n{USAGE}").into()); }
+    if command != "export" { return Err(format!("expected export, check, compare, separate, advise, formula, orders, bound or profile\n{USAGE}").into()); }
     let mut flags = BTreeMap::new();
     let mut vos = Vec::new();
     let mut cqs = Vec::new();
@@ -112,11 +117,55 @@ fn run() -> Result<()> {
     Ok(())
 }
 
-fn advise(mut args: impl Iterator<Item = String>) -> Result<()> {
+fn separate(mut args: impl Iterator<Item = String>) -> Result<()> {
     let mut flags = BTreeMap::new();
     while let Some(flag) = args.next() {
-        if !matches!(flag.as_str(), "--plans" | "--evidence" | "--target" | "--out" | "--advice" | "--expected-input-hash" | "--partial-reads" | "--phased" | "--profile") {
-            return Err(format!("unknown advise option {flag}").into());
+        let value = args.next().ok_or_else(|| format!("missing value for {flag}"))?;
+        if !matches!(flag.as_str(), "--requests" | "--out") || flags.insert(flag.clone(), value).is_some() {
+            return Err(format!("unknown or duplicate option {flag}").into());
+        }
+    }
+    let requests = std::fs::read_to_string(flags.get("--requests").ok_or("missing --requests")?)?;
+    let out = Path::new(flags.get("--out").ok_or("missing --out")?);
+    let mut bytes = Vec::new();
+    for (i, line) in requests.lines().enumerate() {
+        let plan = cq_cost_model::separation::analyze_line(line)
+            .map_err(|e| format!("separate request {}: {e}", i + 1))?;
+        if i != 0 { bytes.push(b'\n'); }
+        serde_json::to_writer(&mut bytes, &plan)?;
+    }
+    if bytes.is_empty() { return Err("missing separation requests".into()); }
+    cq_cost::artifacts::publish_new(out, &bytes)?;
+    Ok(())
+}
+
+fn compare(mut args: impl Iterator<Item = String>) -> Result<()> {
+    let mut candidates = Vec::new();
+    let mut flags = BTreeMap::new();
+    while let Some(flag) = args.next() {
+        let value = args.next().ok_or_else(|| format!("missing value for {flag}"))?;
+        if flag == "--candidate" {
+            candidates.push(std::fs::read_to_string(value)?);
+        } else if !matches!(flag.as_str(), "--plans" | "--runs" | "--out")
+            || flags.insert(flag.clone(), value).is_some() {
+            return Err(format!("unknown or duplicate option {flag}").into());
+        }
+    }
+    let required = |key: &str| flags.get(key).ok_or_else(|| format!("missing {key}"));
+    let input = record::from_stored(&std::fs::read_to_string(required("--plans")?)?)?;
+    let campaign = serde_json::from_slice(&std::fs::read(required("--runs")?)?)?;
+    let chosen = cost::formula::feedback::select(&input, &candidates, campaign)?;
+    cq_cost::artifacts::publish_new(Path::new(required("--out")?), &serde_json::to_vec_pretty(&chosen)?)?;
+    println!("selected={} pipeline={}", chosen.report.selected, chosen.pipeline_hash);
+    Ok(())
+}
+
+fn advise(mut args: impl Iterator<Item = String>, formula: bool) -> Result<()> {
+    let mut flags = BTreeMap::new();
+    while let Some(flag) = args.next() {
+        if !matches!(flag.as_str(), "--plans" | "--evidence" | "--out" | "--expected-input-hash" | "--partial-reads" | "--phased" | "--profile")
+            && !(if formula { matches!(flag.as_str(), "--pipeline" | "--tuning") } else { matches!(flag.as_str(), "--advice" | "--target") }) {
+            return Err(format!("unknown planning option {flag}").into());
         }
         let value = args.next().ok_or_else(|| format!("missing value for {flag}"))?;
         if flags.insert(flag.clone(), value).is_some() { return Err(format!("duplicate {flag}").into()); }
@@ -131,7 +180,7 @@ fn advise(mut args: impl Iterator<Item = String>) -> Result<()> {
     }
     let evidence = cq_evidence::parse_bytes(&std::fs::read(required("--evidence")?)?)?;
     let output = Path::new(required("--out")?);
-    let advice = Path::new(required("--advice")?);
+    let advice = Path::new(required(if formula { "--pipeline" } else { "--advice" })?);
     let identity = |path: &Path| -> Result<std::path::PathBuf> {
         if path.exists() { return Ok(path.canonicalize()?); }
         let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
@@ -139,8 +188,8 @@ fn advise(mut args: impl Iterator<Item = String>) -> Result<()> {
     };
     let outputs = [identity(output)?, identity(advice)?];
     if outputs[0] == outputs[1] { return Err("report and advice need distinct output paths".into()); }
-    for flag in ["--plans", "--evidence"] {
-        if outputs.contains(&Path::new(required(flag)?).canonicalize()?) {
+    for flag in ["--plans", "--evidence", "--profile", "--tuning"] {
+        if flags.contains_key(flag) && outputs.contains(&Path::new(required(flag)?).canonicalize()?) {
             return Err("advice output would overwrite an input".into());
         }
     }
@@ -149,11 +198,21 @@ fn advise(mut args: impl Iterator<Item = String>) -> Result<()> {
     if let Some(bound) = flags.get("--phased") {
         space.phased = bound.parse().map_err(|_| "--phased takes a count of occurrences")?;
     }
-    let report = match flags.get("--profile") {
-        Some(path) => {
-            let profile: cq_cost_model::estimate::Profile = serde_json::from_slice(&std::fs::read(path)?)?;
-            cost::analyze_predicted(&input, &evidence, required("--target")?, space, &profile)?
-        }
+    let profile = flags.get("--profile").map(|path| -> Result<cq_cost_model::estimate::Profile> {
+        Ok(serde_json::from_slice(&std::fs::read(path)?)?)
+    }).transpose()?;
+    if formula {
+        let tuning = match flags.get("--tuning") {
+            Some(path) => serde_json::from_slice(&std::fs::read(path)?)?,
+            None => cost::formula::Tuning::default(),
+        };
+        let result = cost::formula::plan_constrained(&input, &evidence, profile.as_ref(), space, &tuning, |env| env.standard())?;
+        publish(output, &serde_json::to_vec_pretty(&result)?)?;
+        publish(advice, result.pipeline.as_bytes())?;
+        return Ok(());
+    }
+    let report = match profile {
+        Some(profile) => cost::analyze_predicted(&input, &evidence, required("--target")?, space, &profile)?,
         None => cost::analyze_with(&input, &evidence, required("--target")?, space)?,
     };
     let json = serde_json::to_vec_pretty(&report)?;

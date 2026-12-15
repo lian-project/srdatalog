@@ -1,0 +1,6 @@
+// Restrict only the seeds. Every subsequent hop still sees all parents,
+// including ancestors outside the output window, as in the Ascent control.
+closure!(linear,@window_arguments@ {}, {
+    Strict(n,d) :- Parent(n,d)@seed_filter@;
+    Strict(n,d) :- Strict(n,p), Parent(p,d);
+});

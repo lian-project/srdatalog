@@ -15,6 +15,7 @@ default = []
 counters = ["cq-datalog/counters", "cq-storage/counters"]
 phase-timing = ["cq-datalog/phase-timing"]
 hole-timing = ["cq-datalog-rayon-print/hole-timing"]
+fixpoint-timing = ["cq-datalog-rayon-print/fixpoint-timing"]
 planner-calibration = ["cq-datalog/planner-calibration", "cq-storage/planner-calibration", "cq-datalog-rayon-print/planner-calibration"]
 
 [dependencies]

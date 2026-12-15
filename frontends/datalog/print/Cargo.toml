@@ -7,6 +7,7 @@ license.workspace = true
 publish = false
 
 [features]
+fixpoint-timing = []
 # Print what offers a program's relations to a statistics observer once it
 # has its result (PLANNING-REDESIGN, PS-After). Off: no token of it.
 planner-calibration = []

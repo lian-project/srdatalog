@@ -2,6 +2,15 @@
 //! `round = [cq_datalog_parallel::partition(threshold = 1024, grain = 64)];`
 //! and `print = cq_datalog_parallel::print_rounds;` in the Datalog pipeline.
 //! Checked Storage/Round refinements precede all CQ hole expansion.
+//! To tune one Incremental variant independently of admission/publication,
+//! place `cq_datalog_parallel::scan_policy([{ variant { 3 } grain { 8 }
+//! inline_below { 32 } }])` immediately before `partition`. Other variants
+//! keep their schedule or inherit the global partition arguments. A variant
+//! must own a scan in the final fork, and may occur only once per packet.
+//! `partition(chunks = [{ variant { 3 } per_worker { 2 } }])` also sets
+//! that scan's pool-dependent widening factor. For driver length `n`, grain
+//! `g`, budget `b` and pool `w`, the chunk size is `max(g, n / (b * w))`.
+//! Omitted variants keep four; explicit budgets range from 1 to 65535.
 //! Opt into internally parallel keyed IDB layouts with
 //! `storage_rewrites = [cq_datalog_parallel::shard_storage(layouts(sharded))];`.
 //! The default shards only each IDB's canonical layout (its all-column-keyed
@@ -78,6 +87,15 @@ pub fn shard_storage(input: TokenStream) -> TokenStream {
     cq_stage::rewrite::<cq_lang_datalog_round::storage::Program>(
         input.into(),
         cq_datalog_partition::compile_storage_with,
+    )
+    .into()
+}
+
+#[proc_macro]
+pub fn scan_policy(input: TokenStream) -> TokenStream {
+    cq_stage::rewrite::<cq_lang_datalog_round::Program>(
+        input.into(),
+        cq_datalog_partition::compile_scan_policy_with,
     )
     .into()
 }

@@ -227,6 +227,77 @@ fn fork_arguments_record_queue_and_timing_and_reject_unknown_options() {
         assert!(compile_with(&source, args).is_err());
     }
 }
+
+#[test]
+fn variant_routes_replace_entire_queues_and_drive_storage_lookups() {
+    let source = syn::parse_quote! {
+        struct Paths;
+        relation Edge(x:i32,y:i32) = (edges);
+        relation Blocked(x:i32) = (blocked);
+        relation R(x:i32,y:i32);
+        output R;
+        R(*x,*y) :- Edge(x,y), !Blocked(x);
+        R(*x,*z) :- R(x,y), Edge(y,z);
+    };
+    let strata = cq_datalog_stratify::compile(&source).unwrap();
+    let incremental = cq_datalog_incremental::compile(&strata).unwrap();
+    // No recorded planner on the fallback queue. The key hole precedes the
+    // first variant's hole and must not consume its route.
+    let fallback = quote! {
+        cq = pipeline { custom::lower, mini_linq::passes::translate_pull };
+        lower = 0;
+    };
+    let args = quote! {
+        routes = [
+            1 => pipeline { plan = ::mini_linq::passes::plan(no_reduce); },
+            0 => pipeline { surface = [custom::surface]; plan = custom::plan; },
+        ];
+        #fallback
+    };
+    let storage = cq_datalog_storage::compile_with(&incremental, args.clone()).unwrap();
+    let target = compile_with(&storage, args.clone()).unwrap();
+    let stratum = &target.context.strata[0];
+    let key = &target.holes[stratum.keys[0].hole];
+    assert_eq!((key.plan, key.lower), (None, 0));
+    let seed = &target.holes[stratum.seeds[0].hole];
+    assert_eq!((seed.plan, seed.lower), (Some(1), 3));
+    assert_eq!(seed.pipeline.passes[1].path, syn::parse_quote!(custom::plan));
+    assert_eq!(seed.pipeline.passes[3].path, syn::parse_quote!(::mini_linq::passes::lower));
+    let step = &target.holes[stratum.steps[0].hole];
+    assert_eq!((step.plan, step.lower), (Some(0), 2));
+    assert_eq!(step.pipeline.passes[0].arguments.to_string(), "no_reduce");
+    assert!(storage.demands.iter().any(|demand| demand.variant == 1));
+    let unplanned = cq_datalog_storage::compile_with(&incremental, fallback).unwrap();
+    let error = compile_with(&unplanned, args).unwrap_err();
+    assert!(error.to_string().contains("CK-DL-LookupDemand"), "{error}");
+}
+
+#[test]
+fn storage_and_fork_reject_invalid_variant_routes() {
+    let storage = source();
+    let facts = cq_stage::Context { consumer_canonical: true };
+    for (args, message) in [
+        (quote!(routes = [2 => pipeline {}];), "unknown Incremental variant"),
+        (quote!(routes = [0 => pipeline {}, 0 => pipeline {}];), "duplicate variant"),
+        (
+            quote!(terminals = [::mini_linq::passes::translate_pull => pull, custom::arena => batch];
+                   routes = [0 => pipeline { print = custom::arena; }];),
+            "cannot mix host streams",
+        ),
+        (
+            quote!(routes = [1 => pipeline { lower = custom::lower(#facts); }];),
+            "fork derives lower facts",
+        ),
+    ] {
+        for error in [
+            cq_datalog_storage::compile_with(&storage.incremental, args.clone()).unwrap_err(),
+            compile_with(&storage, args).unwrap_err(),
+        ] {
+            assert!(error.to_string().contains(message), "{error}");
+        }
+    }
+}
+
 #[test]
 fn policy_and_correspondence_mutations_are_rejected() {
     let source = source();

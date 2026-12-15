@@ -40,7 +40,7 @@ fn strata_with(evidence: TokenStream) -> cq_lang_datalog_round::incremental::str
 fn program() -> storage::Program {
     let strata = strata();
     let plans = ["Flag", "Twice"].map(|rule| cq_datalog_incremental::RulePlan {
-        rule: syn::Ident::new(rule, proc_macro2::Span::call_site()),
+        rule: syn::Member::Named(syn::Ident::new(rule, proc_macro2::Span::call_site())),
         delta: None,
         order: Vec::new(),
         smallest: Vec::new(),
@@ -448,7 +448,7 @@ fn advised(known: incremental::Known, order: bool) -> syn::Result<round::Program
     .unwrap();
     let strata = cq_datalog_stratify::compile(&source).unwrap();
     let plans = ["Flag", "Pair"].map(|rule| cq_datalog_incremental::RulePlan {
-        rule: syn::Ident::new(rule, proc_macro2::Span::call_site()),
+        rule: syn::Member::Named(syn::Ident::new(rule, proc_macro2::Span::call_site())),
         delta: None,
         order: if order {
             vec![syn::parse_quote!(E@0), syn::parse_quote!(E@1)]

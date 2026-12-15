@@ -726,6 +726,8 @@ pub fn compile(program: &Program) -> syn::Result<syn::Expr> {
 }
 
 /// Round printer hooks keyed by `rule@delta` (the profile label without `#hole`).
+/// Scheduling selectors also admit `#variant` relative to this Incremental
+/// program. Manual Rust replacements always require a named version.
 #[derive(Default)]
 pub struct HoleHooks {
     /// Requests GPU-FrontierResume from the generated terminal for each
@@ -742,9 +744,9 @@ pub struct HoleHooks {
     /// GPU-LevelSplit / GPU-OutputSplit: versions whose generated terminal
     /// splits its first-level and terminal expansions over the grid (`split;`).
     pub split: BTreeSet<String>,
-    /// GPU-ExpansionShare: when present, the only versions whose generated
-    /// dispatch keeps its expansion pool; every other generated version is
-    /// printed `unshared;`. Absent, every version keeps the recorded share.
+    /// GPU-ExpansionShare: an allowlist for ordinary expansion pools. Unlisted
+    /// non-frontier generated versions receive `unshared;`. Sequence still
+    /// applies structural eligibility and the cooperative witness exception.
     /// Frontier versions keep their descriptor pools and are not listed.
     pub share: Option<BTreeSet<String>>,
 }
@@ -933,14 +935,21 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
                 }
             });
             let label = version_label(program, rule.variant, rule.head);
-            let manual = hooks.manual.get(&label);
-            if let Some(&passes) = hooks.frontier.get(&label) {
+             let manual = hooks.manual.get(&label);
+             // Variant indices (never hole ordinals) also distinguish two
+             // unlabelled rules with the same head and delta position.
+             let variant = format!("#{}", rule.variant);
+             let requested = match (hooks.frontier.get(&label), hooks.frontier.get(&variant)) {
+                 (Some(_), Some(_)) => return Err(syn::Error::new_spanned(rule, "duplicate frontier for one variant")),
+                 (named, indexed) => named.or(indexed),
+             };
+             if let Some(&passes) = requested {
                 if manual.is_some() {
                     return Err(syn::Error::new_spanned(rule, format!("rule version `{label}` cannot be both manual and frontier")));
                 }
                 frontier.insert(rule.hole, passes);
             }
-            if hooks.split.contains(&label) {
+             if hooks.split.contains(&label) || hooks.split.contains(&variant) {
                 if manual.is_some() {
                     return Err(syn::Error::new_spanned(rule, format!("rule version `{label}` cannot be both manual and split")));
                 }
@@ -948,11 +957,11 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
             }
             if let Some(share) = &hooks.share {
                 // A manual replacement has no generated dispatch to share.
-                let listed = share.contains(&label);
-                if listed && hooks.frontier.contains_key(&label) {
+                 let listed = share.contains(&label) || share.contains(&variant);
+                 if listed && requested.is_some() {
                     return Err(syn::Error::new_spanned(rule, format!("rule version `{label}` cannot be both shared and frontier")));
                 }
-                if !listed && !hooks.frontier.contains_key(&label) {
+                 if !listed && requested.is_none() {
                     unshared_holes.insert(rule.hole);
                 }
             }
@@ -994,7 +1003,8 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
     }
     if let Some(unknown) = hooks.manual.keys().chain(hooks.frontier.keys()).chain(&hooks.split).chain(hooks.share.iter().flatten()).find(|key| {
         !context.strata.iter().flat_map(|stratum| stratum.seeds.iter().chain(&stratum.steps))
-            .any(|rule| &version_label(program, rule.variant, rule.head) == *key)
+             .any(|rule| &version_label(program, rule.variant, rule.head) == *key
+                 || (!hooks.manual.contains_key(*key) && &format!("#{}", rule.variant) == *key))
     }) {
         return Err(syn::Error::new(proc_macro2::Span::call_site(), format!("hole hook `{unknown}` names no rule version")));
     }
@@ -1070,6 +1080,7 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
     // Manual replacements may publish other heads; shared sinks consume a
     // group producer. Those stay unconditional, so neither may carry a guard.
     let required = required_inputs(program);
+    let old_reads = disjoint_reads(program, &set_writers, |hole| shared_sinks.contains_key(&hole));
     let mut gates = vec![None; program.holes.len()];
     for rule in context.strata.iter().flat_map(|s| s.seeds.iter().chain(&s.steps)) {
         // DL-ViewGuard (GPU print): a guard is the load-time flag of a
@@ -1093,7 +1104,14 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
             )?;
             continue;
         }
-        let hosts = required[rule.variant].values();
+        let hosts = required[rule.variant].iter().map(|(&(full, relation), &host)| {
+            if full && relation == rule.head {
+                if let Some(&layout) = old_reads.get(&rule.hole) {
+                    return local("old", layout);
+                }
+            }
+            host.clone()
+        });
         gates[rule.hole] = Some(quote!(true #(&& #guards)* #(&& !#hosts.is_empty())*));
     }
     // Each hole is a separate function item: rustc type-checks a closure with
@@ -1545,10 +1563,21 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
                 lanes.insert(i, lanes.len() % 4);
             }
         }
-        let (seed_groups, seed) = phase(program, &full_states, index, round::schedule::SEED, &holes, &shared_epochs, &private, &owner_private, &gates, &lanes)?;
-        let seed = quote!(#seed_runner(#[inline] || -> ::gpu_datalog_runtime::Result<()> { #seed Ok(()) })?;);
-        let (step_groups, step) = phase(program, &full_states, index, round::schedule::STEP, &holes, &shared_epochs, &private, &owner_private, &gates, &lanes)?;
-        let step = quote!(#step_runner(#[inline] || -> ::gpu_datalog_runtime::Result<()> { #step Ok(()) })?;);
+        // Capture before seed and before each step, not at a writer or replay:
+        // old = the immutable publication immediately before this delta.
+        let mut initial = TokenStream::new();
+        let mut advance = TokenStream::new();
+        for layout in stratum.steps.iter().filter_map(|r| old_reads.get(&r.hole).copied()).collect::<BTreeSet<_>>() {
+            let host = &context.layouts[layout].host;
+            let saved = local("saved", layout);
+            let old = local("old", layout);
+            initial.extend(quote!(let mut #saved = #host.clone();));
+            advance.extend(quote!(let #old = ::core::mem::replace(&mut #saved, #host.clone());));
+        }
+        let (seed_groups, seed) = phase(program, &full_states, index, round::schedule::SEED, &holes, &shared_epochs, &private, &owner_private, &gates, &old_reads, &lanes)?;
+        let seed = quote!(#initial #seed_runner(#[inline] || -> ::gpu_datalog_runtime::Result<()> { #seed Ok(()) })?;);
+        let (step_groups, step) = phase(program, &full_states, index, round::schedule::STEP, &holes, &shared_epochs, &private, &owner_private, &gates, &old_reads, &lanes)?;
+        let step = quote!(#step_runner(#[inline] || -> ::gpu_datalog_runtime::Result<()> { #advance #step Ok(()) })?;);
         let lengths = stratum
             .termination
             .iter()
@@ -1763,6 +1792,46 @@ enum Member {
     Head(usize),
 }
 
+/// For a recursive binary self-join, assign simultaneous arrivals to the
+/// first pivot: (delta × full) union (old × delta). Admission publishes
+/// full = old disjoint-union delta, so no witness is lost. Restrict this
+/// to pure set writers with exactly the two reads, never a view, shared
+/// producer, manual replacement or witness-counting execution.
+fn disjoint_reads(
+    program: &Program,
+    set_writers: &BTreeSet<usize>,
+    shared: impl Fn(usize) -> bool,
+) -> BTreeMap<usize, usize> {
+    let mut reads = vec![Vec::new(); program.storage.incremental.variants.len()];
+    for read in &program.storage.reads {
+        reads[read.variant].push(read);
+    }
+    let context = &program.context;
+    let mut old = BTreeMap::new();
+    for stratum in &context.strata {
+        let mut first = BTreeMap::new();
+        for rule in &stratum.steps {
+            let variant = &program.storage.incremental.variants[rule.variant];
+            if !set_writers.contains(&rule.hole) || shared(rule.hole) || context.view(rule.head).is_some() {
+                continue;
+            }
+            let [a, b] = reads[rule.variant].as_slice() else { continue };
+            let (full, delta) = if a.kind == "full" { (a, b) } else { (b, a) };
+            if full.kind != "full" || context.layouts[full.index].relation != rule.head
+                || storage::guard_read(&delta.kind).is_some() || delta.kind == "full" {
+                continue;
+            }
+            let relation = if delta.kind == "direct" { delta.index } else { context.delta_layouts[delta.index].relation };
+            if relation != rule.head { continue; }
+            let Some(pivot) = variant.delta else { continue };
+            if *first.entry(variant.rule).or_insert(pivot) != pivot {
+                old.insert(rule.hole, full.index);
+            }
+        }
+    }
+    old
+}
+
 /// Storage records exactly one read per positive occurrence, never a frozen
 /// anti-join or another version's alternative. All permutations of a snapshot
 /// have the same row count. Test the delta first, even for static-root plans.
@@ -1925,6 +1994,7 @@ fn phase(
     private: &BTreeSet<usize>,
     owner_private: &BTreeSet<usize>,
     gates: &[Option<TokenStream>],
+    old_reads: &BTreeMap<usize, usize>,
     lanes: &BTreeMap<usize, usize>,
 ) -> syn::Result<(TokenStream, TokenStream)> {
     let context = &program.context;
@@ -2095,7 +2165,13 @@ fn phase(
                 quote!(#trace_batch Some(__cq_gpu_batch))
             };
             let skipped = if head { quote!(()) } else { quote!(None) };
+            let prior = old_reads.get(&hole).map(|&layout| {
+                let host = &context.layouts[layout].host;
+                let old = local("old", layout);
+                quote!(let #host = &#old;)
+            });
             let launch = quote!({
+                #prior
                 #scan
                 if #live {
                     if ::gpu_datalog_runtime::profiling() {

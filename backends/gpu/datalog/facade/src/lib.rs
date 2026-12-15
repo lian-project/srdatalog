@@ -22,8 +22,10 @@
 //! requests the original batch ABI for that head and phase. It is not an
 //! execution mode and cannot bypass the rule checks. `observe(...)` printer
 //! hooks are rejected: a host callback cannot observe an in-progress rule.
-//! `device_storage(symbols(T => Codec), ratio(4))` records optional codecs and
-//! geometric run-maintenance advice; omitted ratio advice defaults to four.
+//! `device_storage(symbols(T => Codec), ratio(4), ratios(Edge => 2, Reach => 8))`
+//! sets optional codecs and geometric run-maintenance ratios (at least two).
+//! Unlisted relations use `ratio`, defaulting to four. Subtree views share
+//! their base's runs; only independently maintained relations can be named.
 //!
 //! Closed inputs and codec values for rule expressions are prepared before SCC
 //! entry. At expansion, GPU Datalog checks authored expressions and the selected

@@ -516,8 +516,12 @@ pub(crate) fn head_argument(hole: &Hole) -> bool {
 /// With `head_cursor`, `legacy("rule@delta", ...)` excludes the entire head
 /// in that version's phase before a terminal ABI is recorded.
 pub fn compile_with(source: &Program, arguments: TokenStream) -> syn::Result<Program> {
-    struct Owner {
-        pass: usize,
+     enum Binding {
+         Index(usize),
+         Path(syn::Path),
+     }
+     struct Owner {
+         pass: Binding,
         head_cursor: bool,
         legacy: BTreeMap<String, (proc_macro2::Span, bool)>,
     }
@@ -531,7 +535,11 @@ pub fn compile_with(source: &Program, arguments: TokenStream) -> syn::Result<Pro
                 ));
             }
             input.parse::<syn::Token![=]>()?;
-            let owner = input.parse::<syn::LitInt>()?.base10_parse()?;
+             let owner = if input.peek(syn::LitInt) {
+                 Binding::Index(input.parse::<syn::LitInt>()?.base10_parse()?)
+             } else {
+                 Binding::Path(input.parse()?)
+             };
             let head_cursor = !input.is_empty();
             let mut legacy = BTreeMap::new();
             if head_cursor {
@@ -593,9 +601,23 @@ pub fn compile_with(source: &Program, arguments: TokenStream) -> syn::Result<Pro
             shared.extend(group.holes().map(|i| (i,quote!(round_shared(#first,#cut);))));
         }
     }
-    for (i, hole) in target.holes.iter_mut().enumerate() {
-        ensure(
-            hole.interface == HoleInterface::Batch,
+     for (i, hole) in target.holes.iter_mut().enumerate() {
+         // Resolve against this hole, not the fallback queue: a local IR
+         // excursion may have inserted any number of invocations.
+         let owner = match &owner {
+             Binding::Index(index) => *index,
+             Binding::Path(path) => {
+                 let mut matches = hole.pipeline.passes.iter().enumerate()
+                     .filter(|(_, pass)| pass.path == *path);
+                 let (index, _) = matches.next().ok_or_else(|| {
+                     syn::Error::new_spanned(path, "binding path absent from hole route")
+                 })?;
+                 ensure(matches.next().is_none(), path, "ambiguous binding path in hole route")?;
+                 index
+             }
+         };
+         ensure(
+             hole.interface == HoleInterface::Batch,
             &*hole,
             "GPU Datalog requires batch holes",
         )?;

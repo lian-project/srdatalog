@@ -1,0 +1,20 @@
+#[cfg_attr(cq_plan_slots, cq_datalog::plan_template(cq_datalog::datalog, gpu, [dominance.$name]))]
+macro_rules! closure {
+    ($name:ident,@window_pattern@ {$($decl:tt)*}, {$($rules:tt)*}) => {
+        mod $name {
+            use super::Edge;
+            pub fn run(input: Vec<Edge>@window_parameters@) -> Vec<Edge> {
+                let pairs = cq_datalog::datalog! {
+                    @pipeline@
+                    struct StrictDom;
+                    relation Parent(n:u32,d:u32) = (input);
+                    relation Strict(n:u32,d:u32);
+                    $($decl)*
+                    output Strict;
+                    $($rules)*
+                };
+                pairs.collect()
+            }
+        }
+    };
+}

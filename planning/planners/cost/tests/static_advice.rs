@@ -62,6 +62,140 @@ fn program(evidence: &DatasetEvidence) -> record::PlannerInput {
 }
 
 #[test]
+fn invariant_bridges_strengthen_both_recursive_probes_only_when_requested() {
+    use cq_datalog_configuration::passes;
+    use cq_datalog_incremental::DriverPolicy;
+    let program = syn::parse_quote! {
+        struct Transfer;
+        relation Seed(c:i32,k:i32,x:i32,p:i32) = (seed);
+        relation Map(x:i32,z:i32) = (map);
+        relation Tag(p:i32,t:i32) = (tags);
+        relation Left(c:i32,k:i32,x:i32,p:i32);
+        relation Right(c:i32,k:i32,z:i32,q:i32);
+        output Left;
+        Left(*c,*k,*x,*p) :- Seed(c,k,x,p);
+        Right(*c,*k,*x,*p) :- Left(c,k,x,p);
+        Left(*c,*k,*x,*q) :- Left(c,k,x,p), Right(c,k,z,q), Tag(p,t), Map(x,z);
+    };
+    let strata = cq_datalog_stratify::compile(&program).unwrap();
+    let advice = cost::invariant_bridges::advise(&strata).unwrap();
+    let packet = passes::incremental_packet(DriverPolicy::DeltaFirst, &advice);
+    let planned = passes::incremental(&strata, packet).unwrap();
+    let versions: Vec<_> = planned.variants.iter().filter(|v| v.rule == 2).collect();
+    // Tag is fixed and connected too, but it cannot refine the other key.
+    assert_eq!(versions[0].order, [0, 3, 1, 2]);
+    assert_eq!(versions[1].order, [1, 3, 0, 2]);
+}
+
+#[test]
+fn invariant_bridges_do_not_turn_a_single_variable_lookup_into_a_filter() {
+    let program = syn::parse_quote! {
+        struct Types;
+        relation Seed(x:i32,t:i32) = (seed);
+        relation Allowed(t:i32,u:i32) = (allowed);
+        relation R(x:i32,t:i32);
+        output R;
+        R(*x,*t) :- Seed(x,t);
+        R(*x,*u) :- R(x,t), R(x,u), Allowed(t,u);
+    };
+    let strata = cq_datalog_stratify::compile(&program).unwrap();
+    assert!(cost::invariant_bridges::advise(&strata).unwrap().is_empty());
+}
+
+#[test]
+fn formula_cli_replays_without_a_program_attachment_and_fails_closed_on_stale_source() {
+    let files = Fixture::new();
+    let evidence = evidence(&files);
+    let input = program(&evidence);
+    std::fs::write(files.0.join("input"), input.to_stored().unwrap()).unwrap();
+    std::fs::write(files.0.join("facts"), evidence.canonical_json().unwrap()).unwrap();
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_cq-cost")).current_dir(&files.0)
+        .args(["formula", "--plans", "input", "--evidence", "facts", "--out", "report", "--pipeline", "route"])
+        .output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let formula = std::fs::read_to_string(files.0.join("route")).unwrap();
+    let config: cq_datalog_configuration::DatalogConfiguration = syn::parse_str(&formula).unwrap();
+    let queue = config.resolve_entry(false).unwrap();
+    let mut source: cq_lang_datalog_round::incremental::source::Program = syn::parse_str(&input.source).unwrap();
+    source.declared_evidence = None;
+    let replay = cq_datalog_configuration::compile_round(&queue, source.to_token_stream()).unwrap();
+    assert_eq!(replay.storage.incremental.variants[0].order, [1, 0]);
+    let stale = source.to_token_stream().to_string().replace("Seed", "Different");
+    let error = cq_datalog_configuration::compile_round(&queue, stale.parse().unwrap()).err().unwrap();
+    assert!(error.to_string().contains("source hash mismatch"));
+    assert!(cost::formula::gpu(&input, &evidence, None).is_err());
+}
+ 
+#[test]
+fn unnamed_rules_can_reorder_and_delivery_is_independent_of_an_order_pin() {
+    use cost::formula::{self, Delivery, HostRates, Price, Tuning, Variant};
+    let files = Fixture::new();
+    let evidence = evidence(&files);
+    let source = program(&evidence).source.replace("Seed :", "");
+    let input = export::compile_datalog(&source, config()).unwrap();
+    let mut t = Tuning {
+        input_hash: Some(input.input_hash.clone()),
+        host_rates: Some(HostRates {
+            pull: Price { startup: 0, per_work: 3 },
+            push: Price { startup: 1, per_work: 1 },
+        }), ..Default::default()
+    };
+    let compile = |t: &Tuning| formula::plan_constrained(&input, &evidence, None, Default::default(), t, |env| env.standard()).unwrap();
+    let free = compile(&t);
+    assert_eq!(free.report.holes[0].decision, Decision::Changed);
+    assert_eq!(free.serial[&0].delivery, Delivery::Push);
+    let replay = |text: &str| {
+        let program: cq_datalog_configuration::DatalogConfiguration = syn::parse_str(text).unwrap();
+        cq_datalog_configuration::compile_round(&program.resolve_entry(false).unwrap(), source.parse().unwrap()).unwrap()
+    };
+    let result = replay(&free.pipeline);
+    assert_eq!(result.holes[0].interface, cq_lang_datalog_round::HoleInterface::Push);
+    assert_eq!(result.storage.incremental.variants[0].order, [1, 0]);
+    t.restrict(&input, |_| true, Variant { keep_order: true, ..Default::default() }).unwrap();
+    let pinned = compile(&t);
+    assert_eq!(pinned.serial[&0].delivery, Delivery::Push);
+    assert_eq!(replay(&pinned.pipeline).storage.incremental.variants[0].order, [0, 1]);
+    assert!(t.restrict(&input, |_| false, Variant::default()).is_err());
+}
+
+#[test]
+fn measured_programs_require_the_same_answers_context_and_input() {
+    use cost::formula::feedback::{Campaign, Run, select};
+    let files = Fixture::new();
+    let facts = evidence(&files);
+    let input = program(&facts);
+    let planned = cost::formula::plan(&input, &facts, None, Default::default()).unwrap();
+    let paths = vec!["pipeline {}".to_owned(), planned.pipeline];
+    let hash = record::sha256("identical result");
+    let context = record::sha256("one core; elapsed excluding setup");
+    let campaign = || Campaign {
+        input_hash: input.input_hash.clone(), context_hash: context.clone(), oracle_hash: hash.clone(),
+        runs: vec![
+            Run { input_hash: input.input_hash.clone(), pipeline_hash: record::sha256(&paths[0]), context_hash: context.clone(), answer_hash: hash.clone(), samples_ns: vec![40, 20] },
+            Run { input_hash: input.input_hash.clone(), pipeline_hash: planned.pipeline_hash.clone(), context_hash: context.clone(), answer_hash: hash.clone(), samples_ns: vec![1000, 14, 15] },
+        ],
+    };
+    let best = select(&input, &paths, campaign()).unwrap();
+    assert_eq!(best.report.selected, 1);
+    assert_eq!(best.report.candidates[0].slowdown, Some(2.0));
+    let mut missing = campaign();
+    missing.runs.remove(0);
+    assert_eq!(select(&input, &paths, missing).unwrap().report.selected, 0);
+    let mut stale = campaign();
+    stale.runs[1].answer_hash = record::sha256("wrong answer");
+    assert!(select(&input, &paths, stale).is_err());
+    let mut stale = campaign();
+    stale.runs[0].context_hash = record::sha256("more workers");
+    assert!(select(&input, &paths, stale).is_err());
+    let mut stale = campaign();
+    stale.runs[1].input_hash = record::sha256("other compiler target");
+    assert!(select(&input, &paths, stale).is_err());
+    let mut stale = campaign();
+    stale.input_hash = record::sha256("other dataset");
+    assert!(select(&input, &paths, stale).is_err());
+}
+
+#[test]
 fn static_choice_is_checked_before_storage_and_records_its_degree_citations() {
     let files = Fixture::new(); let evidence = evidence(&files); let input = program(&evidence);
     let report = cost::analyze(&input, &evidence, "cpu").unwrap();
@@ -72,7 +206,7 @@ fn static_choice_is_checked_before_storage_and_records_its_degree_citations() {
     assert_eq!(report.input_hash, input.input_hash);
     assert!(report.whole_run.is_some());
     let parsed: AdviceList = syn::parse_str(&report.advice).unwrap();
-    assert_eq!(parsed.0.len(), 1); assert_eq!(parsed.0[0].rule, "Seed");
+    assert_eq!(parsed.0.len(), 1); assert_eq!(parsed.0[0].rule, syn::parse_quote!(Seed));
     assert_eq!(syn::parse2::<AdviceList>(parsed.to_token_stream()).unwrap().0, parsed.0);
     let advised = compile_datalog_advice(&input, &parsed.0).unwrap();
     let source = &advised.storage.incremental.strata.source;
@@ -139,7 +273,7 @@ fn provenance_comments_cannot_inject_an_unchecked_plan_statement() {
     target.build_per_row_h.provenance.method = "policy\r\nplan(Evil, order(R@0));".into();
     let report = cost::analyze(&program(&evidence), &evidence, "cpu").unwrap();
     let parsed: AdviceList = syn::parse_str(&report.advice).unwrap();
-    assert_eq!(parsed.0.len(), 1); assert_eq!(parsed.0[0].rule, "Seed");
+    assert_eq!(parsed.0.len(), 1); assert_eq!(parsed.0[0].rule, syn::parse_quote!(Seed));
 }
 
 #[test]

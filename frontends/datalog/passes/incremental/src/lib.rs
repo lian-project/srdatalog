@@ -13,7 +13,7 @@ use strata::source::{BodyItem, Query};
 /// Authored scan-driver policy, retained in Incremental and CQ/VO facts.
 pub use cq_lang_datalog_incremental::DriverPolicy;
 /// Authored CQ step order, Physical sites and admission placement for a
-/// labelled rule or one version.
+/// rule (by label or zero-based Source ordinal) or one version.
 ///
 /// The selectors and ordering meaning are CQ `plan(order(...))` advice:
 /// `Relation` or `Relation@clause` names a positive atom by its source-body
@@ -24,7 +24,7 @@ pub use cq_lang_datalog_incremental::DriverPolicy;
 /// An empty `order` (known-only advice) keeps the driver-policy order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RulePlan {
-    pub rule: syn::Ident,
+    pub rule: syn::Member,
     pub delta: Option<OrderAtom>,
     pub order: Vec<OrderAtom>,
     /// Exact occurrence sets; each must name an admissible intersection after CQ lowering.
@@ -290,14 +290,13 @@ fn resolve_plans(
     };
     let mut resolved = BTreeMap::new();
     for plan in plans {
-        let rule = source
-            .source
-            .labels
-            .iter()
-            .position(|label| label.as_ref().is_some_and(|label| *label == plan.rule))
-            .ok_or_else(|| {
-                syn::Error::new_spanned(&plan.rule, "plan advice names no labelled rule")
-            })?;
+        let rule = match &plan.rule {
+            syn::Member::Named(name) => source.source.labels.iter()
+                .position(|label| label.as_ref() == Some(name))
+                .ok_or_else(|| syn::Error::new_spanned(name, "plan advice names no labelled rule"))?,
+            syn::Member::Unnamed(index) if (index.index as usize) < rules.len() => index.index as usize,
+            syn::Member::Unnamed(index) => return Err(syn::Error::new_spanned(index, "unknown source rule ordinal")),
+        };
         ensure(
             source
                 .source
@@ -445,60 +444,39 @@ fn resolve_plans(
 /// equality the dominated one tests plus at least one more, so it introduces
 /// its new variables under strictly more bound columns (e.g. a last-definition
 /// lookup on `(From, Reg)` before a register-only operand lookup on `Reg`).
-fn delta_first_order(query: &strata::source::Query, delta: usize) -> Vec<usize> {
+/// Incomparable maximal keys retain source priority, including when one
+/// occurrence is invariant over the current component.
+fn delta_first_order(query: &Query, delta: usize) -> Vec<usize> {
     let mut order: Vec<_> = (0..query.body.len()).collect();
-    let Some(first) = query
-        .body
-        .iter()
-        .position(|item| matches!(item, BodyItem::Positive { .. }))
-    else {
-        return order;
-    };
-    let end = first
-        + query
-            .body
-            .iter()
-            .skip(first)
-            .take_while(|item| matches!(item, BodyItem::Positive { .. }))
-            .count();
-    if !(first..end).contains(&delta) {
+    let prefix = positive_prefix(query);
+    if !prefix.contains(&delta) {
         return order;
     }
+    let first = prefix.start;
     order.swap(first, delta);
-    let mut bound = BTreeSet::new();
-    for position in first..end {
-        if position != first {
-            let shared: Vec<(usize, BTreeSet<String>)> = (position..end)
-                .map(|candidate| {
-                    let BodyItem::Positive { atom } = &query.body[order[candidate]] else {
-                        unreachable!("positive prefix")
-                    };
-                    let names = atom
-                        .variables()
-                        .map(symbol_name)
-                        .filter(|name| bound.contains(name))
-                        .collect();
-                    (candidate, names)
-                })
-                .collect();
-            // Empty sets are dominated by any connected candidate, so a
-            // disconnected occurrence still waits for every connected one.
-            let (next, _) = shared
-                .iter()
-                .filter(|(_, names)| {
-                    !shared
-                        .iter()
-                        .any(|(_, other)| names.len() < other.len() && names.is_subset(other))
-                })
-                .min_by_key(|(candidate, _)| order[*candidate])
-                .expect("a subset-maximal candidate exists");
-            let next = *next;
-            order.swap(position, next);
-        }
-        let BodyItem::Positive { atom } = &query.body[order[position]] else {
+    if prefix.len() <= 2 {
+        return order;
+    }
+    let names: Vec<BTreeSet<String>> = prefix.clone().map(|i| {
+        let BodyItem::Positive { atom } = &query.body[i] else {
             unreachable!("positive prefix")
         };
-        bound.extend(atom.variables().map(symbol_name));
+        atom.variables().map(symbol_name).collect()
+    }).collect();
+    let vars = |i: usize| &names[i - first];
+    let mut bound = vars(delta).clone();
+    for position in first + 1..prefix.end - 1 {
+        let shared: Vec<_> = order[position..prefix.end].iter().map(|&i| {
+            (i, vars(i).intersection(&bound).collect::<BTreeSet<_>>())
+        }).collect();
+        let (offset, &(next, _)) = shared.iter().enumerate()
+            .filter(|(_, (_, key))| {
+                !shared.iter().any(|(_, other)| key.len() < other.len() && key.is_subset(other))
+            })
+            .min_by_key(|(_, (i, _))| *i)
+            .expect("a subset-maximal candidate exists");
+        order.swap(position, position + offset);
+        bound.extend(vars(next).iter().cloned());
     }
     order
 }

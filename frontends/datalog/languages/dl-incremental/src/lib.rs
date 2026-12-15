@@ -269,15 +269,18 @@ pub fn fan_back(variant: &mut Variant, source_length: usize) -> bool {
     true
 }
 
+/// Prefer DL-FactorRoot, falling back to DL-FanBack only when permitted.
+pub fn factor_root(variant: &mut Variant, strata: &strata::Program, allow_fan_back: bool) -> bool {
+    variant.factor = factored_root(variant).is_some();
+    variant.factor
+        || (allow_fan_back && fan_back(variant, strata.source.rules[variant.rule].body.len()))
+}
+
 /// Record DL-FactorRoot on every delta variant that admits it; with
 /// `fan_back`, rewrite every other admissible delta variant by DL-FanBack.
 pub fn factor_roots(program: &mut Program, fan_back_roots: bool) {
     for variant in &mut program.variants {
-        variant.factor = factored_root(variant).is_some();
-        if !variant.factor && fan_back_roots {
-            let length = program.strata.source.rules[variant.rule].body.len();
-            fan_back(variant, length);
-        }
+        factor_root(variant, &program.strata, fan_back_roots);
     }
 }
 

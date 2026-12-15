@@ -61,11 +61,145 @@ fn profiled(program: &Program, inputs: &Database) -> DatasetEvidence {
 }
 
 fn planned(program: &Program, evidence: &DatasetEvidence) -> PlannerInput {
+    export::compile_datalog(&planned_source(program, evidence), config()).unwrap()
+}
+
+fn planned_source(program: &Program, evidence: &DatasetEvidence) -> String {
     let bindings: String = program.inputs.iter().map(|(name, arity)| format!("{name} = \"{name}\" full [{}];",
         (0..*arity).map(|c| format!("c{c}=\"c{c}\"")).collect::<Vec<_>>().join(","))).collect();
     let json = evidence.canonical_json().unwrap();
     let attachment = format!("declared_evidence {} {{ {bindings} }}\n", quote::quote!(#json));
-    export::compile_datalog(&program.source_with(&attachment), config()).unwrap()
+    program.source_with(&attachment)
+}
+
+// Exercise the GPU host passes without requiring the CUDA runtime. The
+// canonical-order optimization is a separate proc macro, not a host pass.
+fn device_round(source: &str, program: cq_datalog_configuration::DatalogConfiguration) -> syn::Result<cq_lang_datalog_round::Program> {
+    use cq_datalog_configuration::passes;
+    let queue = program.resolve_entry(false)?;
+    let mut passes = queue.passes.into_iter().skip(1);
+    let mut args = || passes.next().unwrap().arguments;
+    let strata = passes::stratify(&syn::parse_str(source)?, args())?;
+    let strata = passes::specialize(&strata, args())?;
+    let inc = passes::incremental(&strata, args())?;
+    let storage = cq_datalog_storage::compile_with(&inc, args())?;
+    let _canonical = args();
+    let device = cq_gpu_datalog_core::storage::compile_with(&storage, args())?;
+    let round = cq_datalog_fork::compile_with(&device, args())?;
+    cq_gpu_datalog_core::bindings::compile_with(&round, args())
+}
+
+#[test]
+fn gpu_formula_replays_per_variant_ownership_and_seed_history() {
+    use cq_cost::cost::{estimate, formula};
+    use cq_cost_model::estimate::{Profile, Observed, ObservedRelation, OBSERVED_SCHEMA};
+    use cq_datalog_configuration::DatalogConfiguration;
+    let p = program();
+    let db = Database::from([
+        ("Base", Rows::from([vec![0, 1]])),
+        ("E", (1..8).map(|i| vec![i, i + 100]).collect()),
+        ("F", (1..8).map(|i| vec![i + 100, i + 1]).collect()),
+    ]);
+    let mut evidence = profiled(&p, &db);
+    let config = Configuration { target: Target::Gpu, ..config() };
+    let mut target = evidence.targets.remove("cpu").unwrap();
+    target.configuration_hash = record::sha256(serde_json::to_vec(&config).unwrap());
+    evidence.targets.insert("gpu".into(), target);
+    let source = planned_source(&p, &evidence).replace("i64", "i32");
+    let plain = p.source().replace("i64", "i32");
+    let seed: DatalogConfiguration = syn::parse_quote!(pipeline {
+        incremental = ::cq_datalog::passes::incremental(driver(delta_first););
+        storage_rewrites = [::cq_datalog_canonical::canonical(ordered), ::cq_gpu_datalog::device_storage(ratio(8))];
+        cq = pipeline {
+            physical = [::cq_gpu_sequence::capture_constants];
+            structures = [::cq_gpu_datalog::bind_inputs, ::cq_gpu_sequence::bind_runs, ::cq_gpu_sequence::select_catalog];
+            stage = ::cq_gpu_sequence::stage;
+            sequence = ::mini_linq::passes::sequence;
+            decompose = [::cq_gpu_sequence::decompose];
+            grade = ::cq_gpu_sequence::machine_grade;
+            print = ::cq_gpu_sequence::translate_arena;
+        };
+        terminals = [::cq_gpu_sequence::translate_arena => batch];
+        round = [::cq_gpu_datalog::bind_round(binding = 5, head_cursor)];
+        print = ::cq_gpu_datalog::print_rounds;
+    });
+    let round = device_round(&source, seed).unwrap();
+    let plans = round.holes.iter().map(|hole| {
+        let queue = hole.invocation_pipeline().unwrap();
+        let opts = syn::parse2(queue.passes[hole.plan.unwrap()].arguments.clone()).unwrap();
+        cq_planning::prefix_valuation(&hole.cq, &opts).unwrap()
+    }).collect::<Vec<_>>();
+    let input = export::export_datalog(&source, &round, &plans, config).unwrap();
+    let cold = formula::gpu(&input, &evidence, None).unwrap();
+    assert_eq!(cold.maintenance["R"].ratio, 8);
+    assert!(cold.maintenance["R"].cost.is_none());
+    let history = p.semi_naive(&db);
+    let mut profile = Profile::new(&input.identity.program_hash);
+    profile.add(estimate::example(&input, &evidence, &Observed {
+        schema: OBSERVED_SCHEMA.into(), program_hash: input.identity.program_hash.clone(),
+        dataset_hash: evidence.dataset.hash.clone(),
+        relations: BTreeMap::from([("R".into(), ObservedRelation {
+            rows: history.database["R"].len() as u64,
+            rounds: Some(history.rounds[history.component["R"]].len() as u64),
+            ..ObservedRelation::default()
+        })]),
+    }).unwrap());
+    let warm = formula::gpu(&input, &evidence, Some(&profile)).unwrap();
+    assert!(warm.maintenance["R"].cost.is_some());
+    assert_eq!(warm.maintenance["R"].ratio, 2);
+    let recipe: DatalogConfiguration = syn::parse_str(&warm.pipeline).unwrap();
+    assert!(device_round(&plain.replace("Rule1", "Other"), recipe.clone()).is_err());
+    let replay = device_round(&plain, recipe).unwrap();
+    assert_eq!(replay.storage.device.unwrap().relations[p.index("R")].ratio, Some(2));
+    for h in &warm.report.holes {
+        let Origin::Rule { seed, variant, .. } = h.origin else { continue };
+        assert_eq!(warm.scheduling[&variant].reserve_previous, !seed);
+        let path = &replay.holes[h.hole].pipeline.passes;
+        assert_eq!(path.iter().any(|pass| pass.path.segments.last().unwrap().ident == "output"), !seed);
+    }
+    let extra = formula::plan_with(&input, &evidence, None, Default::default(), |env| {
+        let mut a = env.standard()?;
+        a.branch(0).physical.push(syn::parse_quote!(::stacked_ir::enter));
+        a.branch(0).physical.push(syn::parse_quote!(::stacked_ir::leave));
+        Ok(a)
+    }).unwrap();
+    let replay = device_round(&plain, syn::parse_str(&extra.pipeline).unwrap()).unwrap();
+    let mut owners = replay.holes.iter().map(|hole| hole.binding.unwrap()).collect::<Vec<_>>();
+    owners.sort();
+    assert_eq!(owners, [5, 7]);
+    use formula::{Pool, Tuning, Variant};
+    let mut pins = Tuning::default();
+    let step = |o: &Origin| matches!(o, Origin::Rule { seed: false, .. });
+    pins.restrict(&input, step, Variant { pool: Some(Pool::Frontier(3)), ..Default::default() }).unwrap();
+    pins.restrict(&input, step, Variant { split: Some(true), ..Default::default() }).unwrap();
+    assert!(pins.restrict(&input, |_| true, Variant { pool: Some(Pool::Shared), ..Default::default() }).is_err());
+    assert!(!pins.variants.contains_key(&0));
+    pins.ratios.insert("R".into(), 4);
+    let tuned = |t: &Tuning| formula::plan_constrained(&input, &evidence, None, Default::default(), t, |env| {
+        let mut assembly = env.standard()?;
+        assembly.on_rules(env, step, |_, route| {
+            route.physical.push(syn::parse_quote!(::stacked_ir::enter));
+            route.physical.push(syn::parse_quote!(::stacked_ir::leave));
+        })?;
+        Ok(assembly)
+    });
+    let chosen = tuned(&pins).unwrap();
+    assert_eq!(chosen.scheduling[&1].pool, Pool::Frontier(3));
+    assert!(chosen.scheduling[&1].split && chosen.scheduling[&1].spread);
+    let replay = device_round(&plain, syn::parse_str(&chosen.pipeline).unwrap()).unwrap();
+    assert_eq!(replay.storage.device.unwrap().relations[p.index("R")].ratio, Some(4));
+    assert_eq!(replay.holes[1].binding, Some(7));
+    pins.variants.get_mut(&1).unwrap().spread = Some(false);
+    assert!(tuned(&pins).is_err());
+    pins.variants.get_mut(&1).unwrap().spread = None;
+    pins.variants.get_mut(&1).unwrap().pool = Some(Pool::Frontier(1));
+    assert!(tuned(&pins).is_err());
+    pins.variants.clear();
+    pins.ratios.insert("E".into(), 8);
+    assert!(tuned(&pins).is_err());
+    let measured = with_statistics(&input, evidence, &history);
+    let selected = formula::gpu(&input, &measured, None).unwrap();
+    device_round(&plain, syn::parse_str(&selected.pipeline).unwrap()).unwrap();
 }
 
 /// The degree facts and degree sequences the planner asks for, exact over

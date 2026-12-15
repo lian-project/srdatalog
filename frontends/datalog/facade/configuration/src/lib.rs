@@ -33,6 +33,36 @@ pub struct DatalogConfiguration {
     pub terminals: Option<TerminalRegistry>,
 }
 
+ impl ToTokens for DatalogConfiguration {
+     fn to_tokens(&self, out: &mut TokenStream) {
+         let mut body = TokenStream::new();
+         macro_rules! phase {
+             ($field:ident) => {
+                 if let Some(value) = &self.$field {
+                     body.extend(quote!($field = #value;));
+                 }
+             };
+             ([$field:ident]) => {
+                 if let Some(values) = &self.$field {
+                     body.extend(quote!($field = [#(#values),*];));
+                 }
+             };
+         }
+         phase!([surface]);
+         phase!(stratify);
+         phase!(specialize);
+         phase!(incremental);
+         phase!(storage);
+         phase!([storage_rewrites]);
+         phase!(cq);
+         phase!(terminals);
+         phase!(fork);
+         phase!([round]);
+         phase!(print);
+         out.extend(quote!(pipeline { #body }));
+     }
+ }
+ 
 impl Parse for DatalogConfiguration {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         input.parse::<kw::pipeline>()?;

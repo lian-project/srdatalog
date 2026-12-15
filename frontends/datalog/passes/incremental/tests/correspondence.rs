@@ -127,6 +127,29 @@ fn delta_first_introduces_under_a_dominating_bound_set_first() {
 }
 
 #[test]
+fn delta_first_keeps_source_priority_over_incomparable_invariant_keys() {
+    let program: source::Program = syn::parse_quote! {
+        struct Transfer;
+        relation Seed(c:i32,k:i32,x:i32,p:i32) = (seed);
+        relation Map(x:i32,z:i32) = (map);
+        relation Tag(p:i32,t:i32) = (tags);
+        relation Left(c:i32,k:i32,x:i32,p:i32);
+        relation Right(c:i32,k:i32,z:i32,q:i32);
+        output Left;
+        Left(*c,*k,*x,*p) :- Seed(c,k,x,p);
+        Right(*c,*k,*x,*p) :- Left(c,k,x,p);
+        Left(*c,*k,*x,*q) :- Left(c,k,x,p), Right(c,k,z,q), Tag(p,t), Map(x,z);
+    };
+    let strata = stratify::compile(&program).unwrap();
+    let planned = seminaive::compile_with_driver(&strata, seminaive::DriverPolicy::DeltaFirst).unwrap();
+    let versions: Vec<_> = planned.variants.iter().filter(|v| v.rule == 2).collect();
+    // Neither Tag nor Map dominates the recursive lookup on (c,k).
+    assert_eq!(versions[0].order, [0, 1, 2, 3]);
+    assert_eq!(versions[1].order, [1, 0, 2, 3]);
+    roundtrip(&planned);
+}
+
+#[test]
 fn fan_back_reads_the_root_by_key_and_restores_its_payload_before_use() {
     let source: source::Program = syn::parse_quote! {
         struct Dispatch;
@@ -551,7 +574,7 @@ fn authored_coarser_cover_with_redundancy_is_admitted_independently() {
 fn known_only_advice_keeps_driver_order_and_round_trips() {
     let strata = stratify::compile(&labelled()).unwrap();
     let known = |rule: syn::Ident, delta, known| seminaive::RulePlan {
-        rule,
+        rule: syn::Member::Named(rule),
         delta,
         order: Vec::new(),
         smallest: Vec::new(),

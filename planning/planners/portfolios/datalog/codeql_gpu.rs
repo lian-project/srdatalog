@@ -4,6 +4,7 @@
 #![recursion_limit = "4096"]
 #![allow(non_snake_case, unused_variables)]
 
+#[cfg_attr(cq_plan_slots, cq_datalog::plan_template(cq_datalog::datalog, gpu, [blocks.$name]))]
 macro_rules! plan {
     ($name:ident, {$($decl:tt)*}, {$($walk:tt)*}, {$($reach:tt)*}) => {
         pub mod $name {
@@ -134,35 +135,7 @@ plan!(linear, {}, {
 // Step cannot cross an entry, hence powers of Step remain partial functions
 // on block interiors. Walk anchors 16 positions apart. Expand bits 3..0 of
 // the offset independently, so even a short final segment needs no padding.
-macro_rules! stride_plan {
-    ($name:ident, $reach:tt) => {
-plan!($name, {
-    relation Two(x:u32,y:u32);
-    relation Four(x:u32,y:u32);
-    relation Eight(x:u32,y:u32);
-    relation Sixteen(x:u32,y:u32);
-    relation Anchor(n:u32,b:u32,p:u32);
-    relation Every8(n:u32,b:u32,p:u32);
-    relation Every4(n:u32,b:u32,p:u32);
-    relation Every2(n:u32,b:u32,p:u32);
-}, {
-    Two(x,z) :- Step(x,y), Step(y,z);
-    Four(x,z) :- Two(x,y), Two(y,z);
-    Eight(x,z) :- Four(x,y), Four(y,z);
-    Sixteen(x,z) :- Eight(x,y), Eight(y,z);
-    Anchor(b,b,p) :- Start(b), let p: u32 = 0;
-    Anchor(n,b,q) :- Anchor(a,b,p), Sixteen(a,n), let q: u32 = *p + 16;
-    Every8(n,b,p) :- Anchor(n,b,p);
-    Every8(n,b,q) :- Anchor(a,b,p), Eight(a,n), let q: u32 = *p + 8;
-    Every4(n,b,p) :- Every8(n,b,p);
-    Every4(n,b,q) :- Every8(a,b,p), Four(a,n), let q: u32 = *p + 4;
-    Every2(n,b,p) :- Every4(n,b,p);
-    Every2(n,b,q) :- Every4(a,b,p), Two(a,n), let q: u32 = *p + 2;
-    Primitive(n,b,p) :- Every2(n,b,p);
-    Primitive(n,b,q) :- Every2(a,b,p), Step(a,n), let q: u32 = *p + 1;
-}, $reach);
-    };
-}
+include!("../../../../applications/codeql-blocks/gpu/src/stride.rs");
 
 stride_plan!(stride, {
     ReachedNode(n) :- Root(n);

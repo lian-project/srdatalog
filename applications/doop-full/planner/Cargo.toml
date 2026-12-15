@@ -1,0 +1,15 @@
+[workspace]
+
+[package]
+name = "doop-checked-advice"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+cq-cost = { path = "../../../planning/planners/cost" }
+cq-cost-model = { path = "../../../planning/planners/model" }
+cq-evidence = { path = "../../../runtime/cq-evidence" }
+cq-lang-datalog-round = { path = "../../../frontends/datalog/languages/dl-round" }
+serde_json = "1"
+syn = "2"

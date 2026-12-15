@@ -471,6 +471,18 @@ fn render_admitted(
     let result = outputs(context);
     // An ordinary program has no token of calibration.
     if !calibrated() {
+        // One clock around all strata, including seed rounds and publication.
+        // Do not time input layout construction, output conversion or logging.
+        if cfg!(feature = "fixpoint-timing") && program.policy.timing != "phases" {
+            let start = Ident::new("__cq_fixpoint_start", Span::mixed_site());
+            return syn::parse2(quote!({
+                #(#bindings)* #bind_observer
+                let #start = ::std::time::Instant::now();
+                #(#strata)*
+                ::std::eprintln!("phase\tfixpoint\t{:.9}", #start.elapsed().as_secs_f64());
+                #result
+            }));
+        }
         return syn::parse2(quote!({ #(#bindings)* #bind_observer #(#strata)* #result }));
     }
     let descriptor = program.to_token_stream().to_string();

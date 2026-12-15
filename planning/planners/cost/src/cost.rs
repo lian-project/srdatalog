@@ -8,7 +8,9 @@ use crate::export::CheckInput;
 
 pub mod advice;
 pub mod estimate;
+pub mod formula;
 pub mod inferred;
+pub mod invariant_bridges;
 pub mod shared_filters;
 
 fn error(message: impl Into<String>) -> ExportError { ExportError(message.into()) }
@@ -102,8 +104,25 @@ fn analyze_inner(
     space: Space,
     profile: Option<&Profile>,
 ) -> Result<AdviceReport> {
+    solve(input, evidence, target, space, profile, &[], |report, _, _, _| Ok(report))
+}
+
+/// Keep the winning valuation, its physical witness and the production
+/// compilation together. Never re-run the optimizer to recover a lost choice.
+fn solve<T>(
+    input: &PlannerInput,
+    evidence: &DatasetEvidence,
+    target: &str,
+    space: Space,
+    profile: Option<&Profile>,
+    pins: &[usize],
+    finish: impl FnOnce(AdviceReport, &cq_cost_model::Proposals<'_>, Option<&round::Program>, Option<&advice::Compiled>) -> Result<T>,
+) -> Result<T> {
     with_model(input, evidence, target, space, profile, |model, recorded| {
         let mut proposals = model.proposals()?;
+        for &at in pins {
+            proposals.excluded[at].keep_order = true;
+        }
         let (mut report, compiled) = loop {
             let mut report = proposals.propose()?;
             advice::record_admission_constraints(input, recorded, &mut report)?;
@@ -144,6 +163,6 @@ fn analyze_inner(
         let (text, validation) = advice::render(input, &report, compiled.as_ref())?;
         report.advice = text;
         report.validation = validation;
-        Ok(report)
+        finish(report, &proposals, recorded, compiled.as_ref())
     })
 }

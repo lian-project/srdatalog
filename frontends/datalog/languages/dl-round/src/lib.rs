@@ -621,6 +621,14 @@ pub enum HoleInterface {
     Batch,
 }
 
+impl HoleInterface {
+    /// Pull and push are two eliminators for the same host stream. Batch
+    /// changes the representation of every key and answer at this fork.
+    pub fn shares_storage(self, other: Self) -> bool {
+        (self == Self::Batch) == (other == Self::Batch)
+    }
+}
+
 impl syn::parse::Parse for HoleInterface {
     fn parse(input: syn::parse::ParseStream<'_>) -> syn::Result<Self> {
         let name: Ident = input.parse()?;

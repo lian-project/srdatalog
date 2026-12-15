@@ -24,6 +24,8 @@ pub struct ShardedProgram {
 pub struct ShardCertificate {
     pub threshold: usize,
     pub grain: usize,
+    /// Sorted by Incremental variant. Omitted scans use the partition default.
+    pub chunks: Vec<ChunkBudget>,
     /// Extension-wide task realization, including rules without a scan binding.
     /// Scan executions repeat this choice as their per-hole witness; key-set
     /// holes are excluded because their consumer already constructs a set.
@@ -72,8 +74,14 @@ record!(ShardedProgram {
     round: Program,
     certificate: ShardCertificate
 });
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChunkBudget {
+    pub variant: usize,
+    pub per_worker: usize,
+}
+record!(ChunkBudget { variant: usize, per_worker: usize });
 record!(ShardCertificate {
-    threshold: usize, grain: usize, self_dedup: Option<Ident>, shard_count: Ident,
+    threshold: usize, grain: usize, chunks: Vec<ChunkBudget>, self_dedup: Option<Ident>, shard_count: Ident,
     admission: Vec<Admission>, layouts: Vec<LayoutOwnership>,
     delta_layouts: Vec<LayoutOwnership>, publication: Vec<PublicationBarrier>
 });
@@ -96,19 +104,32 @@ record!(PublicationBarrier {
     delta_layouts: Vec<usize>, barrier: Ident
 });
 
-#[derive(Clone, Copy)]
 struct Arguments {
     threshold: usize,
     grain: usize,
+    chunks: Vec<ChunkBudget>,
 }
 
 impl syn::parse::Parse for Arguments {
     fn parse(input: syn::parse::ParseStream<'_>) -> syn::Result<Self> {
+        use storage::text::Text;
         let mut threshold = None;
         let mut grain = None;
+        let mut chunks = None;
         while !input.is_empty() {
             let name: Ident = input.parse()?;
             input.parse::<syn::Token![=]>()?;
+            if name == "chunks" {
+                let mut entries = Vec::<ChunkBudget>::parse_text(input)?;
+                entries.sort_unstable_by_key(|entry| entry.variant);
+                if chunks.replace(entries).is_some() {
+                    return Err(syn::Error::new_spanned(name, "duplicate chunks argument"));
+                }
+                if !input.is_empty() {
+                    input.parse::<syn::Token![,]>()?;
+                }
+                continue;
+            }
             let value: syn::LitInt = input.parse()?;
             let value = value.base10_parse::<usize>()?;
             let slot = if name == "threshold" {
@@ -119,7 +140,7 @@ impl syn::parse::Parse for Arguments {
                 }
                 &mut grain
             } else {
-                return Err(syn::Error::new_spanned(name, "expected threshold or grain"));
+                return Err(syn::Error::new_spanned(name, "expected threshold, grain or chunks"));
             };
             if slot.replace(value).is_some() {
                 return Err(syn::Error::new_spanned(
@@ -135,6 +156,7 @@ impl syn::parse::Parse for Arguments {
         Ok(Self {
             threshold: threshold.unwrap_or(DEFAULT_THRESHOLD),
             grain: grain.unwrap_or(DEFAULT_GRAIN),
+            chunks: chunks.unwrap_or_default(),
         })
     }
 }
@@ -499,6 +521,18 @@ pub fn check_sharded(source: &Program, target: &ShardedProgram) -> syn::Result<(
         "grain must be positive",
     )?;
     let certificate = &target.certificate;
+    if !certificate.chunks.is_empty() {
+        let scans: std::collections::BTreeSet<_> = source.context.strata.iter()
+            .flat_map(|s| s.seeds.iter().chain(&s.steps))
+            .filter(|r| r.scan.is_some()).map(|r| r.variant).collect();
+        ensure(
+            certificate.chunks.windows(2).all(|pair| pair[0].variant < pair[1].variant)
+                && certificate.chunks.iter().all(|b| scans.contains(&b.variant)
+                    && (1..=super::MAX_CHUNKS_PER_WORKER).contains(&b.per_worker)),
+            target,
+            "invalid, repeated or non-scan chunk budget",
+        )?;
+    }
     ensure(
         certificate.shard_count == "power_of_two_at_least_threads",
         target,
@@ -663,6 +697,7 @@ fn certificate(program: &Program, arguments: Arguments) -> ShardCertificate {
     ShardCertificate {
         threshold: arguments.threshold,
         grain: arguments.grain,
+        chunks: arguments.chunks,
         self_dedup: Some(syn::parse_quote!(per_task)),
         shard_count: syn::parse_quote!(power_of_two_at_least_threads),
         admission: program

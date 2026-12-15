@@ -8,6 +8,7 @@ license = "MIT OR Apache-2.0"
 [features]
 default = []
 hole-timing = []
+fixpoint-timing = ["cq-datalog-print/fixpoint-timing"]
 planner-calibration = ["cq-datalog-print/planner-calibration"]
 
 [dependencies]

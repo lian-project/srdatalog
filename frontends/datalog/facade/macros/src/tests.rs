@@ -2,6 +2,39 @@ use super::*;
 use cq_datalog_configuration::passes::{hoist_invariants, incremental_arguments, invariant_arguments, no_arguments};
 use quote::{ToTokens, quote};
 
+#[test]
+fn formula_slots_choose_only_guarded_programs_for_the_requested_target() {
+    let call = quote!(cpu, oracle.reach; app::run(eval,) pipeline {} struct Q;);
+    let chosen = planned(call.clone(), |slot| {
+        (slot == "oracle.reach").then_some(("cpu",
+            "pipeline { stratify = ::cq_datalog::passes::stratify(source_hash(\"key\")); }"))
+    }).unwrap();
+    assert_eq!(chosen.to_string(), quote!(app::run! { eval, pipeline {
+        stratify = ::cq_datalog::passes::stratify(source_hash("key"));
+    } struct Q; }).to_string());
+    assert_eq!(planned(call.clone(), |_| None).unwrap().to_string(),
+        quote!(app::run! { eval, pipeline {} struct Q; }).to_string());
+    assert!(planned(call.clone(), |_| Some(("cpu", "pipeline {}"))).is_err());
+    assert!(planned(call, |_| Some(("gpu", "pipeline {}"))).is_err());
+}
+
+#[test]
+fn formula_slots_bind_only_declared_callbacks_in_repeated_templates() {
+    let template = quote! {
+        $(other::run!($name, pipeline {});
+          app::run!($name, pipeline { round = [$pass]; });)*
+    };
+    let mut slots = [quote!(scope.$tag)].into();
+    let target = syn::parse_quote!(cpu);
+    let callback = syn::parse_quote!(app::run);
+    let bound = bind_template(template.clone(), &callback, &target, &mut slots).unwrap();
+    assert_eq!(bound.to_string(), quote! {
+        $(other::run!($name, pipeline {});
+          cq_datalog::with_plan!(cpu, scope.$tag; app::run($name,) pipeline { round = [$pass]; });)*
+    }.to_string());
+    assert!(bind_template(template, &callback, &target, &mut slots).is_err());
+}
+
 fn source() -> proc_macro2::TokenStream {
     quote! {
         observe = (watch);

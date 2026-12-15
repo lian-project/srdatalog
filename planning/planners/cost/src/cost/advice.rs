@@ -41,7 +41,7 @@ impl ToTokens for AdviceList {
 /// with DL-Specialize erased: where the rule reads a view, `authored` is its
 /// erased body and the selector names the authored clause that became
 /// `position`.
-fn selector(query: &round::cq::Query, authored: Option<&round::cq::Query>, position: usize) -> Result<OrderAtom> {
+pub(super) fn selector(query: &round::cq::Query, authored: Option<&round::cq::Query>, position: usize) -> Result<OrderAtom> {
     let (body, position) = match authored {
         Some(authored) => (authored, strata::source::views::clause_map(authored, query).iter().position(|&target| target == Some(position))
             .ok_or_else(|| error("advice selector has no authored clause"))?),
@@ -81,7 +81,7 @@ fn selectors(query: &round::cq::Query, authored: Option<&round::cq::Query>, plan
     }
     Ok(order)
 }
-fn prefix(query: &round::cq::Query) -> std::ops::Range<usize> {
+pub(super) fn prefix(query: &round::cq::Query) -> std::ops::Range<usize> {
     let first = query.body.iter().position(|i| matches!(i, round::cq::BodyItem::Positive { .. })).unwrap_or(query.body.len());
     first..first + query.body.iter().skip(first).take_while(|i| matches!(i, round::cq::BodyItem::Positive { .. })).count()
 }
@@ -204,7 +204,8 @@ fn variant_plan(program: &round::Program, erased: Option<&strata::Program>, inde
     let source = &program.storage.incremental.strata.source;
     let variant = &program.storage.incremental.variants[index];
     if replacement.is_none() && !variant.authored && variant.known.is_none() { return Ok(None); }
-    let label = source.labels[variant.rule].clone().ok_or_else(|| error("cost-changing advice requires a source rule label"))?;
+    let label = source.labels[variant.rule].clone().map(syn::Member::Named)
+        .unwrap_or_else(|| syn::Member::Unnamed(syn::Index::from(variant.rule)));
     if source.invariants.iter().any(|entry| entry.rule == variant.rule) {
         return Err(error("authored advice cannot replace an invariant-hoisted rule"));
     }

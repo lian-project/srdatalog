@@ -184,6 +184,10 @@ fn evaluate(
             timed_chunk(consume, rule, execution, self_dedup)
         };
         let evaluation = if let Some(scan) = &rule.scan {
+            let budget = certificate.chunks.binary_search_by_key(&rule.variant, |b| b.variant)
+                .map(|i| certificate.chunks[i].per_worker)
+                .unwrap_or(cq_datalog_partition::CHUNKS_PER_WORKER);
+            let chunks_per_worker = proc_macro2::Literal::usize_unsuffixed(budget);
             let annotation = execution
                 .iter()
                 .find(|annotation| annotation.hole == rule.hole)
@@ -226,11 +230,10 @@ fn evaluate(
                 let #evaluator = |#chunk: &[(#(#input_types,)*)]| {
                     #consume
                 };
-                // Recorded minimum grain, widened so a large driver yields about
-                // four chunks per worker (the documented partition formula).
+                // Widen the minimum grain for the actual pool and driver.
                 let #grain = ::core::cmp::max(
                     #partition_grain,
-                    #source_name.len() / (4 * ::rayon::current_num_threads()),
+                    #source_name.len() / (#chunks_per_worker * ::rayon::current_num_threads()),
                 );
                 if #source_name.len() < #inline_below || #source_name.len() <= #grain || ::rayon::current_num_threads() == 1 {
                     ::std::vec![#evaluator(#source_name)]
@@ -824,16 +827,12 @@ mod tests {
 
     #[test]
     fn hole_policy_is_applied_after_fork_before_partition() {
-        let mut source = pull_program();
-        source.schedule = source.schedule.with_policy(
-            0,
-            round::schedule::HolePolicy {
-                phase: syn::parse_quote!(seed),
-                index: 0,
-                grain: Some(1),
-                inline_below: Some(0),
-            },
-        );
+        let source = pull_program();
+        let variant = source.context.strata[0].seeds[0].variant;
+        let source = cq_datalog_partition::compile_scan_policy_with(
+            &source,
+            quote!([{ variant { #variant } grain { 1 } inline_below { 0 } }]),
+        ).unwrap();
         let sharded = cq_datalog_partition::compile_sharded(&source).unwrap();
         assert_eq!(sharded.round.schedule, source.schedule);
         let text = compile(&sharded).unwrap().to_token_stream().to_string();
@@ -841,6 +840,36 @@ mod tests {
         assert!(text.contains("__cq_source . len () < 0usize"));
         assert!(text.contains("__cq_source . len () <= __cq_grain"));
         assert!(!text.contains("__cq_inline ||"));
+        let budget = quote!({ variant { #variant } per_worker { 3 } });
+        let tuned = cq_datalog_partition::compile_sharded_with(
+            &source, quote!(chunks = [#budget]),
+        ).unwrap();
+        let text = compile(&tuned).unwrap().to_token_stream().to_string();
+        assert!(text.contains("3 * :: rayon :: current_num_threads"));
+        for args in [
+            quote!(chunks = [#budget #budget]),
+            quote!(chunks = [{ variant { #variant } per_worker { 0 } }]),
+            quote!(chunks = [{ variant { 999 } per_worker { 1 } }]),
+        ] {
+            assert!(cq_datalog_partition::compile_sharded_with(&source, args).is_err());
+        }
+    }
+
+    #[test]
+    fn scan_policy_rejects_non_scans_stale_or_conflicting_addresses() {
+        use cq_datalog_partition::{ScanPolicy, compile_scan_policy_with};
+        let source = pull_program();
+        let seeds = &source.context.strata[0].seeds;
+        let variant = seeds[0].variant;
+        let p = ScanPolicy { variant, grain: 2, inline_below: 0 };
+        assert!(compile_scan_policy_with(&source, quote!([{ #p } { #p }])).is_err());
+        for p in [
+            ScanPolicy { variant: seeds[1].variant, ..p },
+            ScanPolicy { variant: source.storage.incremental.variants.len(), ..p },
+            ScanPolicy { grain: 0, ..p },
+        ] {
+            assert!(compile_scan_policy_with(&source, quote!([{ #p }])).is_err());
+        }
     }
 
     #[test]

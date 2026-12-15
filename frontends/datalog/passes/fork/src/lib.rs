@@ -29,27 +29,97 @@ pub fn default_pipeline() -> cq_stage::Pipeline {
     resolve_cq(cq_pipeline::Configuration::default()).expect("complete CQ defaults")
 }
 pub fn compile(source: &storage::Program) -> syn::Result<Program> {
-    construct(
-        source,
-        default_pipeline(),
-        TerminalRegistry::default(),
-        syn::parse_quote!(none),
-        Some(2),
-        Some(0),
-        None,
-    )
+    compile_with(source, TokenStream::new())
 }
-struct Arguments {
+
+/// A complete queue with its named CQ roles, not a patch to another queue.
+#[derive(Clone)]
+struct Route {
     pipeline: cq_stage::Pipeline,
+    lower: usize,
+    plan: Option<usize>,
+}
+
+impl Route {
+    fn resolve(configuration: cq_pipeline::Configuration) -> syn::Result<Self> {
+        // CQ resolution orders surface passes, plan, ix, then lower.
+        let plan = configuration.surface.len();
+        Ok(Self {
+            pipeline: resolve_cq(configuration)?,
+            lower: plan + 2,
+            plan: Some(plan),
+        })
+    }
+
+    fn check(&self, terminals: &TerminalRegistry) -> syn::Result<HoleInterface> {
+        let interface = terminals.interface(&self.pipeline)?;
+        let lower = self.pipeline.passes.get(self.lower).ok_or_else(|| {
+            syn::Error::new_spanned(&self.pipeline, "lower invocation ordinal is out of range")
+        })?;
+        // Only checked, per-hole facts may enter this invocation.
+        let authored: cq_stage::Context = syn::parse2(lower.arguments.clone())?;
+        ensure(
+            authored.is_empty(),
+            lower,
+            "fork derives lower facts; do not author a separate lower fact packet",
+        )?;
+        ensure(
+            self.plan.is_none_or(|plan| plan < self.lower),
+            &self.pipeline,
+            "planning invocation must precede lowering",
+        )?;
+        Ok(interface)
+    }
+
+    /// Formal rule DL-PlanningOwner: advice belongs only to this hole's planning invocation.
+    fn hole(
+        mut self,
+        cq: round::cq::Program,
+        interface: HoleInterface,
+        planning: Option<Planning>,
+    ) -> syn::Result<Hole> {
+        if planning.as_ref().is_some_and(|p| p.authored || p.known.is_some()) {
+            let plan = self.plan.ok_or_else(|| {
+                syn::Error::new_spanned(
+                    &self.pipeline,
+                    "authored Datalog order requires a recorded planning invocation: plan = <ordinal>",
+                )
+            })?;
+            ensure(
+                self.pipeline.passes[plan].arguments.is_empty(),
+                &self.pipeline.passes[plan],
+                "authored Datalog order conflicts with planning invocation arguments",
+            )?;
+        }
+        let facts = cq_stage::Context {
+            consumer_canonical: true,
+        };
+        self.pipeline.passes[self.lower].arguments = facts.to_token_stream();
+        Ok(Hole {
+            answer: round::answer_ownership(&cq, interface),
+            cq,
+            pipeline: self.pipeline,
+            interface,
+            facts,
+            lower: self.lower,
+            plan: self.plan,
+            planning,
+            binding: None,
+        })
+    }
+}
+
+struct Arguments {
+    cq: Route,
+    routes: std::collections::BTreeMap<usize, Route>,
     terminals: TerminalRegistry,
     timing: Ident,
-    lower: Option<usize>,
-    plan: Option<usize>,
     shared_demand: Option<Vec<Vec<round::SharedDemand>>>,
 }
 impl syn::parse::Parse for Arguments {
     fn parse(input: syn::parse::ParseStream<'_>) -> syn::Result<Self> {
         let mut pipeline = None;
+        let mut routes = None;
         let mut terminals = None;
         let mut timing = None;
         let mut lower = None;
@@ -60,6 +130,22 @@ impl syn::parse::Parse for Arguments {
             input.parse::<syn::Token![=]>()?;
             if name == "cq" && pipeline.is_none() {
                 pipeline = Some(input.parse()?);
+            } else if name == "routes" && routes.is_none() {
+                let entries;
+                syn::bracketed!(entries in input);
+                let mut by_variant = std::collections::BTreeMap::new();
+                while !entries.is_empty() {
+                    let index: syn::LitInt = entries.parse()?;
+                    entries.parse::<syn::Token![=>]>()?;
+                    let route = Route::resolve(entries.parse()?)?;
+                    if by_variant.insert(index.base10_parse()?, route).is_some() {
+                        return Err(syn::Error::new_spanned(index, "duplicate variant route"));
+                    }
+                    if !entries.is_empty() {
+                        entries.parse::<syn::Token![,]>()?;
+                    }
+                }
+                routes = Some(by_variant);
             } else if name == "timing" && timing.is_none() {
                 timing = Some(input.parse()?);
             } else if name == "terminals" && terminals.is_none() {
@@ -92,39 +178,33 @@ impl syn::parse::Parse for Arguments {
             }
             input.parse::<syn::Token![;]>()?;
         }
-        Ok(Self {
+        let cq = Route {
             plan: plan.or_else(|| pipeline.is_none().then_some(0)),
-            lower: lower.or_else(|| pipeline.is_none().then_some(2)),
+            lower: lower.or_else(|| pipeline.is_none().then_some(2)).ok_or_else(|| {
+                input.error("custom fork queues require lower = <ordinal>")
+            })?,
             pipeline: pipeline.unwrap_or_else(default_pipeline),
+        };
+        Ok(Self {
+            cq,
+            routes: routes.unwrap_or_default(),
             terminals: terminals.unwrap_or_default(),
             timing: timing.unwrap_or_else(|| syn::parse_quote!(none)),
             shared_demand,
         })
     }
 }
+/// `routes = [3 => pipeline { ... }, ...];` replaces the queue of each named
+/// Incremental variant. Omitted variants, key and view holes use `cq`.
 pub fn compile_with(source: &storage::Program, args: TokenStream) -> syn::Result<Program> {
-    let Arguments {
-        pipeline,
-        terminals,
-        timing,
-        lower,
-        plan,
-        shared_demand,
-    } = syn::parse2(args)?;
-    construct(source, pipeline, terminals, timing, lower, plan, shared_demand)
+    let target = build(source, syn::parse2(args)?)?;
+    check(source, &target)?;
+    Ok(target)
 }
 /// The lookup demands (DL-LookupDemand) of the holes Fork builds from
 /// `source` with the argument packet `args`, before Storage binds them.
 pub fn lookups(source: &storage::Program, args: TokenStream) -> syn::Result<Vec<storage::Demand>> {
-    let Arguments {
-        pipeline,
-        terminals,
-        timing,
-        lower,
-        plan,
-        shared_demand,
-    } = syn::parse2(args)?;
-    let program = build(source, pipeline, terminals, timing, lower, plan, shared_demand)?;
+    let program = build(source, syn::parse2(args)?)?;
     round::demands::derive(&program)
 }
 /// Formal rule CK-DL-Fork: independently check storage embedding and every hole.
@@ -336,7 +416,7 @@ fn hole_inputs<'a>(
     tokens: &[storage::provider::Token],
     context: &RoundContext,
     keys: &[KeySet],
-    holes: &[round::cq::Program],
+    holes: &[Hole],
     borrowed_keys: bool,
     names: impl Iterator<Item = &'a Ident>,
 ) -> syn::Result<Vec<cq_syntax::RelationDecl>> {
@@ -377,6 +457,7 @@ fn hole_inputs<'a>(
             declaration.columns = if key.columns.is_empty() {
                 let column = &declaration.columns[0].name;
                 let logical_type_id = holes[key.hole]
+                    .cq
                     .declarations
                     .last()
                     .expect("key output declaration")
@@ -527,29 +608,14 @@ fn publication(context: &RoundContext, relation: usize) -> Publication {
     }
 }
 /// Lower variants, key projections and view holes, retaining the recorded schedule.
-fn construct(
-    source: &storage::Program,
-    pipeline: cq_stage::Pipeline,
-    terminals: TerminalRegistry,
-    timing: Ident,
-    lower: Option<usize>,
-    plan: Option<usize>,
-    shared_demand: Option<Vec<Vec<round::SharedDemand>>>,
-) -> syn::Result<Program> {
-    let target = build(source, pipeline, terminals, timing, lower, plan, shared_demand)?;
-    check(source, &target)?;
-    Ok(target)
-}
-/// The unchecked Round program of `construct`.
-fn build(
-    source: &storage::Program,
-    pipeline: cq_stage::Pipeline,
-    terminals: TerminalRegistry,
-    timing: Ident,
-    lower: Option<usize>,
-    plan: Option<usize>,
-    shared_demand: Option<Vec<Vec<round::SharedDemand>>>,
-) -> syn::Result<Program> {
+fn build(source: &storage::Program, args: Arguments) -> syn::Result<Program> {
+    let Arguments {
+        cq,
+        mut routes,
+        terminals,
+        timing,
+        shared_demand,
+    } = args;
     let analysis = storage::contract::check(source)?;
     ensure(
         shared_demand.as_ref().is_none_or(|demands| demands.len() == analysis.components.len()),
@@ -557,23 +623,21 @@ fn build(
         "shared_demand must provide one demand list per stratum",
     )?;
     terminals.check()?;
-    let interface = terminals.interface(&pipeline)?;
-    let lower = lower.ok_or_else(|| {
-        syn::Error::new_spanned(source, "custom fork queues require lower = <ordinal>")
-    })?;
-    ensure(
-        lower < pipeline.passes.len(),
-        source,
-        "lower invocation ordinal is out of range",
-    )?;
-    // Only checked, per-hole facts may enter this invocation.
-    let authored: cq_stage::Context = syn::parse2(pipeline.passes[lower].arguments.clone())?;
-    ensure(
-        authored.is_empty(),
-        source,
-        "fork derives lower facts; do not author a separate lower fact packet",
-    )?;
+    let interface = cq.check(&terminals)?;
     let variants = &source.incremental.variants;
+    for (&index, route) in &routes {
+        if index >= variants.len() {
+            return Err(syn::Error::new_spanned(
+                &route.pipeline,
+                format!("route names unknown Incremental variant {index}"),
+            ));
+        }
+        ensure(
+            route.check(&terminals)?.shares_storage(interface),
+            &route.pipeline,
+            "variant route cannot mix host streams with batch storage",
+        )?;
+    }
     let mut fresh = Fresh::new(source);
     let mut context = RoundContext {
         relations: source
@@ -656,9 +720,8 @@ fn build(
         views: source.incremental.strata.source.views.clone(),
         view_loads: Vec::new(),
     };
-    let mut holes: Vec<round::cq::Program> = Vec::new();
+    let mut holes = Vec::new();
     let mut unit_type_id = None;
-    let mut planning = Vec::new();
     let iterated = round::origins::iterated(source, &analysis);
     for (stratum_index, members) in analysis.components.iter().enumerate() {
         let mut stratum = Stratum {
@@ -814,8 +877,8 @@ fn build(
                         false,
                         std::iter::once(source_name),
                     )?;
-                    holes.push(syn::parse2(quote!(struct #name; #(#declarations)* relation #name(#(#output_columns),*); #name(#(#selected),*) :- #source_name(#(#arguments),*) #(, #selections)*;))?);
-                    planning.push(None);
+                    let program = syn::parse2(quote!(struct #name; #(#declarations)* relation #name(#(#output_columns),*); #name(#(#selected),*) :- #source_name(#(#arguments),*) #(, #selections)*;))?;
+                    holes.push(cq.clone().hole(program, interface, None)?);
                     stratum.keys.push(key);
                     stratum.keys.len() - 1
                 };
@@ -838,11 +901,12 @@ fn build(
             let fanout = round::fanout(&without_positions(&variant.query, &guarded), &|relation| {
                 strata_source.keys(relation)
             });
+            let route = routes.remove(&variant_index).unwrap_or_else(|| cq.clone());
             let level = known_admission(
                 &query,
                 variant.known,
                 source.device.is_some(),
-                plan.is_some(),
+                route.plan.is_some(),
                 &fanout,
             )?;
             let known = if level.is_some() {
@@ -880,10 +944,10 @@ fn build(
                 }),
             )?;
             let hole = holes.len();
-            holes.push(syn::parse2(
+            let program = syn::parse2(
                 quote!(struct #name; #(#declarations)* #scan_declaration #output #query),
-            )?);
-            planning.push(Some(Planning {
+            )?;
+            let planning = Planning {
                 order: variant
                     .query
                     .body
@@ -913,9 +977,11 @@ fn build(
                 driver: source.incremental.driver,
                 permutation: variant.order.clone(),
                 shared_demand: shared_demand.as_ref().map(|demands| demands[stratum_index].clone()),
-                origins: round::origins::project(source, &context, &holes[hole], scan.as_ref(), &iterated),
+                origins: round::origins::project(source, &context, &program, scan.as_ref(), &iterated),
                 rule: strata_source.labels[variant.rule].as_ref().unwrap_or(&variant.query.head.relation).clone(),
-            }));
+            };
+            let terminal = terminals.interface(&route.pipeline)?;
+            holes.push(route.hole(program, terminal, Some(planning))?);
             context.relations[head].admit.push(hole);
             let rule = RuleHole {
                 variant: variant_index,
@@ -941,8 +1007,7 @@ fn build(
                 }
                 let (entry, program) =
                     view_hole(&context, &mut fresh, view, InputSource::Delta(member), holes.len())?;
-                holes.push(program);
-                planning.push(None);
+                holes.push(cq.clone().hole(program, interface, None)?);
                 stratum.view_holes.push(entry);
             }
         }
@@ -958,75 +1023,13 @@ fn build(
         let base = context.owner(view);
         let canonical = InputSource::Layout(source.providers[base].canonical_layout());
         let (entry, program) = view_hole(&context, &mut fresh, view, canonical, holes.len())?;
-        holes.push(program);
-        planning.push(None);
+        holes.push(cq.clone().hole(program, interface, None)?);
         context.view_loads.push(entry);
     }
-    /// Formal rule DL-PlanningOwner: authored order targets only its recorded planning invocation.
-    fn check_planning_owner(
-        pipeline: &cq_stage::Pipeline,
-        plan: Option<usize>,
-        lower: usize,
-        authored: bool,
-    ) -> syn::Result<()> {
-        if let Some(plan) = plan {
-            ensure(
-                plan < lower && plan < pipeline.passes.len(),
-                pipeline,
-                "planning invocation must precede lowering",
-            )?;
-            if authored {
-                ensure(
-                    pipeline.passes[plan].arguments.is_empty(),
-                    pipeline,
-                    "authored Datalog order conflicts with planning invocation arguments",
-                )?;
-            }
-        } else {
-            ensure(
-                !authored,
-                pipeline,
-                "authored Datalog order requires a recorded planning invocation: plan = <ordinal>",
-            )?;
-        }
-        Ok(())
-    }
-    check_planning_owner(
-        &pipeline,
-        plan,
-        lower,
-        planning
-            .iter()
-            .flatten()
-            .any(|facts| facts.authored || facts.known.is_some()),
-    )?;
-    debug_assert_eq!(holes.len(), planning.len());
     for (index, hole) in holes.iter_mut().enumerate() {
-        hole.declared_evidence =
-            round::evidence::for_hole(source, &context, index, &hole.declarations)?;
+        hole.cq.declared_evidence =
+            round::evidence::for_hole(source, &context, index, &hole.cq.declarations)?;
     }
-    let holes = holes
-        .into_iter()
-        .zip(planning)
-        .map(|(cq, planning)| {
-            let facts = cq_stage::Context {
-                consumer_canonical: true,
-            };
-            let mut pipeline = pipeline.clone();
-            pipeline.passes[lower].arguments = facts.to_token_stream();
-            Hole {
-                answer: round::answer_ownership(&cq, interface),
-                cq,
-                pipeline,
-                interface,
-                facts,
-                lower,
-                plan,
-                planning,
-                binding: None,
-            }
-        })
-        .collect();
     let schedule = cq_lang_datalog_round::Schedule::whole(source, &analysis, &context)?;
     Ok(Program {
         storage: source.clone(),

@@ -32,7 +32,9 @@ pub fn compile(source: &incremental::Program) -> syn::Result<Program> {
     compile_with(source, TokenStream::new())
 }
 /// `args` is the Fork argument packet (`cq = ..; lower = ..; plan = ..;
-/// terminals = ..;`). The demands are the lookups of the holes Fork plans
+/// terminals = ..; routes = [3 => pipeline { ... }, ...];`). Each variant
+/// uses its own route for both lookup derivation and final Fork lowering.
+/// The demands are the lookups of the holes Fork plans
 /// from the written-order layouts with these arguments. The plan does not
 /// depend on the layouts' column orders, so binding them is a fixed point;
 /// CK-DL-LookupDemand rechecks the final holes.

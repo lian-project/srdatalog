@@ -1,0 +1,18 @@
+closure!(seeded,@window_arguments@ {
+    relation Two(n:u32,d:u32);
+    relation Four(n:u32,d:u32);
+    relation Eight(n:u32,d:u32);
+    relation UpToTwo(n:u32,d:u32);
+    relation UpToFour(n:u32,d:u32);
+}, {
+    Two(n,d) :- Parent(n,p), Parent(p,d);
+    Four(n,d) :- Two(n,p), Two(p,d);
+    Eight(n,d) :- Four(n,p), Four(p,d);
+    UpToTwo(n,d) :- Parent(n,d);
+    UpToTwo(n,d) :- Two(n,d);
+    UpToFour(n,d) :- UpToTwo(n,d);
+    UpToFour(n,d) :- Two(n,p), UpToTwo(p,d);
+    Strict(n,d) :- UpToFour(n,d)@seed_filter@;
+    Strict(n,d) :- Four(n,p), UpToFour(p,d)@seed_filter@;
+    Strict(n,d) :- Strict(n,p), Eight(p,d);
+});

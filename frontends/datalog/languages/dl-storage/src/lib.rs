@@ -57,7 +57,7 @@ pub struct DeviceStorage {
     /// GPU read facts keyed by the Storage provider token, never its spelling.
     pub providers: Vec<Declaration>,
     pub symbols: Vec<SymbolCodec>,
-    /// Geometric run-maintenance advice consumed by every state initializer.
+    /// Fallback geometric run-maintenance ratio for relations without an override.
     pub ratio: usize,
     /// Per declaration: relation-order rows and candidate storage.
     pub relations: Vec<DeviceRelation>,
@@ -87,6 +87,8 @@ record!(SymbolCodec {
 /// Relation-order packed rows: EDB upload, rule candidates and output decoding.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceRelation {
+    /// Override of `DeviceStorage::ratio`; subtree aliases inherit their owner's override.
+    pub ratio: Option<usize>,
     /// Relation-order logical/storage columns and authored codecs for delta views.
     pub input: InputSchema,
     pub word: Type,
@@ -171,6 +173,7 @@ record!(DeviceStorage {
     scratch: DeviceScratch
 });
 record!(DeviceRelation {
+    ratio: Option<usize>,
     input: InputSchema,
     word: Type,
     packing: Expr,
@@ -566,7 +569,8 @@ pub mod contract {
         let analysis = incremental::contract::check(&program.incremental)?;
         if let Some(device) = &program.device {
             ensure(
-                device.ratio >= 2,
+                device.ratio >= 2
+                    && device.relations.iter().all(|relation| relation.ratio.is_none_or(|ratio| ratio >= 2)),
                 program,
                 "device maintenance ratio must be at least two",
             )?;
