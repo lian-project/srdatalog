@@ -23,6 +23,18 @@ class PlanningOptions(unittest.TestCase):
         error = self.reject('--advice', 'plans', 'facts', 'hash', '--profile', 'profile.json')
         self.assertIn('require --gpu', error)
 
+    def test_resident_inputs_require_an_ordinary_gpu_program(self):
+        self.assertIn('--resident-inputs requires --gpu', self.reject('--resident-inputs'))
+        for mode in (['--baseline'], ['--manual-gpu'], ['--planner-source', 'stage.dl'],
+                     ['--advice', 'plans', 'facts', 'hash']):
+            with self.subTest(mode=mode):
+                error = self.reject('--gpu', '--resident-inputs', *mode)
+                self.assertIn('not allowed with argument --resident-inputs', error)
+
+    def test_parallel_host_cannot_be_silently_disabled(self):
+        error = self.reject('--baseline', '--parallel-host')
+        self.assertIn('--parallel-host requires rule rewrites', error)
+
     def test_manual_overrides_cannot_mix_with_planning(self):
         for mode in (['--advice', 'plans', 'facts', 'hash'], ['--planner-source', 'stage.dl']):
             with self.subTest(mode=mode):

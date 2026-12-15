@@ -739,6 +739,8 @@ pub enum Recursion {
 /// program. Manual Rust replacements always require a named version.
 #[derive(Default)]
 pub struct HoleHooks {
+    /// Borrow immutable publications across invocations of this declaration.
+    pub resident: BTreeSet<String>,
     /// Requests GPU-FrontierResume from the generated terminal for each
     /// version, with its pass count (at least two).
     pub frontier: BTreeMap<String, u32>,
@@ -1436,6 +1438,11 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
             })?;
         ));
     }
+    for name in &hooks.resident {
+        if !context.relations.iter().any(|r| r.declaration.value.is_some() && r.declaration.name == name.as_str()) {
+            return Err(syn::Error::new_spanned(program, format!("resident input `{name}` is not an EDB declaration")));
+        }
+    }
     // EDB loading is one admission against the empty canonical layout followed
     // by publication into every full layout of the relation.
     for (index, relation) in context.relations.iter().enumerate() {
@@ -1451,14 +1458,15 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
         let fresh = local("fresh", index);
         let fallback = admission(program, context, index, &upload, &fresh);
         let (check_order, admit) = if record.candidate_order == "canonical" {
-            (quote!(let ordered = ::gpu_datalog_runtime::prepare_edb(&mut words);), quote!(
-                let #fresh = if ordered {
+            (quote!(::gpu_datalog_runtime::prepare_edb(words)), quote!(
+                let #fresh = if __cq_gpu_ordered {
+                    let len = #upload.len();
                     // SAFETY: prepare_edb established strict packed order, and this
                     // is the initial admission against an empty canonical set.
-                    unsafe { ::gpu_datalog_runtime::SortedBatch::from_sorted(#upload, words.len())? }
+                    unsafe { ::gpu_datalog_runtime::SortedBatch::from_sorted(#upload, len)? }
                 } else { #fallback #fresh };
             ))
-        } else { (quote!(), fallback) };
+        } else { (quote!((words.len(), false)), fallback) };
         let orders = admitted_orders(program, index, &fresh);
         let layouts = context
             .layouts
@@ -1468,36 +1476,11 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
             .map(|(j, _)| j)
             .collect::<Vec<_>>();
         let publish = full_layouts(program, &full_states, context, index, &layouts)?;
-        let views = view_refresh(program, &full_states, &holes, &context.view_loads, index, &fresh)?;
         let runner = program_runner();
         // DL-ViewGuard: each zero-column view of this input is a host flag,
         // computed once here from the input's host value by the view's pattern.
         let guards: Vec<usize> = context.views_of(index).into_iter()
             .filter(|&view| cq_datalog_print::is_guard(context, view)).collect();
-        if guards.is_empty() {
-            initialize.push(quote!(
-                #runner(#[inline] || -> ::gpu_datalog_runtime::Result<()> {
-                    __cq_gpu_edb_phase("edb/input", #name);
-                    let host = &(#expression);
-                    __cq_gpu_edb_phase("edb/pack", #name);
-                    let mut words = ::cq_storage::rows::Rows::rows(host)
-                        .map(<(#(#columns,)*) as ::gpu_datalog_runtime::ScalarTuple>::pack_row::<#word>)
-                        .collect::<::std::vec::Vec<_>>();
-                    #check_order
-                    __cq_gpu_edb_phase("edb/upload", #name);
-                    let #upload = ::gpu_datalog_runtime::Buffer::from_host_async(__cq_gpu_pool.clone(), &words)?;
-                    __cq_gpu_edb_phase("edb/admit", #name);
-                    #admit
-                    __cq_gpu_edb_phase("edb/orders", #name);
-                    #orders
-                    __cq_gpu_edb_phase("edb/publish", #name);
-                    #publish
-                    #views
-                    Ok(())
-                })?;
-            ));
-            continue;
-        }
         let constants = guards.iter().flat_map(|&view| cq_datalog_print::guard_constants(context, view));
         let flags: Vec<_> = guards.iter().map(|&view| cq_datalog_print::guard_full(view)).collect();
         let tests = guards.iter().map(|&view| {
@@ -1505,29 +1488,74 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
             quote!(::cq_storage::rows::Rows::rows(host).any(|row| #test))
         });
         let flag_types = flags.iter().map(|_| quote!(bool));
-        initialize.push(quote!(
-            #(#constants)*
-            let (#(#flags,)*) = #runner(#[inline] || -> ::gpu_datalog_runtime::Result<(#(#flag_types,)*)> {
-                __cq_gpu_edb_phase("edb/input", #name);
-                let host = &(#expression);
-                let __cq_gpu_guards = (#(#tests,)*);
+        let build = quote! {
                 __cq_gpu_edb_phase("edb/pack", #name);
-                let mut words = ::cq_storage::rows::Rows::rows(host)
-                    .map(<(#(#columns,)*) as ::gpu_datalog_runtime::ScalarTuple>::pack_row::<#word>)
-                    .collect::<::std::vec::Vec<_>>();
-                #check_order
-                __cq_gpu_edb_phase("edb/upload", #name);
-                let #upload = ::gpu_datalog_runtime::Buffer::from_host_async(__cq_gpu_pool.clone(), &words)?;
+                let (#upload, __cq_gpu_ordered) = ::gpu_datalog_runtime::Buffer::from_iter_async(
+                    __cq_gpu_pool.clone(),
+                    ::cq_storage::rows::Rows::rows(host)
+                        .map(<(#(#columns,)*) as ::gpu_datalog_runtime::ScalarTuple>::pack_row::<#word>),
+                    |words| {
+                        let prepared = #check_order;
+                        __cq_gpu_edb_phase("edb/upload", #name);
+                        prepared
+                    },
+                )?;
                 __cq_gpu_edb_phase("edb/admit", #name);
                 #admit
                 __cq_gpu_edb_phase("edb/orders", #name);
                 #orders
                 __cq_gpu_edb_phase("edb/publish", #name);
                 #publish
-                #views
-                Ok(__cq_gpu_guards)
-            })?;
-        ));
+        };
+        if hooks.resident.contains(&name) {
+            // A user codec may change its dictionary between invocations.
+            // Cache only immutable scalar rows, never a derived relation.
+            ensure(
+                relation.declaration.columns.iter().all(|c| symbols.codec(c.logical_type_id).is_none())
+                    && !context.strata.iter().any(|s| s.members.contains(&index)),
+                &relation.declaration.name,
+                "resident inputs require numeric EDBs without rule writers",
+            )?;
+            let types = relation.declaration.columns.iter().map(|c| &c.ty);
+            let canonical = relation.providers.canonical.expect("EDB has a canonical layout");
+            let state = local("layout", canonical);
+            let canonical_host = &context.layouts[canonical].host;
+            let hosts: Vec<_> = layouts.iter().map(|&j| &context.layouts[j].host).collect();
+            let saved: Vec<_> = layouts.iter().map(|&j| local("resident", j)).collect();
+            // Retain only immutable layout publications and the canonical
+            // run used by the memory census. Re-evaluate guards and filtered
+            // views: their constants can change independently of this EDB.
+            let views = view_refresh(program, &full_states, &holes, &context.view_loads, index, canonical_host)?;
+            initialize.push(quote!(
+                #(#constants)*
+                let ((#(#flags,)*), #state) = #runner(#[inline] || -> ::gpu_datalog_runtime::Result<_> {
+                    struct __CqInputSite;
+                    let input: &::gpu_datalog_runtime::ResidentInput<'_, (#(#types,)*)> = #expression;
+                    let host = input.rows();
+                    let __cq_gpu_guards = (#(#tests,)*);
+                    let (run, (#(#saved,)*)) = input.prepare::<__CqInputSite, _>(&__cq_gpu_pool, || {
+                        #build
+                        Ok((::std::rc::Rc::new(#state), (#(#hosts.clone(),)*)))
+                    })?;
+                    #(#hosts = #saved.clone();)*
+                    #views
+                    Ok((__cq_gpu_guards, ::std::rc::Rc::clone(run)))
+                })?;
+            ));
+        } else {
+            let views = view_refresh(program, &full_states, &holes, &context.view_loads, index, &fresh)?;
+            initialize.push(quote!(
+                #(#constants)*
+                let (#(#flags,)*) = #runner(#[inline] || -> ::gpu_datalog_runtime::Result<(#(#flag_types,)*)> {
+                    __cq_gpu_edb_phase("edb/input", #name);
+                    let host = &(#expression);
+                    let __cq_gpu_guards = (#(#tests,)*);
+                    #build
+                    #views
+                    Ok(__cq_gpu_guards)
+                })?;
+            ));
+        }
     }
     let mut strata = Vec::new();
     let mut sweep_graphs = BTreeMap::new();

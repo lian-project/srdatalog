@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::time::Instant;
 use doop_shared::interner::{IStr, res, sym};
@@ -27,36 +27,6 @@ fn cat(parts: &[u32]) -> u32 {
     symbol(&s)
 }
 
-// No line trimming: an empty parameter list, leading spaces and trailing
-// fields are significant. Intern in input order, then canonicalize full rows.
-fn load<T: Ord, const N: usize>(
-    path: &Path,
-    parse: impl Fn([&str; N]) -> Result<T>,
-) -> Result<Vec<T>> {
-    let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut reader = BufReader::new(file);
-    let mut line = String::new();
-    let mut rows = Vec::new();
-    while reader.read_line(&mut line)? != 0 {
-        let row = line.strip_suffix('\n').unwrap_or(&line);
-        let mut fields = row.split('\t');
-        let mut parts = [""; N];
-        let bad = || format!("{}:{}: expected {N} columns", path.display(), rows.len() + 1);
-        for part in &mut parts {
-            *part = fields.next().ok_or_else(bad)?;
-        }
-        if fields.next().is_some() {
-            return Err(bad().into());
-        }
-        let value = parse(parts).map_err(|e| format!("{}:{}: {e}", path.display(), rows.len()+1))?;
-        rows.push(value);
-        line.clear();
-    }
-    rows.sort_unstable();
-    rows.dedup();
-    Ok(rows)
-}
-
 fn run() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let facts = args.next().ok_or("usage: doop-full FACTS [OUT]")?;
@@ -66,12 +36,11 @@ fn run() -> Result<()> {
     }
     let start = Instant::now();
     let mut data = Data::default();
-    let literals = load_all(Path::new(&facts), &mut data)?;
-    eprintln!("load_seconds\t{:.6}", start.elapsed().as_secs_f64());
-    let evaluation = Instant::now();
-    evaluate(&mut data, &literals);
-    eprintln!("evaluation_seconds\t{:.6}", evaluation.elapsed().as_secs_f64());
+    let evaluation = evaluate(&mut data, Path::new(&facts), start)?;
+    eprintln!("evaluation_seconds\t{:.6}", evaluation.as_secs_f64());
+    let publication = Instant::now();
     publish(&data, out.as_deref().map(Path::new))?;
+    eprintln!("publication_seconds\t{:.6}", publication.elapsed().as_secs_f64());
     eprintln!("total_seconds\t{:.6}", start.elapsed().as_secs_f64());
     Ok(())
 }

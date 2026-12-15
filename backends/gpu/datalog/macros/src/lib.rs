@@ -26,6 +26,8 @@ pub fn device_storage(input: TokenStream) -> TokenStream {
 /// `share` allows the listed versions to retain eligible expansion pools.
 /// An empty list requests private expansion throughout. Cooperative witness
 /// chains retain their pools, and frontier versions use separate descriptors.
+/// `resident("Edge", ...)` binds immutable numeric EDB declarations to borrowed
+/// `ResidentInput` handles. Other inputs and all derived relations stay fresh.
 /// Without a list the ordinary structural selection applies. An allowlisted
 /// version can still lose its pool, e.g. a single expansion without RootSelect.
 #[proc_macro]
@@ -73,8 +75,8 @@ fn hooks(args: proc_macro2::TokenStream) -> syn::Result<cq_gpu_datalog_core::pri
                 }
                 continue;
             }
-            if name != "frontier" && name != "manual" && name != "observe" && name != "split" && name != "share" {
-                return Err(syn::Error::new_spanned(name, "expected frontier(...), split(...), share(...), manual(...), observe(...) or recursion(sweep)"));
+            if name != "frontier" && name != "manual" && name != "observe" && name != "split" && name != "share" && name != "resident" {
+                return Err(syn::Error::new_spanned(name, "expected frontier(...), split(...), share(...), resident(...), manual(...), observe(...) or recursion(sweep)"));
             }
             let content;
             syn::parenthesized!(content in input);
@@ -84,7 +86,9 @@ fn hooks(args: proc_macro2::TokenStream) -> syn::Result<cq_gpu_datalog_core::pri
             while !content.is_empty() {
                 let label: syn::LitStr = content.parse()?;
                 let key = label.value();
-                let duplicate = if name == "split" {
+                let duplicate = if name == "resident" {
+                    !hooks.resident.insert(key)
+                } else if name == "split" {
                     !hooks.split.insert(key)
                 } else if name == "share" {
                     !hooks.share.as_mut().expect("the share section is recorded").insert(key)

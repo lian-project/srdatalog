@@ -14,15 +14,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // `--gpu-only` loads once and skips the CPU reference and comparison, so a
     // timeout bounds the GPU evaluation alone; set GPU_DATALOG_PHASES=1 for the
     // setup / fixpoint / output split.
-    let gpu_facts = doop_shared::Facts::load(&directory)?;
+    let load = Instant::now();
+    if gpu_only {
+        gpu_datalog_runtime::phases::preparation_since(load);
+    }
+    let gpu_facts = gpu_datalog_runtime::load_during_init(|| {
+        let facts = doop_shared::Facts::load_for_gpu(&directory)?;
+        eprintln!("load_seconds\t{:.6}", load.elapsed().as_secs_f64());
+        std::io::Result::Ok(facts)
+    })?;
     let mini_facts = if gpu_only {
         None
     } else {
         Some(doop_shared::Facts::load(&directory)?)
     };
-    // Exclude CUDA context creation from evaluation time, but retain transfers,
-    // layout construction and output decoding in the end-to-end measurement.
-    let _pool = gpu_datalog_runtime::thread_pool()?;
+    // The pool is ready on this thread. Evaluation still excludes context
+    // creation and includes transfers, layout construction and output decoding.
     let reference = mini_facts.map(|facts| {
         let start = Instant::now();
         let expected = doop_mini::run(facts);

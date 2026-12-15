@@ -102,7 +102,7 @@ def split(rules):
     return first, [r for r in rules if r.head.name in core], last[::-1]
 
 
-def emit(gen, rules, order, ident, tup):
+def emit(gen, rules, order, ident, tup, unordered):
     definitions = defaultdict(list)
     for r in rules:
         definitions[r.head.name].append(r)
@@ -117,11 +117,14 @@ def emit(gen, rules, order, ident, tup):
                 index = f'order_{len(indexes)}'
                 fields = tup(f'x.{j}' for j in columns)
                 lines.append(f'let mut {index} = {rows}.clone();')
-                lines.append(f'{index}.sort_unstable_by_key(|x| {fields});')
+                lines.append(f'{index}.par_sort_unstable_by_key(|x| {fields});')
                 indexes[key] = index
             rows = indexes[key]
         if not columns:
             return f'&{rows}'
+        if columns == tuple(range(len(columns))) and a.name in unordered:
+            lines.append(f'{rows}.par_sort_unstable();')
+            unordered.remove(a.name)
         key = tup(gen.expr(a.args[j], True) for j in columns)
         fields = tup(f'x.{j}' for j in columns)
         return f'equal_range(&{rows}, {key}, |x| {fields})'
@@ -132,6 +135,11 @@ def emit(gen, rules, order, ident, tup):
         # Ground tests and anti-joins are predicates, not additional witnesses.
         positive = [a for a in atoms(r) if not a.neg]
         positive.sort(key=lambda a: bool(list(variables(a))))
+        # Preserve first-sight semantics: never call cat or a context
+        # dictionary from parallel probes. Plain joins have no side effects.
+        pure = all(isinstance(x, Atom) and all(v.op in ('var', 'str', 'num') for v in x.args)
+                   for x in (r.head, *r.body))
+        scan = None
         for i, a in enumerate(positive + [a for a in atoms(r) if a.neg]):
             keys = tuple(j for j, v in enumerate(a.args)
                          if v != UNUSED and (v.op != 'var' or v in bound))
@@ -141,6 +149,10 @@ def emit(gen, rules, order, ident, tup):
                 continue
             if a.neg:
                 raise ValueError(f'unbound negative column at {r.line}')
+            if pure and scan is None and i + 1 < len(positive):
+                scan = len(body)
+                body.append(f'probe_chunks({rows}, rows, |chunk, rows| {{')
+                rows = 'chunk'
             body.append(f'for row{i} in {rows} {{')
             for j, v in enumerate(a.args):
                 if v == UNUSED or j in keys:
@@ -157,7 +169,9 @@ def emit(gen, rules, order, ident, tup):
             literals = ','.join(gen.expr(x) for x in gen.variable_demand)
             body.append(f'if [{literals}].contains(&{gen.expr(r.head.args[0], True)}) {{')
         row = tup(gen.expr(v, True) for v in r.head.args)
-        body.append(f'rows.push({row});' + '}' * sum(line.endswith('{') for line in body))
+        closing = ''.join('});' if j == scan else '}' for j in reversed(range(len(body)))
+                          if body[j].endswith('{'))
+        body.append(f'rows.push({row});' + closing)
         return body
 
     for name in order:
@@ -166,5 +180,5 @@ def emit(gen, rules, order, ident, tup):
         output = 'data.' + ident(name)
         lines.append(f'{{ let rows = &mut {output};')
         lines.extend(work)
-        lines.append('rows.sort_unstable(); rows.dedup(); }')
+        lines.append('rows.par_sort_unstable(); rows.dedup(); }')
     return lines + ['}']

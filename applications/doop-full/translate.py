@@ -5,6 +5,10 @@ python3 translate.py /path/to/doop-flowlog context-insensitive /tmp/ci
 cargo build --release --manifest-path /tmp/ci/Cargo.toml
 /tmp/ci/target/release/doop-full FACTS_DIR [CSV_DIR]
 Use --gpu for the points-to SCC (build with cargo oxide instead of cargo).
+Optimized GPU builds parallelize acyclic host stages. Use --parallel-host
+for the same preparation on CPU-only builds. RAYON_NUM_THREADS sets the width.
+Use --gpu --resident-inputs to retain immutable indexes across string requests
+within one analysis. Prefer the default for single-pass workloads.
 The default uses generated rules. --manual-gpu selects the separate hand-tuned
 benchmark; add --values16 to enable its compact field-composition kernel.
 The compiler uses Soufflé for component expansion and symbol order only.
@@ -125,7 +129,7 @@ def stage_strings(p, rules, tune):
 
 class Generator:
     def __init__(self, p, order, literals, gpu, compact, optimize, intern=False, tune=False, values16=False,
-                 advice=None, planner_source=None):
+                 advice=None, planner_source=None, parallel_host=False, resident_inputs=False):
         if tune and (advice or planner_source):
             raise ValueError('manual GPU overrides cannot be combined with checked planning')
         self.advice = advice
@@ -144,6 +148,9 @@ class Generator:
             specialize(p)
         self.stages, levels = schedule(p, self.folds)
         self.tuned = gpu and optimize and tune
+        self.parallel_host = optimize and (gpu or parallel_host)
+        self.resident_inputs = resident_inputs
+        self.variable_demand = ()
         if self.tuned:
             manual.specialize_device(p, self.stages[-1], self.stages[-2])
         self.tables, initial = stage_strings(p, self.stages[-1], self.tuned) if gpu else ({}, [])
@@ -184,14 +191,18 @@ class Generator:
             self.last[name] = len(self.stages)
         self.fields.update(self.initial | self.requests)
         self.host_parts = {}
-        if self.tuned:
+        if self.parallel_host:
             # The string prefill consumes these projections outside the rule
             # graph, before the first device round. Keep them through stage 3.
             for name in self.initial:
                 self.last[name] = len(self.stages) - 1
             for i, rules in enumerate(self.stages[:-1]):
-                self.host_parts[i] = preprocess.split(rules)
-                self.fields.update(r.head.name for r in rules)
+                parts = preprocess.split(rules)
+                # A DAG needs one ordered pass, not a fixpoint engine. Keep
+                # recursive stages intact outside the hand-tuned benchmark.
+                if self.tuned or not parts[1]:
+                    self.host_parts[i] = parts
+                    self.fields.update(r.head.name for r in rules)
         for idx, lit in enumerate(self.literals):
             self.literals[lit] = idx
 
@@ -325,18 +336,14 @@ class Generator:
                 w.append(f'data.{ident(f.source)} = Vec::new();')
         if i in self.host_parts:
             first, core, tail = self.host_parts[i]
-            if i == 0:
-                for n in sorted(self.facts.keys() - self.device_heads):
-                    w.append(f'data.{ident(n)}.sort_unstable();')
-            for n in self.folds:
-                if self.levels[n] == i:
-                    w.append(f'data.{ident(n)}.sort_unstable();')
-            w.extend(preprocess.emit(self, rules, first, ident, tup))
+            # Raw inputs are canonical. Outputs collected from a recursive
+            # stage, fold or literal seed may not be in prefix-probe order.
+            unordered = reads - self.p.inputs.keys()
+            w.extend(preprocess.emit(self, rules, first, ident, tup, unordered))
             if core:
                 w.extend(self.datalog(i, core))
-                for n in sorted({r.head.name for r in core}):
-                    w.append(f'data.{ident(n)}.sort_unstable();')
-            w.extend(preprocess.emit(self, rules, tail, ident, tup))
+                unordered.update(r.head.name for r in core)
+            w.extend(preprocess.emit(self, rules, tail, ident, tup, unordered))
             for n in sorted((heads | reads) - self.p.outputs.keys()):
                 if self.last.get(n, i) == i:
                     w.append(f'data.{ident(n)} = Vec::new();')
@@ -386,6 +393,14 @@ class Generator:
             if any('number' in self.p.types[n] for n in heads & self.fields):
                 raise ValueError('numeric device outputs require widening')
         repeated = last and self.requests
+        # Only unchanging inputs may outlive one string-closure iteration.
+        # Answer tables grow and seeded heads are overwritten by publication.
+        resident = set()
+        if repeated and self.device and self.resident_inputs:
+            resident = {n for n in reads if not n.startswith('answer')}
+            for n in sorted(resident):
+                source = ('device_' if n in narrowed else 'data.') + ident(n)
+                w.append(f'let retained_{ident(n)} = gpu_datalog_runtime::ResidentInput::new(&{source});')
         if self.device:
             w.append('let mut string_time = std::time::Duration::ZERO;')
             w.extend(self.answer_strings('initial', self.initial))
@@ -397,6 +412,9 @@ class Generator:
         w.append(f'let {pattern} = cq_datalog::datalog! {{')
         if not (self.device and self.advice):
             passes = self.gpu_pipeline() if self.device else CPU_PIPELINE
+            if resident:
+                labels = ','.join(json.dumps(ident(n)) for n in sorted(resident))
+                passes = passes.replace('share()', f'share(), resident({labels})')
             w.append(f'pipeline {{ {passes} }}')
         source_start = len(w)
         w.append(f'struct Doop{i};')
@@ -418,7 +436,9 @@ class Generator:
                 name = 'seed_' + name
             cols = ','.join(schema)
             access = f'data.{ident(n)}'
-            if n in narrowed:
+            if n in resident:
+                access = '&retained_' + ident(n)
+            elif n in narrowed:
                 access = '&device_' + ident(n)
             elif repeated or (n not in heads and (i in self.host_parts or self.last[n] > i)):
                 access = '&' + access
@@ -493,21 +513,26 @@ class Generator:
              (HERE / 'runtime.rs').read_text(), '#[derive(Default)] struct Data {']
         for n in sorted(self.fields):
             w.append(f'{ident(n)}: Vec<{tup(map(rust_type, self.p.types[n]))}>,')
-        w.extend(['}', 'fn evaluate(data: &mut Data, lit: &Literals) {'])
+        w.extend(['}', 'fn evaluate(data: &mut Data, dir: &Path, start: Instant) -> Result<std::time::Duration> {'])
+        if self.gpu:
+            # Only the last stage touches CUDA. Execute the entire host prefix
+            # on the loading thread while the caller creates its TLS pool.
+            w.append('let (lit, host) = gpu_datalog_runtime::load_during_init(|| -> Result<_> {')
+        w.append('let lit = load_all(dir, data, start)?;')
+        w.append('let evaluation = Instant::now();')
         for i in range(len(self.stages)):
-            w.extend([f'let now = Instant::now(); stage{i}(data, lit);',
+            if self.gpu and i == len(self.stages) - 1:
+                w.extend(['Ok((lit, evaluation.elapsed()))', '})?;',
+                          'let evaluation = Instant::now();',
+                          'gpu_datalog_runtime::phases::preparation_since(start);'])
+            w.extend([f'let now = Instant::now(); stage{i}(data, &lit);',
                       f'eprintln!("stage_{i}_seconds\\t{{:.6}}", now.elapsed().as_secs_f64());'])
         for tag, _ in self.packed.values():
             w.append(f'{tag.upper()}.with_borrow(|d| d.report("{tag}"));')
+        w.append('Ok(host + evaluation.elapsed())' if self.gpu else 'Ok(evaluation.elapsed())')
         w.append('}')
-        if self.tuned:
-            w.append('''fn equal_range<T, K: Ord>(rows: &[T], key: K, project: impl Fn(&T) -> K) -> &[T] {
-    let at = rows.partition_point(|x| project(x) < key);
-    let tail = &rows[at..];
-    if tail.first().is_none_or(|x| project(x) != key) { return &[]; }
-    if tail.get(1).is_none_or(|x| project(x) != key) { return &tail[..1]; }
-    &tail[..2 + tail[2..].partition_point(|x| project(x) == key)]
-}''')
+        if self.host_parts:
+            w.append((HERE / 'host.rs').read_text())
         if self.value_columns:
             w.append((HERE / 'heap.rs').read_text())
         if self.field_unions:
@@ -530,19 +555,22 @@ class Generator:
             for row in dict.fromkeys(rows):
                 facts.append(f'data.{ident(n)}.push({tup(map(self.expr, row))});')
         w.extend(['struct Literals {', *(f's{i}:u32,' for i in self.literals.values()), '}',
-                  'fn load_all(dir: &Path, data: &mut Data) -> Result<Literals> {', 'let lit = Literals {'])
+                  'fn load_all(dir: &Path, data: &mut Data, start: Instant) -> Result<Literals> {'])
+        w.append('let lit = Literals {')
         w.extend(f's{i}: symbol({json.dumps(s)}),' for s, i in self.literals.items())
         w.append('};')
+        w.append('let mut inputs = doop_shared::FullInputs::open(dir)?;')
         for n in self.order:
-            ts = self.p.types[n]
-            row = tup(f'x[{i}].parse::<i64>()?' if t == 'number' else f'symbol(x[{i}])' for i,t in enumerate(ts))
-            w.append(f'data.{ident(n)} = load::<_,{len(ts)}>(&dir.join({json.dumps(self.p.inputs[n])}), |x| Ok({row}))?;')
+            w.append(f'data.{ident(n)} = inputs.load({json.dumps(self.p.inputs[n])})?;')
+        w.append('inputs.finish()?;')
         w.extend(facts)
-        w.append('Ok(lit) }')
+        w.append('eprintln!("load_seconds\\t{:.6}", start.elapsed().as_secs_f64());')
+        w.append('Ok(lit)')
+        w.append('}')
         return '\n'.join(w) + '\n'
 
 
-def manifest(gpu, fingerprint):
+def manifest(gpu, fingerprint, parallel_host):
     deps = {'cq-datalog':'frontends/datalog/facade/cq-datalog', 'mini-linq':'distributions/mini-linq',
             'cq-storage':'runtime/cq-storage', 'doop-shared':'applications/doop/shared'}
     if gpu:
@@ -556,6 +584,8 @@ def manifest(gpu, fingerprint):
              f'version="0.1.0-{fingerprint}"', 'publish=false', '[profile.release]', 'codegen-units=32',
              '[profile.release.build-override]', 'opt-level=3', '[dependencies]', 'rustc-hash="=2.1.3"']
     lines.extend(f'{n} = {{ path={json.dumps(str(ROOT / path))} }}' for n,path in deps.items())
+    if parallel_host:
+        lines.append('rayon = "1"')
     if gpu:
         workspace = (ROOT / 'backends/gpu/Cargo.toml').read_text()
         lines.extend(line for line in workspace.splitlines() if line.startswith(('cuda-core = { git', 'cuda-device = { git', 'cuda-host = { git')))
@@ -570,6 +600,8 @@ def main():
     ap.add_argument('family')
     ap.add_argument('output', type=Path)
     ap.add_argument('--gpu', action='store_true')
+    ap.add_argument('--parallel-host', action='store_true',
+                    help='parallel ordered preparation for acyclic host stages (default for optimized GPU builds)')
     ap.add_argument('--values16', action='store_true',
                     help='GPU: encode shared heap/context symbols as u16; reject >65,536 distinct values')
     layout = ap.add_mutually_exclusive_group()
@@ -578,6 +610,8 @@ def main():
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument('--baseline', action='store_true', help='disable rule rewrites')
     mode.add_argument('--manual-gpu', action='store_true', help='opt in to the hand-tuned GPU benchmark')
+    mode.add_argument('--resident-inputs', action='store_true',
+                      help='GPU: retain immutable indexes across string-closure iterations')
     mode.add_argument('--advice', nargs=3, metavar=('PLANS', 'EVIDENCE', 'INPUT_HASH'),
                       help='plan via cq-cost using a pinned dataset-bound GPU Round/VO export and evidence')
     mode.add_argument('--planner-source', type=Path, help='write the ordinary GPU stage for checked record capture')
@@ -591,6 +625,10 @@ def main():
             if not args.advice:
                 ap.error(f'{flag} requires --advice')
             args.advice.extend([flag, path])
+    if args.parallel_host and args.baseline:
+        ap.error('--parallel-host requires rule rewrites; remove --baseline')
+    if args.resident_inputs and not args.gpu:
+        ap.error('--resident-inputs requires --gpu')
     if args.gpu and args.intern:
         ap.error('host-only context dictionaries cannot be captured on the GPU')
     if (args.manual_gpu or args.advice or args.planner_source) and not args.gpu:
@@ -605,15 +643,21 @@ def main():
     p = source.load(path)
     order, literals = oracle.symbol_plan(path)
     gen = Generator(p, order, literals, args.gpu, not args.flat, not args.baseline, args.intern,
-                    args.manual_gpu, args.values16, args.advice, args.planner_source)
+                    args.manual_gpu, args.values16, args.advice, args.planner_source,
+                    parallel_host=args.parallel_host, resident_inputs=args.resident_inputs)
+    if args.resident_inputs and not gen.requests:
+        ap.error('--resident-inputs requires a program with repeated string requests')
     code = gen.emit()
     out = args.output
     (out / 'src').mkdir(parents=True, exist_ok=True)
     # The runners share a Cargo target directory, but different standalone
     # manifests with the same package ID can reuse each other's executable.
     fingerprint = 'q' + hashlib.sha256(code.encode()).hexdigest()[:16]
-    (out / 'Cargo.toml').write_text(manifest(args.gpu, fingerprint))
+    (out / 'Cargo.toml').write_text(manifest(args.gpu, fingerprint, gen.parallel_host))
     (out / 'src/main.rs').write_text(code)
+    schema = {p.inputs[n]: ['i64' if t == 'number' else 'string' for t in p.types[n]]
+              for n in gen.order}
+    (out / 'facts-schema.json').write_text(json.dumps(schema, indent=2) + '\n')
     print(json.dumps({'revision': REV, 'family': args.family, 'sha256': hashlib.sha256(pinned).hexdigest(),
                       'inputs': len(p.inputs), 'outputs':len(p.outputs), 'folds':len(gen.folds),
                       'stage_rules':list(map(len,gen.stages)), 'constants':list(gen.constants),

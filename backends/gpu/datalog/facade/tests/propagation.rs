@@ -56,3 +56,46 @@ fn borrowed_bits_do_not_leak_through_reordered_guards_or_cycles() {
         assert_eq!(rows, expected.into_iter().collect::<Vec<_>>());
     }
 }
+
+#[test]
+fn resident_edges_follow_the_database_not_the_call_site() {
+    // Same shape, different rows. Each pass changes the frontier, including
+    // empty then nonempty. Both directions require distinct physical orders.
+    for edges in [vec![(2u32, 3u32), (1, 2), (2, 3)], vec![(1, 3), (2, 1), (1, 3)]] {
+        let graph = gpu_datalog_runtime::ResidentInput::new(&edges);
+        for seeds in [vec![(1u32,)], vec![], vec![(2,)], vec![(3,)]] {
+            let mut actual = cq_datalog::datalog! {
+                pipeline {
+                    incremental = ::cq_datalog::passes::incremental(driver(delta_first););
+                    storage_rewrites = [::cq_gpu_datalog::device_storage];
+                    cq = pipeline {
+                        physical = [::cq_gpu_sequence::capture_constants];
+                        structures = [::cq_gpu_datalog::bind_inputs, ::cq_gpu_sequence::bind_runs];
+                        sequence = ::mini_linq::passes::sequence;
+                        stage = ::cq_gpu_sequence::stage;
+                        decompose = [::cq_gpu_sequence::decompose];
+                        grade = ::cq_gpu_sequence::machine_grade;
+                        print = ::cq_gpu_sequence::translate_arena;
+                    };
+                    terminals = [::cq_gpu_sequence::translate_arena => batch];
+                    round = [::cq_gpu_datalog::bind_round(binding = 5, head_cursor)];
+                    print = ::cq_gpu_datalog::print_rounds(resident("Edge"));
+                }
+                struct Neighbors;
+                relation Start(k:u32) = (&seeds);
+                relation Edge(a:u32,b:u32) = (&graph);
+                relation Adjacent(k:u32);
+                output Adjacent;
+                Adjacent(*b) :- Start(a), Edge(a,b);
+                Adjacent(*a) :- Start(b), Edge(a,b);
+            }.collect::<Vec<_>>();
+            actual.sort_unstable();
+            let mut expected = BTreeSet::new();
+            for &(a, b) in &edges {
+                if seeds.contains(&(a,)) { expected.insert((b,)); }
+                if seeds.contains(&(b,)) { expected.insert((a,)); }
+            }
+            assert_eq!(actual, expected.into_iter().collect::<Vec<_>>());
+        }
+    }
+}

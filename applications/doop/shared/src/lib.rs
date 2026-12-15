@@ -7,9 +7,11 @@ pub mod harness;
 pub mod interner;
 mod loader;
 mod manifest;
+pub mod prepared;
 pub mod mini_engine;
 
 pub use interner::IStr;
+pub use loader::FullInputs;
 use std::{io, path::Path};
 
 /// The 32 raw input relations and dataset-precomputed method descriptors.
@@ -50,7 +52,42 @@ pub struct Facts {
     pub _return: Vec<(IStr, i32, IStr, IStr)>,
 }
 
+// Both the offline encoder and the runtime follow the same ordered headings.
+macro_rules! micro_inputs {
+    ($($field:ident => $file:literal),+ $(,)?) => {
+        pub(crate) fn input_schema() -> Vec<(&'static str, &'static [&'static str])> {
+            fn columns<T: loader::Row>(_: &[T]) -> &'static [&'static str] {
+                T::TYPES
+            }
+            let facts = Self::default();
+            vec![("Method.facts", columns(&facts._method)), $(($file, columns(&facts.$field))),+]
+        }
+
+        fn read_inputs(directory: &Path, input: loader::Input<'_>) -> io::Result<Self> {
+            let mut reader = prepared::open(directory)?;
+            let methods = loader::load(&directory.join("Method.facts"), input, reader.as_mut())?;
+            // Descriptors introduce new symbols before the second input.
+            let method_descriptor = loader::method_descriptors(&methods);
+            let facts = Self {
+                _method: methods,
+                method_descriptor,
+                $($field: loader::load(&directory.join($file), input, reader.as_mut())?,)+
+            };
+            if let Some(reader) = reader {
+                reader.finish()?;
+            }
+            Ok(facts)
+        }
+    };
+}
+
 impl Facts {
+    /// Only for consumers with GPU set admission. Large raw inputs can still
+    /// contain duplicates. The host descriptor join itself uses set projections.
+    pub fn load_for_gpu(directory: &Path) -> io::Result<Self> {
+        Self::read_inputs(directory, loader::Input::MicroGpu)
+    }
+
     pub fn load(directory: &Path) -> io::Result<Self> {
         let manifest = std::env::var_os("DOOP_SET_MANIFEST").map(std::path::PathBuf::from);
         Self::load_with_manifest(directory, manifest.as_deref())
@@ -60,46 +97,41 @@ impl Facts {
     /// Invalid or absent certificates retain full-row deduplication.
     pub fn load_with_manifest(directory: &Path, path: Option<&Path>) -> io::Result<Self> {
         let manifest = manifest::Manifest::load(directory, path);
-        macro_rules! load {
-            ($name:literal) => { loader::load(&directory.join($name), &manifest) };
-        }
-        let methods = load!("Method.facts")?;
-        let method_descriptor = loader::method_descriptors(&methods);
-        Ok(Self {
-            directsuperclass: load!("DirectSuperclass.facts")?,
-            directsuperinterface: load!("DirectSuperinterface.facts")?,
-            mainclass: load!("MainClass.facts")?,
-            formalparam: load!("FormalParam.facts")?,
-            componenttype: load!("ComponentType.facts")?,
-            assignreturnvalue: load!("AssignReturnValue.facts")?,
-            actualparam: load!("ActualParam.facts")?,
-            method_modifier: load!("Method-Modifier.facts")?,
-            var_type: load!("Var-Type.facts")?,
-            _classtype: load!("ClassType.facts")?,
-            _arraytype: load!("ArrayType.facts")?,
-            _interfacetype: load!("InterfaceType.facts")?,
-            _var_declaringmethod: load!("Var-DeclaringMethod.facts")?,
-            _applicationclass: load!("ApplicationClass.facts")?,
-            _thisvar: load!("ThisVar.facts")?,
-            _normalheap: load!("NormalHeap.facts")?,
-            _stringconstant: load!("StringConstant.facts")?,
-            _assignheapallocation: load!("AssignHeapAllocation.facts")?,
-            _assignlocal: load!("AssignLocal.facts")?,
-            _assigncast: load!("AssignCast.facts")?,
-            _field: load!("Field.facts")?,
-            _staticmethodinvocation: load!("StaticMethodInvocation.facts")?,
-            _specialmethodinvocation: load!("SpecialMethodInvocation.facts")?,
-            _virtualmethodinvocation: load!("VirtualMethodInvocation.facts")?,
-            _method: methods,
-            method_descriptor,
-            _storeinstancefield: load!("StoreInstanceField.facts")?,
-            _loadinstancefield: load!("LoadInstanceField.facts")?,
-            _storestaticfield: load!("StoreStaticField.facts")?,
-            _loadstaticfield: load!("LoadStaticField.facts")?,
-            _storearrayindex: load!("StoreArrayIndex.facts")?,
-            _loadarrayindex: load!("LoadArrayIndex.facts")?,
-            _return: load!("Return.facts")?,
-        })
+        Self::read_inputs(directory, loader::Input::Micro(&manifest))
+    }
+
+    micro_inputs! {
+        directsuperclass => "DirectSuperclass.facts",
+        directsuperinterface => "DirectSuperinterface.facts",
+        mainclass => "MainClass.facts",
+        formalparam => "FormalParam.facts",
+        componenttype => "ComponentType.facts",
+        assignreturnvalue => "AssignReturnValue.facts",
+        actualparam => "ActualParam.facts",
+        method_modifier => "Method-Modifier.facts",
+        var_type => "Var-Type.facts",
+        _classtype => "ClassType.facts",
+        _arraytype => "ArrayType.facts",
+        _interfacetype => "InterfaceType.facts",
+        _var_declaringmethod => "Var-DeclaringMethod.facts",
+        _applicationclass => "ApplicationClass.facts",
+        _thisvar => "ThisVar.facts",
+        _normalheap => "NormalHeap.facts",
+        _stringconstant => "StringConstant.facts",
+        _assignheapallocation => "AssignHeapAllocation.facts",
+        _assignlocal => "AssignLocal.facts",
+        _assigncast => "AssignCast.facts",
+        _field => "Field.facts",
+        _staticmethodinvocation => "StaticMethodInvocation.facts",
+        _specialmethodinvocation => "SpecialMethodInvocation.facts",
+        _virtualmethodinvocation => "VirtualMethodInvocation.facts",
+        _storeinstancefield => "StoreInstanceField.facts",
+        _loadinstancefield => "LoadInstanceField.facts",
+        _storestaticfield => "StoreStaticField.facts",
+        _loadstaticfield => "LoadStaticField.facts",
+        _storearrayindex => "StoreArrayIndex.facts",
+        _loadarrayindex => "LoadArrayIndex.facts",
+        _return => "Return.facts",
     }
 }
 
