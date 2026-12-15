@@ -68,6 +68,28 @@ unsafe fn up_warp_max(v: u32, dst: *mut u32) {
     }
 }
 
+/// OR one source's `(word, bits)` fragments into a bitmap row, 32 fragments
+/// per warp step. Every lane MUST run the same trip count: ptxas puts a YIELD
+/// in any loop holding an atomic, and a YIELD releases the lanes parked at
+/// the enclosing convergence barrier. With per-lane trip counts the warp
+/// splits for the rest of the kernel, and each lane then repeats the row scan
+/// its warp was meant to share.
+#[device]
+#[inline(always)]
+unsafe fn up_or_fragments(list: *const u64, len: usize, row: *mut u32, first: usize, step: usize) {
+    unsafe {
+        let mut base = first;
+        while base < len {
+            let j = base + warp::lane_id() as usize;
+            if j < len {
+                let v = *list.add(j);
+                DeviceAtomicU32::from_ptr(row.add((v >> 32) as usize)).fetch_or(v as u32, Relaxed);
+            }
+            base += step;
+        }
+    }
+}
+
 /// One reservation for all active lanes. All lanes of the warp participate.
 #[device]
 unsafe fn up_reserve(active: bool, total: *mut u32) -> u32 {
@@ -112,12 +134,7 @@ unsafe fn up_take_jobs(
             let list = frag.add(*offset.add(source) as usize);
             let n = *length.add(source) as usize;
             let dst = bits.add((job >> 32) as usize * words);
-            let mut j = warp::lane_id() as usize + (worker % warps_per_ref) * 32;
-            while j < n {
-                let v = *list.add(j);
-                DeviceAtomicU32::from_ptr(dst.add((v >> 32) as usize)).fetch_or(v as u32, Relaxed);
-                j += warps_per_ref * 32;
-            }
+            up_or_fragments(list, n, dst, (worker % warps_per_ref) * 32, warps_per_ref * 32);
             worker += stride;
         }
     }
@@ -716,15 +733,8 @@ mod union_project_kernels {
                     if g >= first && g - first < groups {
                         let f = (source - 1) as usize;
                         let p = frag.add(*offset.add(f) as usize);
-                        let end = *length.add(f);
                         let dst = bits.add((g - first) * words);
-                        let mut j = warp::lane_id();
-                        while j < end {
-                            let v = *p.add(j as usize);
-                            DeviceAtomicU32::from_ptr(dst.add((v >> 32) as usize))
-                                .fetch_or(v as u32, Relaxed);
-                            j += 32;
-                        }
+                        up_or_fragments(p, *length.add(f) as usize, dst, 0, 32);
                     }
                 }
                 i += stride / 32;
@@ -830,13 +840,7 @@ mod union_project_kernels {
                 while present != 0 {
                     let f = k * 32 + present.trailing_zeros() as usize;
                     let list = frag.add(*offset.add(f) as usize);
-                    let end = *length.add(f);
-                    let mut j = warp::lane_id();
-                    while j < end {
-                        let v = *list.add(j as usize);
-                        DeviceAtomicU32::from_ptr(bits.add(r * words + (v >> 32) as usize)).fetch_or(v as u32, Relaxed);
-                        j += 32;
-                    }
+                    up_or_fragments(list, *length.add(f) as usize, bits.add(r * words), 0, 32);
                     present &= present - 1;
                 }
                 task += stride / 32;
