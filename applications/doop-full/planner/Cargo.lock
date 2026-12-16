@@ -660,7 +660,7 @@ dependencies = [
 [[package]]
 name = "syn_derive"
 version = "0.2.0"
-source = "git+https://github.com/StarGazerM/syn_derive?rev=97bbe5871ac5ca8e9ba64cf50ba78d75e8cb2562#97bbe5871ac5ca8e9ba64cf50ba78d75e8cb2562"
+source = "git+https://github.com/Lian-Project/syn_derive?rev=97bbe5871ac5ca8e9ba64cf50ba78d75e8cb2562#97bbe5871ac5ca8e9ba64cf50ba78d75e8cb2562"
 dependencies = [
  "proc-macro2",
  "quote",
