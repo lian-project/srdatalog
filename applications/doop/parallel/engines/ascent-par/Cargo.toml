@@ -6,6 +6,9 @@ rust-version = "1.85.1"
 license = "MIT OR Apache-2.0"
 publish = false
 
+[features]
+fixpoint-timing = []
+
 [dependencies]
 doop-shared = { path = "../../../shared" }
 ascent = { version = "0.8", default-features = false, features = ["par"] }

@@ -9,11 +9,11 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use serde::Serialize;
 
-/// Requested execution of a steady variant. Adaptive retains ordinary
-/// rounds as both the probe and the fallback for unsuitable inputs.
+/// Requested execution of a steady variant. Adaptive probes with ordinary
+/// rounds. CycleMembers requires a separate diagonal-use proof at replay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Recursion { Rounds, Adaptive, Sweep }
+pub enum Recursion { Rounds, Adaptive, Sweep, CycleMembers }
 
 /// What the emitter is asked to do, distinct from the abstract optimum.
 #[derive(Serialize)]
@@ -240,6 +240,20 @@ pub(super) fn assemble(env: &Environment<'_, '_>, assembly: &mut Assembly) -> Re
                 spread_cost,
             },
         );
+    }
+    // Cycle membership replaces *both* writers. Respect scheduling of either
+    // one, including a seed pin, irrespective of the order of recorded holes.
+    if env.tuning.sweep.is_none() {
+        for (i, s) in env.planned.context.strata.iter().enumerate() {
+            let Some(cycle) = round::cycle::recognize(env.planned, i) else { continue };
+            let replaces = [s.seeds[0].variant, cycle.variant];
+            if replaces.iter().all(|v| assembly.scheduling.get(v).is_some_and(|r| {
+                !r.factor && !r.split && !matches!(r.pool, Pool::Frontier(_))
+            })) {
+                assembly.scheduling.get_mut(&cycle.variant).unwrap().recursion = Some(Recursion::CycleMembers);
+                adaptive.push(syn::Index::from(cycle.variant));
+            }
+        }
     }
     if !factors.is_empty() {
         assembly

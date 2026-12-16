@@ -17,4 +17,10 @@ __pycache__/
 **/*.ncu-rep
 **/*.sqlite
 /baseline-target/
+/doc/formal/proofs/**/*.vo
+/doc/formal/proofs/**/*.vos
+/doc/formal/proofs/**/*.vok
+/doc/formal/proofs/**/*.glob
+/doc/formal/proofs/**/.*.aux
+/doc/formal/proofs/**/.lia.cache
 /.oxide-artifacts/

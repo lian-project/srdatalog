@@ -1436,6 +1436,74 @@ publication permutations or loop forms need not equal Fork's default output.
 \end{mathpar}
 Refinement is a storage-state simulation with the same pure-total Rust premises.
 
+\paragraph{Private diagonal closure (DL-DiagonalClosure).}
+A terminal may recognize the following fragment of a checked Round program.
+The letters are metavariables, not reserved relation names. Up to variable
+renaming and expansion of the repeated-column view, the complete definitions
+of $P$ and $L$ must be
+\[
+ P(x,y)\gets E(x,y),\qquad
+ P(x,z)\gets P(x,y),E(y,z),\qquad
+ L(x)\gets P(x,x).
+\]
+The variables $x,y,z$ are distinct binders. The relations are finite sets;
+$E$ is frozen (EDB or completed earlier IDB). The recursive $P$ and the
+later nonrecursive $L$ occupy distinct singleton components. Outside its
+own recursion, $P$ is read only by this consumer, possibly through the
+private view $P_{=}(x)=P(x,x)$. Neither $P$ nor its view is an output.
+There is no observer or custom instrumentation. Write $\mathsf{privateDiag}$
+for these conditions including the exact rules. The physical check requires
+a common \code{u32} vertex type, identity column order and a supported
+publication schedule. Declining this realization leaves Round unchanged.
+
+Let $E^*$ include empty paths and let $x\sim_E y$ mean
+$E^*(x,y)\land E^*(y,x)$. For SCC labels $b$ define
+$D_b=\{x\mid E(x,x)\lor\exists y.\ x\ne y\land b(x)=b(y)\}$.
+\begin{mathpar}
+\Rule{DL-DiagonalClosure}
+ {\mathrm{WF}_{\mathrm{Round}}(t)\quad
+  \mathsf{privateDiag}(t,E,P,L)\quad \mathsf{supported}(t,E,P,L)\\
+  \forall x,y.\ b(x)=b(y)\iff x\sim_E y}
+ {\mathsf{eval}_t(P)\leadsto
+  \mathsf{publishSeed}_P(\{(x,x)\mid x\in D_b\})\quad
+  L_{\mathrm{new}}=L_{\mathrm{old}}=D_b}
+\end{mathpar}
+Publish once, refreshing the view as usual, omit the recursive evaluations
+and retain the consumer. This preserves outputs, not the private binary set:
+the least set closed under the two rules is the nonempty paths $E^+$.
+A nonempty return path either uses a self-loop at its only vertex or visits
+a distinct mutually reachable vertex. Conversely, joining paths to and from
+such a vertex gives a nonempty return path.
+
+A sufficient certificate for $b$ gives each inhabited block a root $r$
+and a natural rank $h$. Require $x\sim_E r(b(x))$ for every $x$ and
+$h(b(x))<h(b(y))$ for each edge crossing blocks. The root connects any
+two block members in both directions; a path crossing blocks strictly
+increases rank and cannot return. In \code{proofs/routes/Diagonal.v},
+\code{block\_iff} proves this criterion and \code{consumer\_preserved}
+proves refinement for any extensional context of the unary diagonal.
+These are relational theorems, not proofs of the recognizer, SCC
+implementation or publication code. The certificate is a sufficient
+semantic condition, not a required runtime check.
+
+The device realization can instead accumulate $D_b$ without constructing
+the partition. In one phase over the current graph $G$, use distinct vertex
+labels and let $F(v)$ be the maximum vertex reaching $v$ by $G^*$ and
+$B(v)$ the maximum reachable from $v$ by $G^*$. Inspect \emph{every}
+pre-phase edge $u\to v$ before discarding edges. If $F(u)=B(v)=p$, mark
+both endpoints: $p\to^*u\to v\to^*p$ witnesses a nonempty return path.
+Retain only edges with $F(u)\ne B(v)$, $F(u)=F(v)$ and $B(u)=B(v)$.
+Both maxima are constant within an SCC, so an unmarked cyclic vertex
+retains its return path: equal maxima would have marked it on an incident
+cycle edge. The maximum active vertex $m$ has $F(m)=B(m)=m$, hence no
+retained incident edge. On a finite graph the active set therefore shrinks
+until no edges remain. Since retained edges are a subset of the old edges,
+the accumulated marks are precisely the original cyclic vertices.
+\code{marking\_sound}, \code{labels\_constant}, \code{unmarked\_retained}
+and \code{phase\_progress} prove these single-phase properties assuming
+attained maxima, not convergence of a particular label propagation kernel
+or correctness of device synchronization.
+
 \subsection{Print rounds: Round to Rust}
 The sequential terminal printer interprets recorded bindings, provider types,
 initializers, admission and publication operations, loop and termination

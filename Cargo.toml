@@ -99,35 +99,35 @@ cq-lang-datalog-storage = { version = "0.0.0", path = "frontends/datalog/languag
 cq-lang-datalog-strata = { version = "0.0.0", path = "frontends/datalog/languages/dl-strata" }
 
 # All generated code and compiler passes must share one MiniLinq source identity.
-bench-check = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed" }
-cq-cost-model = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed" }
-cq-evidence = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed" }
-cq-index-policy = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed", default-features = false }
-cq-lang-cq = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed", default-features = false }
-cq-lang-gpu = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed" }
-cq-lang-ix = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed", default-features = false }
-cq-lang-physical = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed", default-features = false }
-cq-lang-sequence = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed", default-features = false }
-cq-lang-structures = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed", default-features = false }
-cq-lang-vo = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed", default-features = false }
-cq-load = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed" }
-cq-order = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed", default-features = false }
-cq-physical-lowering = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed", default-features = false }
-cq-pipeline = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed" }
-cq-planners = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed" }
-cq-planners-plan = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed" }
-cq-planning = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed" }
-cq-rewrite-passes = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed" }
-cq-sequence-lowering = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed", default-features = false }
-cq-sequence-pull = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed", default-features = false }
-cq-stage = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed" }
-cq-storage = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed" }
-cq-structure-selection = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed", default-features = false }
-cq-syntax = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed" }
-cq-testkit = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed" }
-cq-word = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed" }
-mini-linq = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed" }
-own-push = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed" }
+bench-check = { git = "https://github.com/lian-project/mini-linq.git", rev = "dca33858af7714fb18bd94e07051361a1a2ee2a7" }
+cq-cost-model = { git = "https://github.com/lian-project/mini-linq.git", rev = "dca33858af7714fb18bd94e07051361a1a2ee2a7" }
+cq-evidence = { git = "https://github.com/lian-project/mini-linq.git", rev = "dca33858af7714fb18bd94e07051361a1a2ee2a7" }
+cq-index-policy = { git = "https://github.com/lian-project/mini-linq.git", rev = "dca33858af7714fb18bd94e07051361a1a2ee2a7", default-features = false }
+cq-lang-cq = { git = "https://github.com/lian-project/mini-linq.git", rev = "dca33858af7714fb18bd94e07051361a1a2ee2a7", default-features = false }
+cq-lang-gpu = { git = "https://github.com/lian-project/mini-linq.git", rev = "dca33858af7714fb18bd94e07051361a1a2ee2a7" }
+cq-lang-ix = { git = "https://github.com/lian-project/mini-linq.git", rev = "dca33858af7714fb18bd94e07051361a1a2ee2a7", default-features = false }
+cq-lang-physical = { git = "https://github.com/lian-project/mini-linq.git", rev = "dca33858af7714fb18bd94e07051361a1a2ee2a7", default-features = false }
+cq-lang-sequence = { git = "https://github.com/lian-project/mini-linq.git", rev = "dca33858af7714fb18bd94e07051361a1a2ee2a7", default-features = false }
+cq-lang-structures = { git = "https://github.com/lian-project/mini-linq.git", rev = "dca33858af7714fb18bd94e07051361a1a2ee2a7", default-features = false }
+cq-lang-vo = { git = "https://github.com/lian-project/mini-linq.git", rev = "dca33858af7714fb18bd94e07051361a1a2ee2a7", default-features = false }
+cq-load = { git = "https://github.com/lian-project/mini-linq.git", rev = "dca33858af7714fb18bd94e07051361a1a2ee2a7" }
+cq-order = { git = "https://github.com/lian-project/mini-linq.git", rev = "dca33858af7714fb18bd94e07051361a1a2ee2a7", default-features = false }
+cq-physical-lowering = { git = "https://github.com/lian-project/mini-linq.git", rev = "dca33858af7714fb18bd94e07051361a1a2ee2a7", default-features = false }
+cq-pipeline = { git = "https://github.com/lian-project/mini-linq.git", rev = "dca33858af7714fb18bd94e07051361a1a2ee2a7" }
+cq-planners = { git = "https://github.com/lian-project/mini-linq.git", rev = "dca33858af7714fb18bd94e07051361a1a2ee2a7" }
+cq-planners-plan = { git = "https://github.com/lian-project/mini-linq.git", rev = "dca33858af7714fb18bd94e07051361a1a2ee2a7" }
+cq-planning = { git = "https://github.com/lian-project/mini-linq.git", rev = "dca33858af7714fb18bd94e07051361a1a2ee2a7" }
+cq-rewrite-passes = { git = "https://github.com/lian-project/mini-linq.git", rev = "dca33858af7714fb18bd94e07051361a1a2ee2a7" }
+cq-sequence-lowering = { git = "https://github.com/lian-project/mini-linq.git", rev = "dca33858af7714fb18bd94e07051361a1a2ee2a7", default-features = false }
+cq-sequence-pull = { git = "https://github.com/lian-project/mini-linq.git", rev = "dca33858af7714fb18bd94e07051361a1a2ee2a7", default-features = false }
+cq-stage = { git = "https://github.com/lian-project/mini-linq.git", rev = "dca33858af7714fb18bd94e07051361a1a2ee2a7" }
+cq-storage = { git = "https://github.com/lian-project/mini-linq.git", rev = "dca33858af7714fb18bd94e07051361a1a2ee2a7" }
+cq-structure-selection = { git = "https://github.com/lian-project/mini-linq.git", rev = "dca33858af7714fb18bd94e07051361a1a2ee2a7", default-features = false }
+cq-syntax = { git = "https://github.com/lian-project/mini-linq.git", rev = "dca33858af7714fb18bd94e07051361a1a2ee2a7" }
+cq-testkit = { git = "https://github.com/lian-project/mini-linq.git", rev = "dca33858af7714fb18bd94e07051361a1a2ee2a7" }
+cq-word = { git = "https://github.com/lian-project/mini-linq.git", rev = "dca33858af7714fb18bd94e07051361a1a2ee2a7" }
+mini-linq = { git = "https://github.com/lian-project/mini-linq.git", rev = "dca33858af7714fb18bd94e07051361a1a2ee2a7" }
+own-push = { git = "https://github.com/lian-project/mini-linq.git", rev = "dca33858af7714fb18bd94e07051361a1a2ee2a7" }
 
 [profile.dev.build-override]
 opt-level = 3

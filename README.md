@@ -24,8 +24,8 @@ For a new 2024-edition crate **beside** this checkout, put these entries under `
 
 ```toml
 cq-datalog = { path = "../srdatalog/frontends/datalog/facade/cq-datalog" }
-mini-linq = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed" }
-cq-storage = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed" }
+mini-linq = { git = "https://github.com/lian-project/mini-linq.git", rev = "dca33858af7714fb18bd94e07051361a1a2ee2a7" }
+cq-storage = { git = "https://github.com/lian-project/mini-linq.git", rev = "dca33858af7714fb18bd94e07051361a1a2ee2a7" }
 ```
 
 ```rust
@@ -57,12 +57,15 @@ Input declarations bind Rust collections of tuples. The first rule seeds `Reach`
 | Read analysis rules and find runners | [Applications](applications/README.md) · [Query Catalog](https://github.com/lian-project/queries/blob/main/catalog/README.md) |
 | Run CodeQL predicate ports | [Blocks and dominance](applications/codeql-blocks) · [SSA and Stage 1](https://github.com/lian-project/queries/tree/main/codeql) |
 | Inspect compiler contracts | [Source, Strata, Incremental, Storage and Round](frontends/datalog/languages) |
+| Compare execution strategies | [Paired cycle example](backends/parallel/examples/paired_cycle.rs) · [Evaluation harness and paper](https://github.com/lian-project/evaluation) |
 
 ## Where planning happens
 
 SRDatalog decides which rule variants run, which delta drives them and which layouts survive between rounds. [Fork](frontends/datalog/passes/fork/src/lib.rs) records a separate MiniLinq query and pipeline for each rule variant. A pipeline can select a different relational planner or supply checked order advice for that query only. Conflicting advice is rejected, not silently merged.
 
 MiniLinq owns join planning, the reusable cost model, physical operators and GPU storage. SRDatalog owns recursive cost integration, round scheduling, admission and specialized sweep and union/project kernels. A standalone MiniLinq query does not load this engine.
+
+A private transitive closure used only to ask which vertices reach themselves can run as [cycle membership](frontends/datalog/languages/dl-round/src/cycle.rs). A self-loop counts, an empty path does not. An observable closure still needs ordinary rounds. See the [relational proof](doc/formal/proofs/routes/Diagonal.v); run `make -C doc/formal proofs` with Rocq installed.
 
 ## Contributing
 

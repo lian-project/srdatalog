@@ -90,14 +90,18 @@ fn device_round(source: &str, program: cq_datalog_configuration::DatalogConfigur
 }
 
 fn gpu_input(p: &Program, db: &Database) -> (PlannerInput, DatasetEvidence, String) {
+    gpu_input_with(p, db, |s| s.replace("i64", "i32"))
+}
+
+fn gpu_input_with(p: &Program, db: &Database, source_text: impl Fn(String) -> String) -> (PlannerInput, DatasetEvidence, String) {
     use cq_datalog_configuration::DatalogConfiguration;
     let mut evidence = profiled(p, db);
     let config = Configuration { target: Target::Gpu, ..config() };
     let mut target = evidence.targets.remove("cpu").unwrap();
     target.configuration_hash = record::sha256(serde_json::to_vec(&config).unwrap());
     evidence.targets.insert("gpu".into(), target);
-    let source = planned_source(&p, &evidence).replace("i64", "i32");
-    let plain = p.source().replace("i64", "i32");
+    let source = source_text(planned_source(p, &evidence));
+    let plain = source_text(p.source());
     let seed: DatalogConfiguration = syn::parse_quote!(pipeline {
         incremental = ::cq_datalog::passes::incremental(driver(delta_first););
         storage_rewrites = [::cq_datalog_canonical::canonical(ordered), ::cq_gpu_datalog::device_storage(ratio(8))];
@@ -122,6 +126,39 @@ fn gpu_input(p: &Program, db: &Database) -> (PlannerInput, DatasetEvidence, Stri
     }).collect::<Vec<_>>();
     let input = export::export_datalog(&source, &round, &plans, config).unwrap();
     (input, evidence, plain)
+}
+
+#[test]
+fn private_diagonal_requires_both_writers_and_preserves_the_rounds_control() {
+    use cq_cost::cost::formula::{self, Recursion, Tuning, Variant};
+    let (x, y, z) = (Var("x"), Var("y"), Var("z"));
+    let p = Program {
+        inputs: vec![("E", 2)],
+        derived: vec![("P", 2), ("C", 1)],
+        rules: vec![
+            rule(atom("P", &[x,y]), &[atom("E", &[x,y])]),
+            rule(atom("P", &[x,z]), &[atom("P", &[x,y]), atom("E", &[y,z])]),
+            rule(atom("C", &[x]), &[atom("P", &[x,x])]),
+        ],
+    };
+    let db = Database::from([("E", Rows::from([vec![0,1], vec![1,0], vec![1,2]]))]);
+    let (input, evidence, plain) = gpu_input_with(&p, &db, |s| {
+        s.replace("i64", "u32").replace("output P, C;", "output C;")
+    });
+    let plan = formula::gpu(&input, &evidence, None).unwrap();
+    let replay = device_round(&plain, syn::parse_str(&plan.pipeline).unwrap()).unwrap();
+    let cycle = cq_lang_datalog_round::cycle::recognize(&replay, 0).unwrap();
+    assert_eq!(plan.scheduling[&cycle.variant].recursion, Some(Recursion::CycleMembers));
+    for pin in [None, Some(0), Some(1)] {
+        let mut tuning = Tuning { input_hash: Some(input.input_hash.clone()), ..Default::default() };
+        match pin {
+            None => tuning.sweep = Some(false),
+            Some(v) => { tuning.variants.insert(v, Variant { split: Some(true), ..Default::default() }); }
+        }
+        let fallback = formula::plan_constrained(&input, &evidence, None, Default::default(), &tuning, |env| env.standard()).unwrap();
+        assert_eq!(fallback.scheduling[&cycle.variant].recursion, Some(Recursion::Rounds));
+        assert_ne!(fallback.pipeline_hash, plan.pipeline_hash);
+    }
 }
 
 #[test]

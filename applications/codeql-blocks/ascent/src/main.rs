@@ -1,17 +1,17 @@
-//! CPU baseline for applications/codeql-blocks/gpu. Time Ascent's run()
-//! (including index construction), never CSV decoding or output validation.
+//! Time the sequential SCC intervals within Ascent's run(), after initial
+//! index construction and before output conversion or validation.
 #![recursion_limit = "2048"]
 use datalog_codeql_blocks::{
     Blocks, Graph, Result,
     dominance::{self, Edge},
 };
-use std::{env, path::Path, time::Instant};
+use std::{env, path::Path, time::Duration};
 
 macro_rules! timed {
     ($program:ident) => {{
-        let start = Instant::now();
         $program.run();
-        eprintln!("phase\tascent_run\t{:.6}", start.elapsed().as_secs_f64());
+        let elapsed: Duration = $program.scc_times.iter().sum();
+        eprintln!("phase\tfixpoint\t{:.9}", elapsed.as_secs_f64());
     }};
 }
 

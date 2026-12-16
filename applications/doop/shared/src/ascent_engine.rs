@@ -596,6 +596,12 @@ pub fn run(facts: Facts) -> Results {
         ..Doop::default()
     };
     program.run();
+    // Ascent's own SCC intervals: inputs are bound above, output conversion follows.
+    #[cfg(feature = "fixpoint-timing")]
+    ::std::eprintln!(
+        "phase\tfixpoint\t{:.9}",
+        program.scc_times.iter().sum::<::std::time::Duration>().as_secs_f64()
+    );
     Results {
         mainclass: relation_storage!(program.mainclass),
         method_simplename: relation_storage!(program.method_simplename),

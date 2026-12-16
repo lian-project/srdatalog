@@ -92,7 +92,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 [[package]]
 name = "bench-check"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "serde",
  "serde_json",
@@ -274,7 +274,7 @@ dependencies = [
 [[package]]
 name = "cq-cost-model"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "cq-evidence",
  "cq-lang-cq",
@@ -531,7 +531,7 @@ dependencies = [
 [[package]]
 name = "cq-evidence"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "num-bigint",
  "num-rational",
@@ -607,7 +607,7 @@ dependencies = [
 [[package]]
 name = "cq-gpu-runtime"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "cuda-core",
  "gpu-device-columns",
@@ -616,7 +616,7 @@ dependencies = [
 [[package]]
 name = "cq-gpu-sequence"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "cq-gpu-sequence-core",
  "cq-gpu-sequence-macros",
@@ -631,7 +631,7 @@ dependencies = [
 [[package]]
 name = "cq-gpu-sequence-core"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "cq-lang-gpu",
  "cq-lang-sequence",
@@ -648,7 +648,7 @@ dependencies = [
 [[package]]
 name = "cq-gpu-sequence-macros"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "cq-gpu-sequence-core",
  "cq-lang-gpu",
@@ -664,7 +664,7 @@ dependencies = [
 [[package]]
 name = "cq-gpu-sequence-runtime"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "cq-gpu-runtime",
  "cuda-core",
@@ -683,7 +683,7 @@ dependencies = [
 [[package]]
 name = "cq-index-policy"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "cq-lang-ix",
  "cq-lang-ra",
@@ -694,7 +694,7 @@ dependencies = [
 [[package]]
 name = "cq-io-macros"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -704,7 +704,7 @@ dependencies = [
 [[package]]
 name = "cq-lang-cq"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "cq-stage",
  "cq-syntax",
@@ -790,7 +790,7 @@ dependencies = [
 [[package]]
 name = "cq-lang-gpu"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "cq-lang-sequence",
  "cq-lang-structures",
@@ -804,7 +804,7 @@ dependencies = [
 [[package]]
 name = "cq-lang-ix"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "cq-lang-ra",
  "cq-stage",
@@ -818,7 +818,7 @@ dependencies = [
 [[package]]
 name = "cq-lang-physical"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "cq-stage",
  "cq-syntax",
@@ -831,7 +831,7 @@ dependencies = [
 [[package]]
 name = "cq-lang-ra"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "cq-stage",
  "cq-syntax",
@@ -844,7 +844,7 @@ dependencies = [
 [[package]]
 name = "cq-lang-sequence"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "cq-lang-structures",
  "cq-stage",
@@ -857,7 +857,7 @@ dependencies = [
 [[package]]
 name = "cq-lang-structures"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "cq-lang-physical",
  "cq-stage",
@@ -871,7 +871,7 @@ dependencies = [
 [[package]]
 name = "cq-lang-vo"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "cq-lang-cq",
  "cq-stage",
@@ -887,7 +887,7 @@ dependencies = [
 [[package]]
 name = "cq-load"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "ahash",
  "cq-evidence",
@@ -903,7 +903,7 @@ dependencies = [
 [[package]]
 name = "cq-order"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "cq-evidence",
  "cq-lang-cq",
@@ -917,7 +917,7 @@ dependencies = [
 [[package]]
 name = "cq-physical-lowering"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "cq-lang-ix",
  "cq-lang-physical",
@@ -929,7 +929,7 @@ dependencies = [
 [[package]]
 name = "cq-physical-realization"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "cq-lang-structures",
  "cq-print",
@@ -941,7 +941,7 @@ dependencies = [
 [[package]]
 name = "cq-pipeline"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "cq-stage",
  "proc-macro2",
@@ -952,7 +952,7 @@ dependencies = [
 [[package]]
 name = "cq-planning"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "cq-lang-cq",
  "cq-lang-ra",
@@ -966,7 +966,7 @@ dependencies = [
 [[package]]
 name = "cq-print"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "cq-lang-structures",
  "proc-macro2",
@@ -977,7 +977,7 @@ dependencies = [
 [[package]]
 name = "cq-reduce"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "cq-lang-vo",
  "proc-macro2",
@@ -987,7 +987,7 @@ dependencies = [
 [[package]]
 name = "cq-relational-lowering"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "cq-lang-ra",
  "cq-lang-vo",
@@ -999,7 +999,7 @@ dependencies = [
 [[package]]
 name = "cq-represent"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "cq-lang-structures",
  "proc-macro2",
@@ -1010,7 +1010,7 @@ dependencies = [
 [[package]]
 name = "cq-rewrite-passes"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "cq-lang-physical",
  "cq-lang-structures",
@@ -1022,7 +1022,7 @@ dependencies = [
 [[package]]
 name = "cq-rewrites"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "cq-lang-physical",
  "cq-lang-structures",
@@ -1034,7 +1034,7 @@ dependencies = [
 [[package]]
 name = "cq-sequence-lowering"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "cq-lang-sequence",
  "cq-lang-structures",
@@ -1044,7 +1044,7 @@ dependencies = [
 [[package]]
 name = "cq-sequence-plan"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "cq-lang-sequence",
  "cq-sequence-lowering",
@@ -1058,7 +1058,7 @@ dependencies = [
 [[package]]
 name = "cq-sequence-pull"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "cq-lang-sequence",
  "cq-lang-structures",
@@ -1072,7 +1072,7 @@ dependencies = [
 [[package]]
 name = "cq-sequence-rewrites"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "cq-lang-sequence",
  "cq-sequence-plan",
@@ -1082,7 +1082,7 @@ dependencies = [
 [[package]]
 name = "cq-stage"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "cq-syntax",
  "proc-macro2",
@@ -1093,7 +1093,7 @@ dependencies = [
 [[package]]
 name = "cq-staging"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "cq-lang-structures",
  "proc-macro2",
@@ -1104,7 +1104,7 @@ dependencies = [
 [[package]]
 name = "cq-storage"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "ahash",
  "hashbrown 0.15.5",
@@ -1114,7 +1114,7 @@ dependencies = [
 [[package]]
 name = "cq-structure-selection"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "cq-lang-physical",
  "cq-lang-structures",
@@ -1126,7 +1126,7 @@ dependencies = [
 [[package]]
 name = "cq-syntax"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "cq-evidence",
  "proc-macro2",
@@ -1139,7 +1139,7 @@ dependencies = [
 [[package]]
 name = "cq-testkit"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "ahash",
  "cq-lang-cq",
@@ -1158,7 +1158,7 @@ dependencies = [
 [[package]]
 name = "cq-word"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 
 [[package]]
 name = "crc32fast"
@@ -1261,7 +1261,7 @@ dependencies = [
 [[package]]
 name = "cuda-core"
 version = "0.5.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "anyhow",
  "cuda-bindings",
@@ -1291,7 +1291,7 @@ dependencies = [
 [[package]]
 name = "cuda-host"
 version = "0.2.1"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "cuda-artifact-finalizer",
  "cuda-core",
@@ -1570,7 +1570,7 @@ checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 [[package]]
 name = "gpu-compress"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "gpu-compress-host",
  "gpu-device-columns",
@@ -1581,7 +1581,7 @@ dependencies = [
 [[package]]
 name = "gpu-compress-host"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 
 [[package]]
 name = "gpu-datalog-runtime"
@@ -1597,7 +1597,7 @@ dependencies = [
 [[package]]
 name = "gpu-device-columns"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "cq-load",
  "cq-storage",
@@ -1611,7 +1611,7 @@ dependencies = [
 [[package]]
 name = "gpu-relational-runtime"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "cq-gpu-runtime",
  "cq-load",
@@ -1628,7 +1628,7 @@ dependencies = [
 [[package]]
 name = "gpu-tiles"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "cuda-core",
  "cuda-device",
@@ -1784,7 +1784,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 [[package]]
 name = "mini-linq"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "cq-load",
  "cq-planning",
@@ -1794,7 +1794,7 @@ dependencies = [
 [[package]]
 name = "mini-linq-macros"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "cq-index-policy",
  "cq-lang-cq",
@@ -1935,7 +1935,7 @@ dependencies = [
 [[package]]
 name = "own-push"
 version = "0.0.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "cq-lang-structures",
  "cq-physical-realization",
@@ -2107,7 +2107,7 @@ dependencies = [
 [[package]]
 name = "rccl-cub"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "cuda-core",
  "cuda-device",
@@ -2118,7 +2118,7 @@ dependencies = [
 [[package]]
 name = "rccl-memory"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed#e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed"
+source = "git+https://github.com/lian-project/mini-linq.git?rev=dca33858af7714fb18bd94e07051361a1a2ee2a7#dca33858af7714fb18bd94e07051361a1a2ee2a7"
 dependencies = [
  "cuda-core",
  "cuda-device",

@@ -17,7 +17,8 @@ pub fn device_storage(input: TokenStream) -> TokenStream {
 /// it takes, in its parameter order, as read descriptions (`delta R`,
 /// `R[columns]`, `keys R`; the scan first): the printer binds them by description
 /// and rejects a missing or undeclared input.
-/// Guarded linear propagation over input edges is planned automatically.
+/// Guarded linear propagation over input edges and private closures read
+/// only for cycle membership are planned automatically.
 /// `recursion(rounds)` keeps ordinary rounds; `recursion(sweep)` requests
 /// immediate per-key closure for all supported linear strata.
 /// `recursion(adaptive, 1, 3)` restricts automatic selection to the listed

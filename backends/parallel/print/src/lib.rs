@@ -29,7 +29,7 @@ pub fn compile(program: &cq_datalog_partition::ShardedProgram) -> syn::Result<sy
     let holes = cq_datalog_print::splice(&program.round)?;
     let mut stratum_index = 0usize;
     let mut evaluation_index = 0usize;
-    cq_datalog_print::render_with_step_loop(
+    cq_datalog_print::render_with_kernels(
         &program.round,
         &holes,
         |rules, context, holes, _| {
@@ -82,6 +82,25 @@ pub fn compile(program: &cq_datalog_partition::ShardedProgram) -> syn::Result<sy
             vec![quote!(if #seed_phase { #(#seed)* } else { #(#step)* })]
         },
         |index, stratum, default| relational::step_loop(program, &holes, index, stratum, default),
+        |index| {
+            let budget = &program.certificate.chunks;
+            let stratum = &program.round.context.strata[index];
+            if cfg!(feature = "hole-timing")
+                || (!budget.is_empty()
+                    && stratum.seeds.iter().chain(&stratum.steps).any(|rule| {
+                        budget.binary_search_by_key(&rule.variant, |b| b.variant).is_ok()
+                    }))
+            {
+                return None;
+            }
+            let seed = cq_datalog_print::diagonal_seed(
+                &program.round,
+                index,
+                Some(program.certificate.threshold),
+            )?;
+            let seed_phase = Ident::new("__cq_seed_phase", Span::mixed_site());
+            Some(quote!(let #seed_phase = true; #seed))
+        },
     )
 }
 
@@ -780,6 +799,54 @@ mod tests {
 
     fn program() -> cq_datalog_partition::ShardedProgram {
         cq_datalog_partition::compile_sharded(&pull_program()).unwrap()
+    }
+
+    #[test]
+    #[cfg(not(feature = "planner-calibration"))]
+    fn diagonal_seed_respects_the_selected_host_schedule() {
+        let source = syn::parse_quote! {
+            struct Components;
+            relation Input(x:u32, y:u32) = (rows);
+            relation Edge(x:u32, y:u32);
+            relation P(x:u32, y:u32);
+            relation C(x:u32);
+            output C;
+            Edge(x,y) :- Input(x,y);
+            P(x,y) :- Edge(x,y);
+            P(x,z) :- P(x,y), Edge(y,z);
+            C(x) :- P(x,x);
+        };
+        let strata = cq_datalog_stratify::compile(&source).unwrap();
+        let incremental = cq_datalog_incremental::compile(&strata).unwrap();
+        let storage = cq_datalog_storage::compile(&incremental).unwrap();
+        let mut serial = cq_datalog_fork::compile(&storage).unwrap();
+        let index = serial
+            .context
+            .strata
+            .iter()
+            .position(|s| !s.steps.is_empty())
+            .unwrap();
+        assert!(cq_datalog_print::diagonal_seed(&serial, index, None).is_some());
+        serial.policy.timing = syn::parse_quote!(phases);
+        assert!(cq_datalog_print::diagonal_seed(&serial, index, None).is_none());
+
+        let storage = cq_datalog_partition::compile_storage(&storage).unwrap();
+        let source = cq_datalog_fork::compile(&storage).unwrap();
+        let mut parallel = cq_datalog_partition::compile_sharded(&source).unwrap();
+        let selected = |p: &round::Program| {
+            cq_datalog_print::diagonal_seed(p, index, Some(0)).is_some()
+        };
+        assert!(selected(&parallel.round));
+        parallel.round.schedule.progress = syn::parse_quote!(relational);
+        assert!(!selected(&parallel.round));
+        let variant = source.context.strata[index].steps[0].variant;
+        let tuned = cq_datalog_partition::compile_scan_policy_with(
+            &source,
+            quote!([{ variant { #variant } grain { 2 } inline_below { 8 } }]),
+        )
+        .unwrap();
+        let tuned = cq_datalog_partition::compile_sharded(&tuned).unwrap();
+        assert!(!selected(&tuned.round));
     }
 
     #[test]

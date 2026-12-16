@@ -1473,6 +1473,37 @@ fn bound_program(source: proc_macro2::TokenStream) -> syn::Result<cq_lang_datalo
 }
 
 #[test]
+fn cycle_replay_requires_an_unscheduled_producer_and_matching_step() {
+    if std::env::var_os("CQ_EXPANSION_COUNTERS").is_some() { return; }
+    let p = bound_program(quote! {
+        struct Diagonal;
+        relation Input(x:u32,y:u32) = (edges);
+        relation Arc(x:u32,y:u32);
+        relation Walk(x:u32,y:u32);
+        relation OnCycle(x:u32);
+        output OnCycle;
+        Arc(*x,*y) :- Input(x,y);
+        Walk(*x,*y) :- Arc(x,y);
+        Walk(*x,*z) :- Walk(x,y), Arc(y,z);
+        OnCycle(*x) :- Walk(x,x);
+    }).unwrap();
+    let producer = p.context.strata.iter().find(|s| !s.steps.is_empty()).unwrap();
+    let step = producer.steps[0].variant;
+    let seed = producer.seeds[0].variant;
+    let replay = |variant| print::HoleHooks {
+        recursion: Some(print::Recursion::Adaptive([variant].into())),
+        ..Default::default()
+    };
+    print::compile_with(&p, &replay(step)).unwrap();
+    assert!(print::compile_with(&p, &replay(seed)).unwrap_err().to_string().contains("adaptive recursion"));
+    for scheduled in [seed, step] {
+        let mut hooks = replay(step);
+        hooks.split.insert(format!("#{scheduled}"));
+        assert!(print::compile_with(&p, &hooks).unwrap_err().to_string().contains("adaptive recursion"));
+    }
+}
+
+#[test]
 fn edb_zero_column_views_gate_holes_with_a_load_time_flag() {
     let program = guard_program(false).unwrap();
     let guarded: Vec<_> = program.context.strata.iter()

@@ -750,8 +750,8 @@ pub struct HoleHooks {
     pub manual: BTreeMap<String, ManualHook>,
     /// Obsolete input observer requests are diagnosed with their rule and path.
     pub observe: BTreeMap<String, syn::Path>,
-    /// Unpinned: plan guarded propagation. Explicit sweep or rounds pins
-    /// override the strategy, never the structural legality checks.
+    /// Unpinned: plan guarded propagation or private diagonal closure.
+    /// Explicit sweep or rounds pins never override structural legality checks.
     pub recursion: Option<Recursion>,
     /// GPU-LevelSplit / GPU-OutputSplit: versions whose generated terminal
     /// splits its first-level and terminal expansions over the grid (`split;`).
@@ -1151,9 +1151,39 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
             syn::Error::new_spanned(program, format!("cannot dump Round holes to {}: {err}", path.display()))
         })?;
     }
-    let unloaded: BTreeSet<usize> = context.view_loads.iter()
+    let mut unloaded: BTreeSet<usize> = context.view_loads.iter()
         .filter(|entry| context.view(entry.view).is_some_and(|(_, base)| context.relations[base].declaration.value.is_none()))
         .map(|entry| entry.hole).collect();
+    let selected = match &hooks.recursion {
+        Some(Recursion::Adaptive(variants)) => Some(variants),
+        _ => None,
+    };
+    // Unlike a propagation sweep, a diagonal closure replaces both the seed
+    // and the step. Never elide a scheduled writer or expose the restricted
+    // relation to a custom reader. The checked view and consumer still run.
+    let mut cycles = BTreeMap::new();
+    if !observes_witnesses && matches!(hooks.recursion, None | Some(Recursion::Adaptive(_))) {
+        let terminal = |hole: usize| program.holes[hole].pipeline.passes.last()
+            .is_some_and(|p| p.path == syn::parse_quote!(::cq_gpu_sequence::translate_arena));
+        let ordinary = |hole: usize| set_writers.contains(&hole) && terminal(hole);
+        for (index, stratum) in context.strata.iter().enumerate() {
+            let Some(cycle) = round::cycle::recognize(program, index) else { continue };
+            let writers = [stratum.seeds[0].hole, stratum.steps[0].hole];
+            if selected.is_some_and(|variants| !variants.contains(&cycle.variant))
+                || !ordinary(context.strata[cycle.consumer].seeds[0].hole)
+                || stratum.view_holes.iter().any(|entry| !terminal(entry.hole))
+                || writers.iter().any(|i| !ordinary(*i) || excluded.contains(i)
+                    || split_holes.contains(i) || factored.contains(i) || shared_sinks.contains_key(i))
+                || [cycle.edge, cycle.closure, cycle.result].iter().any(|&i|
+                    device.relations[i].input.columns.iter().any(|column| column.codec.is_some()))
+                || context.relations[cycle.edge].providers.canonical.is_none()
+            {
+                continue;
+            }
+            unloaded.extend(writers);
+            cycles.insert(index, cycle);
+        }
+    }
     let holes = cq_datalog_print::splice_with(program, |hole| {
         let index = hole_index;
         hole_index += 1;
@@ -1560,11 +1590,7 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
     let mut strata = Vec::new();
     let mut sweep_graphs = BTreeMap::new();
     let automatic = !matches!(hooks.recursion, Some(Recursion::Sweep));
-    let selected = match &hooks.recursion {
-        Some(Recursion::Adaptive(variants)) => Some(variants),
-        _ => None,
-    };
-    let mut matched = 0;
+    let mut matched = cycles.len();
     for (index, stratum) in context.strata.iter().enumerate() {
         let mut keys = Vec::new();
         for key in &stratum.keys {
@@ -1600,6 +1626,46 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
             quote!(::cq_gpu_sequence_runtime::__codegen::#partition::run)
         };
         let (stratum_runner, seed_runner, step_runner) = (runner(0), runner(1), runner(2));
+        // Trim between strata, leaving the final pages for output materialization.
+        let trim = (index + 1 < context.strata.len()).then(|| quote!(__cq_gpu_pool.release_unused()?;));
+        let released = memory_snapshot(
+            context, &full_states, &stratum.members, &[], &format!("stratum={index}/released"),
+        );
+        let stratum_id = u32::try_from(index).expect("stratum index exceeds marker ABI");
+        let run_stratum = |body: TokenStream| quote!({
+            let __cq_gpu_scc = ::gpu_relational_runtime::phases::SccRange::enter(#stratum_id);
+            #stratum_runner(#[inline] || -> ::gpu_relational_runtime::Result<()> {
+                #body
+                Ok(())
+            })?;
+            if ::gpu_relational_runtime::release_at_stratum_boundary(&__cq_gpu_pool) {
+                ::cq_gpu_sequence_runtime::release_cached_scratch(&__cq_gpu_pool);
+                #trim
+            }
+            #released
+            __cq_gpu_scc.finish();
+        });
+        if let Some(cycle) = cycles.get(&index) {
+            let canonical = |i: usize| context.relations[i].providers.canonical_layout();
+            // Either canonical edge order is valid: transposing the graph
+            // preserves its cycles. Diagonal tuples are their own transpose.
+            let edge = &context.layouts[canonical(cycle.edge)].host;
+            let state = local("layout", canonical(cycle.closure));
+            let fresh = local("fresh", cycle.closure);
+            let size = local("admit_input_len", cycle.closure);
+            // The initial state is empty and the emitted batch is already
+            // sorted and distinct. Replay the ordinary seed transaction from
+            // its publication boundary, including delta and filtered views.
+            let publish = publication_code(program, &full_states, &holes, index,
+                &stratum.publication[0], round::schedule::SEED, false)?.publish;
+            strata.push(run_stratum(quote!(
+                let __cq_gpu_round = 0usize;
+                let #fresh = ::gpu_datalog_runtime::cycle::diagonal(&#state, &#edge)?;
+                let #size = #fresh.len();
+                #publish
+            )));
+            continue;
+        }
         // Only EpochCut writers can be forked: their output is consumed after
         // the joined cut. Other writers of the same head stay on the owner.
         let mut lanes = BTreeMap::new();
@@ -1696,9 +1762,6 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
                 _ => unreachable!("checked loop"),
             },
         };
-        // Trim between strata, but leave the final stratum's free pages in
-        // the pool for output materialization and eventual pool teardown.
-        let trim = (index + 1 < context.strata.len()).then(|| quote!(__cq_gpu_pool.release_unused()?;));
         let lane_count = lanes.len().min(4);
         let lane_setup = (lane_count != 0).then(|| quote!(
             let __cq_gpu_lanes = ::gpu_relational_runtime::Lanes::new(&__cq_gpu_pool, #lane_count)?;
@@ -1718,33 +1781,15 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
                 None => quote!(let mut #arena: #ty = #init;),
             }
         });
-        let released = memory_snapshot(
-            context,
-            &full_states,
-            &stratum.members,
-            &[],
-            &format!("stratum={index}/released"),
-        );
-        let stratum_id = u32::try_from(index).expect("stratum index exceeds marker ABI");
-        strata.push(quote!({
-            let __cq_gpu_scc = ::gpu_relational_runtime::phases::SccRange::enter(#stratum_id);
-            #stratum_runner(#[inline] || -> ::gpu_relational_runtime::Result<()> {
-                #lane_setup
-                #(#arenas)*
-                #(#keys)*
-                #seed_groups #step_groups
-                let mut __cq_gpu_round = 0usize;
-                #seed
-                #rounds
-                Ok(())
-            })?;
-            if ::gpu_relational_runtime::release_at_stratum_boundary(&__cq_gpu_pool) {
-                ::cq_gpu_sequence_runtime::release_cached_scratch(&__cq_gpu_pool);
-                #trim
-            }
-            #released
-            __cq_gpu_scc.finish();
-        }));
+        strata.push(run_stratum(quote!(
+            #lane_setup
+            #(#arenas)*
+            #(#keys)*
+            #seed_groups #step_groups
+            let mut __cq_gpu_round = 0usize;
+            #seed
+            #rounds
+        )));
     }
     let outputs = context.outputs.iter().map(|output| {
         let relation = &context.relations[output.relation];
@@ -1785,7 +1830,7 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
         quote!(#host.trace_full_state(#relation, #index, #owner);)
     });
     if !observes_witnesses && selected.is_some_and(|variants| matched != variants.len()) {
-        return Err(syn::Error::new_spanned(program, "adaptive recursion requires eligible, unscheduled guarded step variants"));
+        return Err(syn::Error::new_spanned(program, "adaptive recursion requires eligible, unscheduled propagation or cycle step variants"));
     }
     let strategy = (!sweep_graphs.is_empty()).then(|| {
         let observed = sweep_graphs.values();

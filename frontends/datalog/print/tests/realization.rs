@@ -544,6 +544,37 @@ fn push_program() -> Program {
     program
 }
 
+#[test]
+fn diagonal_edb_specialization_keeps_custom_holes() {
+    let source = syn::parse_quote! {
+        struct Cycles;
+        relation Link(a:u32, b:u32) = (&input);
+        relation Reach(a:u32, b:u32);
+        relation Visible(a:u32);
+        output Visible;
+        Reach(*a, *b) :- Link(a,b);
+        Reach(*a, *c) :- Reach(a,b), Link(b,c);
+        Visible(*v) :- Reach(v,v);
+    };
+    let strata = cq_datalog_stratify::compile(&source).unwrap();
+    let incremental = cq_datalog_incremental::compile(&strata).unwrap();
+    let storage = cq_datalog_storage::compile(&incremental).unwrap();
+    let standard = cq_datalog_fork::compile(&storage).unwrap();
+    assert!(diagonal_seed(&standard, 0, None).is_some());
+
+    let custom = cq_datalog_fork::compile_with(
+        &storage,
+        quote! {
+            terminals = [custom::trace => pull];
+            cq = pipeline { custom::lower, custom::trace };
+            lower = 0;
+        },
+    )
+    .unwrap();
+    assert!(round::cycle::recognize(&custom, 0).is_some());
+    assert!(diagonal_seed(&custom, 0, None).is_none());
+}
+
 /// The same program forked for a batch terminal: Fork, not a post-hoc interface
 /// flip, records batch holes and their owned key-set schema.
 fn batch_program() -> Program {

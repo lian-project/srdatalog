@@ -24,6 +24,8 @@ pub use round::{
 use std::collections::BTreeSet;
 use syn::Ident;
 mod codegen;
+mod cycle;
+pub use cycle::diagonal_seed;
 
 /// Host realization supports iterator and consumer holes, not device batches.
 pub fn check_host_interfaces(program: &Program) -> syn::Result<()> {
@@ -184,9 +186,15 @@ pub fn compile(program: &Program) -> syn::Result<syn::Expr> {
     // `phases` includes eager candidate materialization: its evaluation timer
     // must finish before admission starts. `none` streams directly (DL-Timing).
     let timed = program.policy.timing == "phases";
-    compile_with(program, |rules, context, holes, _| {
-        Ok(evaluate(rules, context, holes, &program.holes, timed))
-    })
+    let holes = splice(program)?;
+    render_admitted(
+        program,
+        &holes,
+        |rules, context, holes, _| Ok(evaluate(rules, context, holes, &program.holes, timed)),
+        publication,
+        |_, _, body| Ok(body),
+        |index| diagonal_seed(program, index, None),
+    )
 }
 pub fn compile_with(
     program: &Program,
@@ -198,9 +206,14 @@ pub fn compile_with(
     ) -> syn::Result<(TokenStream, TokenStream)>,
 ) -> syn::Result<syn::Expr> {
     let holes = splice(program)?;
-    render_admitted(program, &holes, evaluator, publication, |_, _, body| {
-        Ok(body)
-    })
+    render_admitted(
+        program,
+        &holes,
+        evaluator,
+        publication,
+        |_, _, body| Ok(body),
+        |_| None,
+    )
 }
 /// Realize already-spliced holes. The length and complete Round contract are checked.
 pub fn render_with(
@@ -245,8 +258,26 @@ pub fn render_with_step_loop(
     publish: impl FnMut(&Program, &[TokenStream], &Stratum) -> Vec<TokenStream>,
     step_loop: impl FnMut(usize, &Stratum, TokenStream) -> syn::Result<TokenStream>,
 ) -> syn::Result<syn::Expr> {
+    render_with_kernels(program, holes, evaluator, publish, step_loop, |_| None)
+}
+/// A native terminal may replace an entire checked stratum's evaluation by
+/// one kernel producing its fresh seed rows. Keep its normal seed transaction
+/// (including view holes) and preserve the original rounds for instrumentation.
+pub fn render_with_kernels(
+    program: &Program,
+    holes: &[TokenStream],
+    evaluator: impl FnMut(
+        &[RuleHole],
+        &RoundContext,
+        &[TokenStream],
+        &[Execution],
+    ) -> syn::Result<(TokenStream, TokenStream)>,
+    publish: impl FnMut(&Program, &[TokenStream], &Stratum) -> Vec<TokenStream>,
+    step_loop: impl FnMut(usize, &Stratum, TokenStream) -> syn::Result<TokenStream>,
+    kernel: impl FnMut(usize) -> Option<TokenStream>,
+) -> syn::Result<syn::Expr> {
     round::contract::check(program)?;
-    render_admitted(program, holes, evaluator, publish, step_loop)
+    render_admitted(program, holes, evaluator, publish, step_loop, kernel)
 }
 // Internal callers retain the Round admission performed before splicing.
 fn render_admitted(
@@ -260,6 +291,7 @@ fn render_admitted(
     ) -> syn::Result<(TokenStream, TokenStream)>,
     mut publish: impl FnMut(&Program, &[TokenStream], &Stratum) -> Vec<TokenStream>,
     mut step_loop: impl FnMut(usize, &Stratum, TokenStream) -> syn::Result<TokenStream>,
+    mut kernel: impl FnMut(usize) -> Option<TokenStream>,
 ) -> syn::Result<syn::Expr> {
     check_host_interfaces(program)?;
     ensure(
@@ -457,13 +489,27 @@ fn render_admitted(
                         );
                     }
                 }
-                strata.push(codegen::split(
-                    body,
-                    context,
-                    program.holes.len() + stratum_index,
-                    &mutable,
-                    &locals,
-                ));
+                let split = |body| {
+                    codegen::split(
+                        body,
+                        context,
+                        program.holes.len() + stratum_index,
+                        &mutable,
+                        &locals,
+                    )
+                };
+                let ordinary = split(body);
+                strata.push(if let Some(seed) = kernel(stratum_index) {
+                    let specialized = split(quote!({ #seed #(#publish)* }));
+                    // The storage crate selects at macro expansion, not at
+                    // runtime. Counter builds still execute every original hole.
+                    quote!({ ::cq_storage::profile_select! {
+                        plain { #specialized }
+                        counters { #ordinary }
+                    } })
+                } else {
+                    ordinary
+                });
             }
             _ => unreachable!("checked key-set scope"),
         }

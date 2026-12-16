@@ -23,14 +23,15 @@ jobs:
         run: python3 doc/formal/check.py
       - name: Check round planning and advice
         run: |
-          cargo test --locked -p cq-datalog-fork --test round --test correspondence
+          cargo test --locked -p cq-datalog-fork --test round --test correspondence --test diagonal_closure
+          cargo test --locked -p cq-datalog-print --test realization
           cargo test --locked -p cq-datalog-partition --test correspondence
           cargo test --locked -p cq-cost --test export --test partition
       - name: Run sequential and parallel programs
         run: |
           cargo run --locked -p cq-datalog --example reach
           cargo test --locked -p cq-datalog --test execution --test per_hole
-          cargo test --locked -p cq-datalog-parallel --test parallel
+          cargo test --locked -p cq-datalog-parallel --test parallel --test diagonal_closure
           cargo test --locked -p cq-datalog --all-features --test counters --test execution
       - name: Check generated consumers and the GPU compiler without a device
         run: |
