@@ -2,7 +2,7 @@
 <h1 align="center">SRDatalog</h1>
 <p align="center">Compile recursive rules over Rust data. Run them until no new facts appear.</p>
 
-**0.5.0-alpha.1 · Rust** — [Quick start](#quick-start) · [Rust API](#use-it-from-rust) · [Planner](#where-planning-happens) · [GPU](backends/gpu/README.md) · [Specification](doc/formal/compiler.tex)
+**0.5.0-alpha.1 · Rust** — [Quick start](#quick-start) · [Rust API](#use-it-from-rust) · [Planner](#planner-usage) · [GPU](backends/gpu/README.md) · [Specification](doc/formal/compiler.tex)
 
 SRDatalog is an insert-only Datalog engine. Its compiler checks stratification, builds semi-naive rounds and asks [MiniLinq](https://github.com/lian-project/mini-linq) to compile the relational queries inside each rule. The default backend runs on a single CPU thread. Parallel CPU and experimental CUDA pipelines are explicit choices.
 
@@ -59,9 +59,108 @@ Input declarations bind Rust collections of tuples. The first rule seeds `Reach`
 | Inspect compiler contracts | [Source, Strata, Incremental, Storage and Round](frontends/datalog/languages) |
 | Compare execution strategies | [Paired cycle example](backends/parallel/examples/paired_cycle.rs) · [Evaluation harness and paper](https://github.com/lian-project/evaluation) |
 
+## Planner usage
+
+**Just run the query:** use `datalog!` as above. Supply the rules and input tuples, including any starting facts such as `Seed`. The compiler plans the joins and schedules the rounds. Change `edges` or `seeds` between calls without writing `plan(...)`, choosing passes or running a planner command.
+
+**Optimize for a dataset:** use `cq-cost` offline. It generates a pipeline for the whole program, not every possible executable. It does not load raw tuples, run the query or automatically replan when the inputs change. A *seed run* here means a completed example run of the same program, not the `Seed` relation.
+
+### Generate a pipeline from input statistics
+
+From the repository root, build the CLI and export the default CPU plan. `query.dl` contains the body of `datalog!` starting at `struct`, not the surrounding Rust function. Export and check work without data.
+
+```sh
+cargo build --locked -p cq-cost
+cost=target/debug/cq-cost
+compiler_hash="sha256:$(sha256sum "$cost" | cut -d' ' -f1)"
+"$cost" export --language datalog --source query.dl \
+  --compiler-hash "$compiler_hash" --out plans.json
+"$cost" check --plans plans.json
+```
+
+For cost-based decisions, use a **matching pair** of `plans.json` and `evidence.json`. The latter contains dataset statistics and target costs, not the tuples. Bind it to the input relations and columns with `declared_evidence` **before export**, or use a runner that writes both files. A plain export alone is not enough. See the [reachability example](frontends/datalog/tests/calibration_workflow.rs) for collecting statistics, binding them and exporting the pair in Rust.
+
+```sh
+mkdir -p formulas
+"$cost" formula --plans plans.json --evidence evidence.json \
+  --out formulas/reach.json --pipeline pipeline.rs
+```
+
+`formula` generates the whole pipeline, including rule orders. No separate advice step is required. To inspect the decisions or list the degree statistics needed for variable ordering:
+
+```sh
+"$cost" advise --plans plans.json --evidence evidence.json --target cpu \
+  --out costs.json --advice orders.dl
+"$cost" orders --plans plans.json --evidence evidence.json --requests requests.json
+```
+
+### Plan from a seed run
+
+Run the same rules on representative data with the `planner-calibration` feature and [`calibration::measure`](planning/planners/cost/src/calibration.rs). The [Polonius runner](applications/polonius/engines/mini/src/bin/polonius-calibrate.rs) shows how to save the seed plan, input statistics and measured degree facts. With those files under `seed/`, build a profile, then generate the pipeline using the **new input's** plan and evidence:
+
+```sh
+"$cost" profile --plans seed/plans.json --evidence seed/evidence.json \
+  --calibrated seed/calibration/calibration.facts.json --out profile.json
+"$cost" formula --plans plans.json --evidence evidence.json \
+  --profile profile.json --out formulas/reach.json --pipeline pipeline.rs
+```
+
+Use `--observed observed.json` with `profile` for measured relation sizes, alone or alongside `--calibrated`. A profile supplies estimates, not starting tuples or answers. It cannot be transferred to a different program.
+
+### Run the generated pipeline
+
+In the Rust example above, replace the opening `cq_datalog::datalog! {` with these lines, leaving `struct Reachability;` through `.collect()` unchanged:
+
+```rust
+cq_datalog::with_plan! {
+    cpu, reach;
+    cq_datalog::datalog() pipeline {}
+```
+
+Build your application with `CQ_DATALOG_FORMULAS="$PWD/formulas" cargo run`. The slot `reach` selects `reach.json` at compile time. Keep only trusted formula reports in this directory, not `plans.json`, profiles or raw pipeline files. With no matching report, `pipeline {}` uses the defaults. A selected report for the wrong target or source fails compilation. Plain `datalog!` does not look up reports.
+
+### Tune one decision and compare
+
+Keep the generated pipeline as a baseline. Edit a copy of its **tuning settings**, not the query or emitted pass text. For example, inspect the rule variants with `jq`, then force push delivery for CPU variant `1` while leaving join order to the planner:
+
+```sh
+jq '.report.holes[].origin | select(.kind == "rule") |
+    {variant, source_rule, source_label, seed, original_delta}' formulas/reach.json
+jq '.report.input_hash as $hash | .tuning |
+    .input_hash = $hash | .variants["1"].delivery = "push"' \
+    formulas/reach.json > tuning.json
+
+mkdir -p tuned
+"$cost" formula --plans plans.json --evidence evidence.json \
+  --tuning tuning.json --out tuned/reach.json --pipeline tuned.rs
+jq '.serial["1"]' tuned/reach.json
+```
+
+Use the `variant` from the first command, not a rule number or array index. If the baseline used `--profile profile.json`, pass it again. The planner checks `input_hash` and rejects unknown variants or settings for the wrong target. `basis: "pinned"` confirms the override. Run the same application with `CQ_DATALOG_FORMULAS="$PWD/tuned" cargo run`.
+
+| Setting in `variants["1"]` | Effect |
+| --- | --- |
+| `"keep_order": true` | Retain the order recorded in `plans.json`, not the previous optimizer winner |
+| `"delivery": "pull"` or `"push"` | Select how a serial CPU rule delivers rows |
+| `"grain": 64`, `"inline_below": 128` | Set parallel CPU scan grain and inline threshold |
+| `"spread": true`, `"reserve_previous": false` | Control GPU root distribution and reservation from the previous publication |
+
+Remove a pin to let the planner decide again. See the [tuning schema](planning/planners/cost/src/cost/formula/tuning.rs) for all settings.
+
+To compare both builds, use identical inputs and execution conditions, verify their answers and record timings in a [campaign](planning/planners/cost/src/cost/formula/feedback.rs). Hash the exact bytes of each candidate file, including any final newline. `compare` reads those measurements; it does not benchmark the candidates. Pass the baseline first:
+
+```sh
+"$cost" compare --plans plans.json --runs campaign.json \
+  --candidate pipeline.rs --candidate tuned.rs --out chosen.json
+```
+
 ## Where planning happens
 
 SRDatalog decides which rule variants run, which delta drives them and which layouts survive between rounds. [Fork](frontends/datalog/passes/fork/src/lib.rs) records a separate MiniLinq query and pipeline for each rule variant. A pipeline can select a different relational planner or supply checked order advice for that query only. Conflicting advice is rejected, not silently merged.
+
+The [offline planner](planning/planners/cost/src/cost/formula.rs) builds a `pipeline { ... }` program separately from the rules. For example, two delta variants of one recursive rule can use different join orders and [parallel scan policies](planning/planners/cost/src/cost/formula/parallel.rs). Storage and Fork receive the same variant mapping. Changing those choices does not require rewriting the query.
+
+Planner authors compose passes in Rust with MiniLinq's [typed routes and choices](https://github.com/lian-project/mini-linq/blob/dca33858af7714fb18bd94e07051361a1a2ee2a7/compiler/cq-stage/src/route.rs). `Route<A, B, O>` connects input and output languages while retaining the observation `O` the consumer requires. `Choice::or` replaces the first alternative only when both costs are known and the second is cheaper. Shared work such as building one index for several rules must be priced jointly. The selected pipeline runs through the [pass protocol](https://github.com/lian-project/mini-linq/blob/dca33858af7714fb18bd94e07051361a1a2ee2a7/doc/formal/composition.tex) and [Datalog checks](doc/formal/datalog.tex). A low cost is not proof that a rewrite preserves answers.
 
 MiniLinq owns join planning, the reusable cost model, physical operators and GPU storage. SRDatalog owns recursive cost integration, round scheduling, admission and specialized sweep and union/project kernels. A standalone MiniLinq query does not load this engine.
 
