@@ -21,7 +21,7 @@
 //!
 //! The fresh rows (closure minus seeds) are emitted once, sorted in the
 //! relation's canonical packing, for the ordinary publication path.
-use crate::{
+use gpu_relational_runtime::{
     capture::RowSource, Buffer, DeviceRadixRun, PackedField, Pool, RadixLayout, Result, SortedBatch,
     Word,
 };
@@ -63,7 +63,7 @@ fn rows_u32(rows: &dyn RowSource) -> Result<(Vec<u32>, usize)> {
 }
 
 fn trace() -> bool {
-    crate::trace_kernels() || std::env::var_os("GPU_DATALOG_TRACE_ROUNDS").is_some()
+    gpu_relational_runtime::trace_kernels() || std::env::var_os("GPU_DATALOG_TRACE_ROUNDS").is_some()
 }
 
 static DECLINES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -429,14 +429,14 @@ pub fn closure<K: 'static, W: Word + 'static>(
         reached.ptr(), seed_matrix.ptr(), order.ptr(), nodes as u32, ids, blocks as u64,
         words as u32, chunks as u32, counts.ptr(),
     )?;
-    let (starts, total) = crate::interval::exclusive_scan(&pool, &counts, blocks)?;
+    let (starts, total) = gpu_relational_runtime::interval::exclusive_scan(&counts)?;
     let mut readback = [0u64; 1];
     let mut swept = [0u32; 1];
     unsafe {
         cuda_core::simt::memory::memcpy_dtoh_async(readback.as_mut_ptr(), total.cu_deviceptr(), 8, stream.cu_stream())?;
         cuda_core::simt::memory::memcpy_dtoh_async(swept.as_mut_ptr(), passes.cu_deviceptr(), 4, stream.cu_stream())?;
     }
-    crate::record_readback();
+    gpu_relational_runtime::record_readback();
     stream.synchronize()?;
     let fresh = usize::try_from(readback[0])?;
     // SAFETY: emit_write initializes exactly `fresh` rows.
@@ -473,7 +473,7 @@ pub fn closure<K: 'static, W: Word + 'static>(
 pub fn preload(pool: &Pool) -> Result<()> {
     let started = std::time::Instant::now();
     module(pool)?;
-    crate::interval::preload(pool)?;
+    gpu_relational_runtime::interval::preload(pool)?;
     if trace() {
         eprintln!("gpu_datalog_sweep_preload\tms={:.3}", started.elapsed().as_secs_f64() * 1e3);
     }

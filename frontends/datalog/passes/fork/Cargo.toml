@@ -10,7 +10,7 @@ publish = false
 cq-datalog-support.workspace = true
 cq-lang-datalog-storage.workspace = true
 cq-lang-datalog-round.workspace = true
-cq-pipeline = { path = "../../../../compiler/cq-pipeline", version = "0.1.0" }
+cq-pipeline.workspace = true
 cq-stage.workspace = true
 cq-syntax.workspace = true
 proc-macro2.workspace = true

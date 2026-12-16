@@ -11,10 +11,10 @@ publish = false
 planner-calibration = ["cq-storage/planner-calibration"]
 
 [dependencies]
-bench-check = { path = "../../../testkit/bench-check" }
+bench-check.workspace = true
 ahash = "0.8"
 blake3 = { version = "1", features = ["rayon"] }
-cq-storage = { path = "../../../runtime/cq-storage" }
+cq-storage.workspace = true
 hashbrown = { version = "0.14", default-features = false }
 libc = "0.2"
 memchr = "2"

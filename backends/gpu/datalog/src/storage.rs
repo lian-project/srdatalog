@@ -176,7 +176,7 @@ impl Symbols {
     pub fn device_type(&self, column: &cq_syntax::ColumnDecl) -> Type {
         let ty = &column.ty;
         match self.codec(column.logical_type_id) {
-            Some(codec) => syn::parse_quote!(::gpu_datalog_runtime::Symbol<#ty, #codec>),
+            Some(codec) => syn::parse_quote!(::gpu_relational_runtime::Symbol<#ty, #codec>),
             None => ty.clone(),
         }
     }
@@ -291,13 +291,13 @@ fn alias_type<'a>(kind: &str, types: impl IntoIterator<Item = &'a Type>) -> Type
 pub(crate) fn word_definition<'a>(types: impl IntoIterator<Item = &'a Type>) -> syn::Result<Type> {
     let types: Vec<_> = types.into_iter().collect();
     let lanes = quote!({
-        let bits = 0usize #(+ <#types as ::gpu_datalog_runtime::Scalar>::COLUMN.bits() as usize)*;
+        let bits = 0usize #(+ <#types as ::gpu_relational_runtime::Scalar>::COLUMN.bits() as usize)*;
         let lanes = bits.div_ceil(64);
         if lanes == 0 { 1 } else { lanes }
     });
-    syn::parse2(quote!(<::gpu_datalog_runtime::pack::WordWidth<
+    syn::parse2(quote!(<::gpu_relational_runtime::pack::WordWidth<
         #lanes, { (#lanes) <= 2 }
-    > as ::gpu_datalog_runtime::pack::NativeWord>::Word))
+    > as ::gpu_relational_runtime::pack::NativeWord>::Word))
 }
 
 /// Ordinary complete-row key index in its recorded physical column order.
@@ -308,7 +308,7 @@ pub fn layout_type(types: &[&Type]) -> Type {
 /// Layout aliases also keep repeated providers and initializers compact.
 pub(crate) fn layout_definition(types: &[&Type]) -> Type {
     let word = word_type(types.iter().copied()).expect("scalar word quotation");
-    syn::parse_quote!(::gpu_datalog_runtime::RadixLayout<(#(#types,)*), (), #word, u64, ()>)
+    syn::parse_quote!(::gpu_relational_runtime::RadixLayout<(#(#types,)*), (), #word, u64, ()>)
 }
 
 /// The device layout token covers maintained layouts and relation-order views.
@@ -418,14 +418,14 @@ fn default_layout(types: &[&Type], key: usize) -> (Provider, Hasher, LayoutProto
 fn empty_view(provider: &Type, ratio: usize, radix_bits: u32, merge_tile_rows: u32, block_threads: u32) -> Expr {
     syn::parse_quote!(<#provider>::empty(
         __cq_gpu_pool.clone(), <#provider>::derive_packing()?,
-        ::gpu_datalog_runtime::RadixRunParams {
+        ::gpu_relational_runtime::RadixRunParams {
             ratio: #ratio, radix_bits: #radix_bits,
             merge_tile_rows: #merge_tile_rows, block_threads: #block_threads
         }, __cq_gpu_active_bits)?)
 }
 
 pub(crate) fn active_bits(types: &[&Type]) -> Expr {
-    syn::parse_quote!(0u32 #(+ <#types as ::gpu_datalog_runtime::Scalar>::COLUMN.bits())*)
+    syn::parse_quote!(0u32 #(+ <#types as ::gpu_relational_runtime::Scalar>::COLUMN.bits())*)
 }
 
 /// A full-key set in recorded physical order, with encoded-prefix reads.
@@ -437,14 +437,14 @@ fn device_state(provider: Type, input: InputSchema, ratio: usize) -> syn::Result
         .collect::<Vec<_>>();
     let word = word_type(types.iter().copied())?;
     let active_bits = active_bits(&types);
-    let state: Type = syn::parse_quote!(::gpu_datalog_runtime::DeviceRadixRun<#word, u64, ()>);
+    let state: Type = syn::parse_quote!(::gpu_relational_runtime::DeviceRadixRun<#word, u64, ()>);
     let radix_bits = 16u32;
     let (merge_tile_rows, block_threads, permutation_threads) = (32u32, 256u32, 256u32);
     Ok(DeviceState {
         token: Ident::new(RADIX_RELATION, proc_macro2::Span::call_site()),
         input,
         packing: syn::parse_quote!(<#provider>::derive_packing()?),
-        state_init: syn::parse_quote!(<#state>::new_set(__cq_gpu_pool.clone(), ::gpu_datalog_runtime::RadixRunParams {
+        state_init: syn::parse_quote!(<#state>::new_set(__cq_gpu_pool.clone(), ::gpu_relational_runtime::RadixRunParams {
             ratio: #ratio, radix_bits: #radix_bits, merge_tile_rows: #merge_tile_rows, block_threads: #block_threads
         }, #active_bits)?),
         init: syn::parse_quote!(<#provider>::publish(&__cq_gpu_state, __cq_gpu_packing.clone())?),
@@ -475,15 +475,15 @@ fn device_relation(input: InputSchema) -> syn::Result<DeviceRelation> {
         .collect::<Vec<_>>();
     let columns = types
         .iter()
-        .map(|ty| quote!(<#ty as ::gpu_datalog_runtime::Scalar>::COLUMN));
+        .map(|ty| quote!(<#ty as ::gpu_relational_runtime::Scalar>::COLUMN));
     let relation = DeviceRelation {
         ratio: None,
         word: word_type(types.iter().copied())?,
-        packing: syn::parse_quote!(::gpu_datalog_runtime::Packing::with_columns(&[#(#columns),*])?),
-        candidates: syn::parse_quote!(::std::vec::Vec<::gpu_datalog_runtime::CandidateBatch>),
+        packing: syn::parse_quote!(::gpu_relational_runtime::Packing::with_columns(&[#(#columns),*])?),
+        candidates: syn::parse_quote!(::std::vec::Vec<::gpu_relational_runtime::CandidateBatch>),
         candidates_init: syn::parse_quote!(::std::vec::Vec::new()),
-        arena: syn::parse_quote!(::gpu_datalog_runtime::CandidateArena),
-        arena_init: syn::parse_quote!(::gpu_datalog_runtime::CandidateArena::new(
+        arena: syn::parse_quote!(::gpu_relational_runtime::CandidateArena),
+        arena_init: syn::parse_quote!(::gpu_relational_runtime::CandidateArena::new(
             __cq_gpu_pool.clone()
         )),
         next: syn::parse_quote!(fresh_run),
@@ -957,17 +957,17 @@ pub fn check_device(program: &Program) -> syn::Result<()> {
             .collect::<Vec<_>>();
         let columns = types
             .iter()
-            .map(|ty| quote!(<#ty as ::gpu_datalog_runtime::Scalar>::COLUMN));
+            .map(|ty| quote!(<#ty as ::gpu_relational_runtime::Scalar>::COLUMN));
         ensure(
             relation.word == word_type(types.iter().copied())?
                 && relation.packing
-                    == syn::parse_quote!(::gpu_datalog_runtime::Packing::with_columns(&[#(#columns),*])?)
+                    == syn::parse_quote!(::gpu_relational_runtime::Packing::with_columns(&[#(#columns),*])?)
                 && relation.candidates
-                    == syn::parse_quote!(::std::vec::Vec<::gpu_datalog_runtime::CandidateBatch>)
+                    == syn::parse_quote!(::std::vec::Vec<::gpu_relational_runtime::CandidateBatch>)
                 && relation.candidates_init == syn::parse_quote!(::std::vec::Vec::new())
-                && relation.arena == syn::parse_quote!(::gpu_datalog_runtime::CandidateArena)
+                && relation.arena == syn::parse_quote!(::gpu_relational_runtime::CandidateArena)
                 && relation.arena_init
-                    == syn::parse_quote!(::gpu_datalog_runtime::CandidateArena::new(
+                    == syn::parse_quote!(::gpu_relational_runtime::CandidateArena::new(
                         __cq_gpu_pool.clone()
                     ))
                 && relation.next == "fresh_run",
@@ -1235,7 +1235,7 @@ fn check_state(record: &DeviceState, advice_ratio: usize, program: &Program) -> 
     let active_bits = &record.active_bits;
     ensure(
         *active_bits == self::active_bits(&types)
-            || *active_bits == syn::parse_quote!(<#word as ::gpu_datalog_runtime::Word>::BITS),
+            || *active_bits == syn::parse_quote!(<#word as ::gpu_relational_runtime::Word>::BITS),
         program,
         "active radix window must cover the complete declared codec widths",
     )?;
@@ -1244,10 +1244,10 @@ fn check_state(record: &DeviceState, advice_ratio: usize, program: &Program) -> 
     ensure(
         *provider == layout_type(&types)
             && *word == word_type(types.iter().copied())?
-            && *state == syn::parse_quote!(::gpu_datalog_runtime::DeviceRadixRun<#word, u64, ()>)
+            && *state == syn::parse_quote!(::gpu_relational_runtime::DeviceRadixRun<#word, u64, ()>)
             && record.packing == syn::parse_quote!(<#provider>::derive_packing()?)
             && record.state_init
-                == syn::parse_quote!(<#state>::new_set(__cq_gpu_pool.clone(), ::gpu_datalog_runtime::RadixRunParams {
+                == syn::parse_quote!(<#state>::new_set(__cq_gpu_pool.clone(), ::gpu_relational_runtime::RadixRunParams {
             ratio: #ratio, radix_bits: #radix_bits, merge_tile_rows: #merge_tile_rows, block_threads: #block_threads
         }, #active_bits)?) && record.init
             == syn::parse_quote!(<#provider>::publish(&__cq_gpu_state, __cq_gpu_packing.clone())?),
@@ -1628,13 +1628,13 @@ mod tests {
         let target = compile_with(&source, quote!(symbols(String => TextCodec))).unwrap();
         assert!(compile_with(&source, quote!(symbols(String => A, String => B))).is_err());
         assert_eq!(source.incremental, target.incremental);
-        let ty: Type = syn::parse_quote!(::gpu_datalog_runtime::Symbol<String, TextCodec>);
+        let ty: Type = syn::parse_quote!(::gpu_relational_runtime::Symbol<String, TextCodec>);
         let word = word_type([&ty, &ty]).unwrap();
         let device = target.device.as_ref().unwrap();
         assert_eq!(
             device.layouts[target.providers[0].canonical.expect("WF-DL-Storage: a non-view relation has a canonical layout")].state,
             syn::parse_quote!(
-                ::gpu_datalog_runtime::DeviceRadixRun<#word, u64, ()>
+                ::gpu_relational_runtime::DeviceRadixRun<#word, u64, ()>
             )
         );
         assert_eq!(device.relations[0].word, word);
@@ -1833,7 +1833,7 @@ mod tests {
         let ty: Type = syn::parse_quote!(MyScalar);
         let word = word_definition([&ty]).unwrap();
         let text = quote!(#word).to_string();
-        assert!(text.contains("< MyScalar as :: gpu_datalog_runtime :: Scalar > :: COLUMN"));
+        assert!(text.contains("< MyScalar as :: gpu_relational_runtime :: Scalar > :: COLUMN"));
         assert!(text.contains("NativeWord"));
     }
 
@@ -1846,11 +1846,11 @@ mod tests {
         let word = word_type(types.iter().copied()).unwrap();
         assert_eq!(
             layout_definition(&types),
-            syn::parse_quote!(::gpu_datalog_runtime::RadixLayout<(i16, u32,), (), #word, u64, ()>)
+            syn::parse_quote!(::gpu_relational_runtime::RadixLayout<(i16, u32,), (), #word, u64, ()>)
         );
         assert_eq!(
             layout_definition(&[]),
-            syn::parse_quote!(::gpu_datalog_runtime::RadixLayout<(), (), #empty, u64, ()>)
+            syn::parse_quote!(::gpu_relational_runtime::RadixLayout<(), (), #empty, u64, ()>)
         );
     }
 
@@ -1884,7 +1884,7 @@ mod tests {
         let device = target.device.as_ref().unwrap();
         assert_eq!(
             device.layouts[idb.canonical.expect("WF-DL-Storage: a non-view relation has a canonical layout")].state,
-            syn::parse_quote!(::gpu_datalog_runtime::DeviceRadixRun<#word, u64, ()>)
+            syn::parse_quote!(::gpu_relational_runtime::DeviceRadixRun<#word, u64, ()>)
         );
         assert_eq!(device.layouts.len(), target.layouts.len());
         assert_eq!(device.delta_layouts.len(), target.delta_layouts.len());
@@ -2071,7 +2071,7 @@ mod tests {
         let active_bits = &record.active_bits;
         record.state_init = syn::parse_quote!(<#state>::new_set(
             __cq_gpu_pool.clone(),
-            ::gpu_datalog_runtime::RadixRunParams {
+            ::gpu_relational_runtime::RadixRunParams {
                 ratio: #ratio, radix_bits: #radix_bits,
                 merge_tile_rows: #merge_tile_rows, block_threads: #block_threads
             }, #active_bits
@@ -2090,7 +2090,7 @@ mod tests {
             .chain(&mut device.delta_layouts).chain(&mut device.negations)
         {
             let word = &record.word;
-            record.active_bits = syn::parse_quote!(<#word as ::gpu_datalog_runtime::Word>::BITS);
+            record.active_bits = syn::parse_quote!(<#word as ::gpu_relational_runtime::Word>::BITS);
             refresh_state_initializers(record);
         }
         check(&source, &target).unwrap();
@@ -2277,7 +2277,7 @@ mod tests {
         let mut wrong_width = target.clone();
         let canonical = wrong_width.providers[0].canonical.expect("WF-DL-Storage: a non-view relation has a canonical layout");
         wrong_width.device.as_mut().unwrap().layouts[canonical].state =
-            syn::parse_quote!(::gpu_datalog_runtime::DeviceRadixRun<u128, u64, ()>);
+            syn::parse_quote!(::gpu_relational_runtime::DeviceRadixRun<u128, u64, ()>);
         assert!(check(&source, &wrong_width).is_err());
         let records: &[fn(&mut DeviceStorage)] = &[
             |d| d.providers.clear(),
@@ -2403,7 +2403,7 @@ mod tests {
         let device = target.device.as_ref().unwrap();
         assert_eq!(
             device.layouts[target.providers[0].canonical.expect("WF-DL-Storage: a non-view relation has a canonical layout")].state,
-            syn::parse_quote!(::gpu_datalog_runtime::DeviceRadixRun<#word, u64, ()>)
+            syn::parse_quote!(::gpu_relational_runtime::DeviceRadixRun<#word, u64, ()>)
         );
         assert_eq!(device.layouts[target.providers[2].canonical.expect("WF-DL-Storage: a non-view relation has a canonical layout")].word, word);
         let layout = layout_type(&[&ty, &ty]);

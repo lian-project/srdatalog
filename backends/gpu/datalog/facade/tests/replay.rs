@@ -5,7 +5,7 @@
 //! whole hole on the unchanged snapshot. Outputs are compared against a CPU
 //! evaluation of the same words; dictionary occupancy and inserts must equal
 //! a single evaluation's.
-use gpu_datalog_runtime::word::DeviceDictionary;
+use gpu_relational_runtime::word::DeviceDictionary;
 use std::collections::BTreeSet;
 
 const BASE: u64 = 1 << 40;
@@ -30,7 +30,7 @@ fn evaluate(starts: u64, limit: u64) -> Answer {
     // Never a child: the closed constraint operand is checked on every candidate.
     struct Consts { skip: u32 }
     let consts = Consts { skip: code(5) };
-    let pool = gpu_datalog_runtime::thread_pool().expect("GPU pool");
+    let pool = gpu_relational_runtime::thread_pool().expect("GPU pool");
     let resident = DeviceDictionary::upload(pool, &words).expect("dictionary upload");
     let device_words = resident.handle();
     let (reach, inner, leaves) = cq_datalog::datalog! {

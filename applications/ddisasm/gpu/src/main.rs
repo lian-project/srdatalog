@@ -25,7 +25,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let expected = mini_engine::run(input);
         (expected, start.elapsed())
     });
-    let _pool = gpu_datalog_runtime::thread_pool()?;
+    let _pool = gpu_relational_runtime::thread_pool()?;
     let start = Instant::now();
     let mut actual = ddisasm_gpu::run(facts)?;
     let elapsed = start.elapsed();

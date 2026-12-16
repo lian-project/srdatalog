@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 struct TestSymbol(u16);
 
 struct TestCodec;
-impl gpu_datalog_runtime::SymbolCodec<TestSymbol> for TestCodec {
+impl gpu_relational_runtime::SymbolCodec<TestSymbol> for TestCodec {
     fn code(value: &TestSymbol) -> u32 {
         0x1_0000 + u32::from(value.0)
     }

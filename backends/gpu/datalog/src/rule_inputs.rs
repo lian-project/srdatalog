@@ -252,7 +252,7 @@ impl Inputs {
             // in the same hygiene context as their declarations.
             let span = proc_macro2::Span::call_site().located_at(value.span());
             let check = quote_spanned!(span=> require_exact(v););
-            let code = codec.as_ref().map(|c| quote!(<#c as ::gpu_datalog_runtime::SymbolCodec<#ty>>::code(&v),));
+            let code = codec.as_ref().map(|c| quote!(<#c as ::gpu_relational_runtime::SymbolCodec<#ty>>::code(&v),));
             quote! { let #name = {
                 // Infer the actual place type before checking it. In particular
                 // don't coerce &Wrapper to &DeviceWords to satisfy the witness.
@@ -447,7 +447,7 @@ impl Scope<'_> {
                 if let Some((input, out)) = word {
                     let (input, out) = (input?, out?);
                     if !self.external(&m.receiver) { return Err(error(self.label, &*e, "expected a closed DeviceWords handle")); }
-                    let ty: Type = parse_quote!(::gpu_datalog_runtime::word::DeviceWords);
+                    let ty: Type = parse_quote!(::gpu_relational_runtime::word::DeviceWords);
                     let slot = self.slot(&m.receiver, &Carrier::identity(ty.clone()), &*m);
                     if !self.expr(&mut m.args[0], Some(&Carrier::identity(input)))?.row {
                         return Err(error(self.label, &*e, "DeviceWords operation has no device row dependency"));
@@ -523,7 +523,7 @@ mod tests {
         });
         inputs.lower(&mut q).unwrap();
         assert_eq!(inputs.slots.len(), 1);
-        assert_eq!(inputs.slots[0].carrier.ty, parse_quote!(::gpu_datalog_runtime::word::DeviceWords));
+        assert_eq!(inputs.slots[0].carrier.ty, parse_quote!(::gpu_relational_runtime::word::DeviceWords));
         let body = q.query.to_token_stream().to_string();
         assert!(body.contains("DeviceWords > :: dec_u") && body.contains("DeviceWords > :: intern_u"), "{body}");
         assert!(body.contains("Ord > :: max") && body.contains("u64 :: wrapping_add"), "{body}");
@@ -605,7 +605,7 @@ mod tests {
         inputs.lower(&mut q).unwrap(); // a generated hole, not the diagnostic's origin
         let setup = inputs.setup();
         let fixture = quote! {
-            extern crate self as gpu_datalog_runtime;
+            extern crate self as gpu_relational_runtime;
             pub mod word { #[derive(Clone, Copy)] pub struct DeviceWords; }
             #[derive(Clone, Copy)] struct Foo;
             impl Foo { fn intern_u(&self, _: u64) -> u32 { 0 } }

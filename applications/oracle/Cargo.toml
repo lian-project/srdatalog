@@ -19,13 +19,14 @@ oracle-shared = { path = "shared" }
 oracle-mini = { path = "engines/mini", optional = true }
 oracle-mini-keyed = { path = "engines/mini-keyed", optional = true }
 oracle-ascent = { path = "engines/ascent", optional = true }
-cq-storage = { path = "../../runtime/cq-storage" }
-cq-testkit = { version = "0.1.0", path = "../../testkit/cq-testkit", features = ["golden"] }
+cq-storage.workspace = true
+cq-testkit = { workspace = true, features = ["golden"] }
 
 [dev-dependencies]
+toml = "0.9"
 ascent = { version = "0.8", default-features = false }
 cq-datalog = { path = "../../frontends/datalog/facade/cq-datalog" }
-mini-linq = { path = "../../distributions/mini-linq" }
-cq-load = { path = "../../io/cq-load" }
+mini-linq.workspace = true
+cq-load.workspace = true
 cq-datalog-testkit = { path = "../../frontends/datalog/testkit" }
 cq-datalog-test-passes = { path = "../../frontends/datalog/test-passes" }

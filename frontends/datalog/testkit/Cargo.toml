@@ -5,4 +5,4 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-cq-testkit = { version = "0.1.0", path = "../../../testkit/cq-testkit" }
+cq-testkit.workspace = true

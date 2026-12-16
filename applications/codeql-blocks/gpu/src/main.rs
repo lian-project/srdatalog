@@ -33,7 +33,7 @@ fn main() -> Result<()> {
         graph.bodies.len(),
         graph.handlers.len()
     );
-    let _pool = gpu_datalog_runtime::thread_pool()?;
+    let _pool = gpu_relational_runtime::thread_pool()?;
     for rep in 0..count.get() {
         for &(name, run) in &plans {
             eprintln!("plan\t{name}\t{rep}");

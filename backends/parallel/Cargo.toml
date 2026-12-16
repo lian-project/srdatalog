@@ -19,7 +19,7 @@ fixpoint-timing = ["cq-datalog-rayon-print/fixpoint-timing"]
 planner-calibration = ["cq-datalog/planner-calibration", "cq-storage/planner-calibration", "cq-datalog-rayon-print/planner-calibration"]
 
 [dependencies]
-cq-stage = { version = "0.1.0", path = "../../compiler/cq-stage" }
+cq-stage.workspace = true
 cq-lang-datalog-round = { path = "../../frontends/datalog/languages/dl-round" }
 cq-datalog-partition = { path = "partition" }
 cq-datalog-rayon-print = { path = "print" }
@@ -30,8 +30,8 @@ cq-datalog-schedule = { path = "../../frontends/datalog/passes/schedule" }
 cq-datalog-hasher = { path = "../../frontends/datalog/passes/hasher" }
 cq-datalog-parallel-runtime = { path = "runtime" }
 cq-datalog = { path = "../../frontends/datalog/facade/cq-datalog" }
-mini-linq = { version = "0.1.0", path = "../../distributions/mini-linq" }
-cq-storage = { version = "0.1.0", path = "../../runtime/cq-storage" }
+mini-linq.workspace = true
+cq-storage.workspace = true
 ascent = { version = "0.8", default-features = false, features = ["par"] }
 rayon = "1"
 cq-datalog-testkit = { path = "../../frontends/datalog/testkit" }

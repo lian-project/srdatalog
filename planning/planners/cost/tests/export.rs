@@ -306,7 +306,7 @@ fn export_command_publishes_one_checked_input() {
 #[test]
 fn declared_dataset_identity_and_aliases_survive_authored_order() {
     // Local fixture mirrors runtime/cq-evidence/tests/fixtures for external consumers.
-    let json = include_str!("../../model/tests/fixtures/planner-evidence.json");
+    let json = include_str!("fixtures/planner-evidence.json");
     let document = cq_evidence::parse_json(json).unwrap();
     let attachment = quote::quote! {
         declared_evidence #json { R = "R" full [x = "a", y = "b"]; }
@@ -481,7 +481,7 @@ fn guarded_holes_map_occurrences_past_removed_guards() {
 #[test]
 fn a_filtered_input_view_exports_its_frozen_evidence() {
     let mut facts: serde_json::Value =
-        serde_json::from_str(include_str!("../../model/tests/fixtures/planner-evidence.json")).unwrap();
+        serde_json::from_str(include_str!("fixtures/planner-evidence.json")).unwrap();
     facts["relations"]["R"]["scope"] = "frozen".into();
     let json = serde_json::to_string(&facts).unwrap();
     let src = quote::quote! {

@@ -29,8 +29,8 @@
 //! validates a bounded attempt before any candidate prefix is published.
 //! The candidate multiset is the generated plan's.
 use cuda_device::device;
-use gpu_datalog_runtime::radix_run::device::{decode_key, encode_prefix, interval, run};
-use gpu_datalog_runtime::{Buffer, CandidateArena, CandidateBatch, Packing, RadixLayout, RadixLayoutView, Scalar, Word};
+use gpu_relational_runtime::radix_run::device::{decode_key, encode_prefix, interval, run};
+use gpu_relational_runtime::{Buffer, CandidateArena, CandidateBatch, Packing, RadixLayout, RadixLayoutView, Scalar, Word};
 
 /// Inclusive key bounds of the one-field prefix `a`.
 #[device]
@@ -475,7 +475,7 @@ thread_local! {
 }
 
 /// Blocks for `work` threads, at most the kernel's resident blocks.
-fn grid(function: &cuda_core::CudaFunction, work: usize) -> gpu_datalog_runtime::Result<u32> {
+fn grid(function: &cuda_core::CudaFunction, work: usize) -> gpu_relational_runtime::Result<u32> {
     let resident = cq_gpu_runtime::launch_grid_for_kernel(function, usize::MAX, 256, 0)?;
     Ok((work.div_ceil(256) as u32).clamp(1, resident))
 }
@@ -507,14 +507,14 @@ where
     // The printer binds inputs by the descriptions declared in lib.rs; this
     // catches drift between that list and this function's parameter order.
     assert_eq!(reads, &READS[..], "VPT_LoadArray@3: lib.rs manual(...) reads differ from this function's parameters");
-    (|| -> gpu_datalog_runtime::Result<CandidateBatch> {
+    (|| -> gpu_relational_runtime::Result<CandidateBatch> {
         let pool = arena.pool().clone();
         let packing = Packing::with_columns(&[<u32 as Scalar>::COLUMN, <u32 as Scalar>::COLUMN])?;
         let owners = vec![
             delta.owner(), hat.owner(), reachable.owner(), component.owner(),
             supertype.owner(), var_type.owner(), load.owner(), points.owner(),
         ];
-        MODULE.with(|cache| -> gpu_datalog_runtime::Result<CandidateBatch> {
+        MODULE.with(|cache| -> gpu_relational_runtime::Result<CandidateBatch> {
             let mut cache = cache.borrow_mut();
             if cache.as_ref().is_none_or(|(context, _)| !std::sync::Arc::ptr_eq(context, pool.context())) {
                 *cache = Some((pool.context().clone(), unsafe { kernels::load(pool.context())? }));
@@ -551,7 +551,7 @@ fn resident_attempt<WD: Word + 'static, WH: Word + 'static, WC: Word + 'static, 
     points_len: usize, runs: usize, delta: RadixLayoutView<WD, u64>, hat: RadixLayoutView<WH, u64>,
     component: RadixLayoutView<WC, u64>, reachable: RadixLayoutView<WR, u64>, supertype: RadixLayoutView<WS, u64>,
     var_type: RadixLayoutView<WT, u64>, load: RadixLayoutView<WL, u64>, points: RadixLayoutView<WV, u64>,
-) -> gpu_datalog_runtime::Result<(gpu_datalog_runtime::CandidateLease, usize)> {
+) -> gpu_relational_runtime::Result<(gpu_relational_runtime::CandidateLease, usize)> {
     use cuda_core::LaunchConfig1D;
     let pool = arena.pool().clone();
     let stream = pool.stream();
@@ -603,7 +603,7 @@ fn resident_attempt<WD: Word + 'static, WH: Word + 'static, WC: Word + 'static, 
             )?;
 
             let status = meta.to_host()?;
-            gpu_datalog_runtime::record_readback();
+            gpu_relational_runtime::record_readback();
             if status[FAILED] != 0 || status[0] > u32::MAX as u64 || status[GROUP_COUNT] > u32::MAX as u64 {
                 return Err("manual group or candidate count exceeds u32 positions".into());
             }
@@ -636,7 +636,7 @@ fn resident_attempt<WD: Word + 'static, WH: Word + 'static, WC: Word + 'static, 
                 )?;
             }
             PAIRS.set(pairs_found);
-            if gpu_datalog_runtime::trace_kernels() {
+            if gpu_relational_runtime::trace_kernels() {
                 eprintln!("gpu_manual_hole\trule=VPT_LoadArray@3\tdelta={delta_len}\tgroups={groups_found}\tscanned={}\tpairs={pairs_found}\tcandidates={candidates}", status[SCANNED]);
             }
             return Ok((lease, candidates));

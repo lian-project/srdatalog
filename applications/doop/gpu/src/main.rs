@@ -16,9 +16,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // setup / fixpoint / output split.
     let load = Instant::now();
     if gpu_only {
-        gpu_datalog_runtime::phases::preparation_since(load);
+        gpu_relational_runtime::phases::preparation_since(load);
     }
-    let gpu_facts = gpu_datalog_runtime::load_during_init(|| {
+    let gpu_facts = gpu_relational_runtime::load_during_init(|| {
         let facts = doop_shared::Facts::load_for_gpu(&directory)?;
         eprintln!("load_seconds\t{:.6}", load.elapsed().as_secs_f64());
         std::io::Result::Ok(facts)

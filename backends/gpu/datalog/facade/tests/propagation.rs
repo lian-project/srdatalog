@@ -62,7 +62,7 @@ fn resident_edges_follow_the_database_not_the_call_site() {
     // Same shape, different rows. Each pass changes the frontier, including
     // empty then nonempty. Both directions require distinct physical orders.
     for edges in [vec![(2u32, 3u32), (1, 2), (2, 3)], vec![(1, 3), (2, 1), (1, 3)]] {
-        let graph = gpu_datalog_runtime::ResidentInput::new(&edges);
+        let graph = gpu_relational_runtime::ResidentInput::new(&edges);
         for seeds in [vec![(1u32,)], vec![], vec![(2,)], vec![(3,)]] {
             let mut actual = cq_datalog::datalog! {
                 pipeline {

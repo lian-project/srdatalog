@@ -10,7 +10,7 @@ publish = false
 planner-calibration = ["dep:cq-storage", "cq-storage/planner-calibration", "dep:cq-load", "cq-load/planner-calibration"]
 
 [dependencies]
-cq-cost-model = { path = "../model", version = "0.1.0" }
+cq-cost-model.workspace = true
 cq-syntax.workspace = true
 cq-evidence.workspace = true
 cq-lang-cq.workspace = true
@@ -19,8 +19,8 @@ cq-planning.workspace = true
 cq-lang-datalog-round.workspace = true
 cq-datalog-configuration.workspace = true
 cq-stage.workspace = true
-cq-pipeline = { path = "../../../compiler/cq-pipeline" }
-cq-lang-gpu = { path = "../../../backends/gpu/sequence/ir" }
+cq-pipeline.workspace = true
+cq-lang-gpu.workspace = true
 cq-datalog-fork.workspace = true
 cq-datalog-partition = { path = "../../../backends/parallel/partition" }
 cq-datalog-incremental.workspace = true

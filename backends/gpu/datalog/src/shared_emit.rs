@@ -16,11 +16,11 @@ fn reads(atoms: &[Atom], base: usize) -> (Vec<TokenStream>,TokenStream,TokenStre
         let src = dir(base + offset);
         let w = format_ident!("W{}",base+offset);
         params.push(match a.access {
-            Access::Hash => quote!(#src: ::gpu_datalog_runtime::shared_prefix::Directory),
+            Access::Hash => quote!(#src: ::gpu_relational_runtime::shared_prefix::Directory),
             _ => {
                 words.push(&a.word);
-                bounds.push(quote!(#w: ::gpu_datalog_runtime::Word + Copy));
-                quote!(#src: ::gpu_datalog_runtime::RadixLayoutView<#w,u64>)
+                bounds.push(quote!(#w: ::gpu_relational_runtime::Word + Copy));
+                quote!(#src: ::gpu_relational_runtime::RadixLayoutView<#w,u64>)
             }
         });
     }
@@ -155,7 +155,7 @@ pub(crate) fn lower(group: &RoundShared, heads: &std::collections::BTreeSet<usiz
             let (low,high,fits) = encode_prefix(src1,values.as_ptr(),#nk1);
             if fits { let mut r = 0; while r < src1.keys.run_count {
                 let (mut row,end) = interval(run(src1.keys,r),low,high);
-                let bits = ::gpu_datalog_runtime::shared_prefix::SPLIT_RANK_BITS;
+                let bits = ::gpu_relational_runtime::shared_prefix::SPLIT_RANK_BITS;
                 let mask = (1u64 << bits) - 1;
                 while can_reserve && end - row > 8 {
                     let count = DeviceAtomicU64::from_ptr(dcount);
@@ -181,7 +181,7 @@ pub(crate) fn lower(group: &RoundShared, heads: &std::collections::BTreeSet<usiz
         let body_a = loops(&sp[..1],0,emit);
         let body_b = quote! {
             let packed = *dcount;
-            let bits = ::gpu_datalog_runtime::shared_prefix::SPLIT_RANK_BITS;
+            let bits = ::gpu_relational_runtime::shared_prefix::SPLIT_RANK_BITS;
             let held = (packed >> bits).min(dcap);
             if held != 0 {
                 let n = if held == dcap { *dstart.add(dcap as usize) } else { packed & ((1u64 << bits) - 1) };
@@ -216,7 +216,7 @@ pub(crate) fn lower(group: &RoundShared, heads: &std::collections::BTreeSet<usiz
         if a.access == Access::Hash {
             let slot = format_ident!("__cq_round_shared_index_{id}_{i}");
             let keys = a.keys as u32;
-            defs.extend(quote!(let mut #slot = ::gpu_datalog_runtime::shared_prefix::IndexSlot::default();));
+            defs.extend(quote!(let mut #slot = ::gpu_relational_runtime::shared_prefix::IndexSlot::default();));
             prepare.extend(quote!(let #arg = #slot.get(&#directories, &__cq_gpu_pool, &#host, #keys)?;));
         } else {
             prepare.extend(quote!(let #arg = #host.view_on(&__cq_gpu_pool)?;));
@@ -241,7 +241,7 @@ pub(crate) fn lower(group: &RoundShared, heads: &std::collections::BTreeSet<usiz
             let launch = |kernel: &Ident| {
                 let prepare = format_ident!("prepare_{kernel}");
                 quote! {
-                    #instance.#kernel(__cq_gpu_pool.stream(), &#instance.#prepare #prefix_words (::gpu_datalog_runtime::shared_prefix::grid(#root.len()))?,
+                    #instance.#kernel(__cq_gpu_pool.stream(), &#instance.#prepare #prefix_words (::gpu_relational_runtime::shared_prefix::grid(#root.len()))?,
                         #(#prefix_inputs,)* out,cap,cursor)?;
                     Ok(())
                 }
@@ -255,14 +255,14 @@ pub(crate) fn lower(group: &RoundShared, heads: &std::collections::BTreeSet<usiz
             let rest = &prefix_inputs[2..];
             let launch = quote! {{
                     let __split_view = #host1.view_on(&__cq_gpu_pool)?;
-                    let __dcap = ::gpu_datalog_runtime::shared_prefix::SPLIT_DESCRIPTORS;
-                    let __chunk_limit = ::gpu_datalog_runtime::shared_prefix::split_chunk_limit(#root.len());
-                    let __desc = ::gpu_datalog_runtime::Buffer::<u32>::uninitialized(__cq_gpu_pool.clone(), __dcap * #words)?;
-                    let __dstart = ::gpu_datalog_runtime::Buffer::<u64>::uninitialized(__cq_gpu_pool.clone(), __dcap + 1)?;
-                    let __dcount = ::gpu_datalog_runtime::Buffer::<u64>::zeroed(__cq_gpu_pool.clone(), 1)?;
-                    #instance.#split_a(__cq_gpu_pool.stream(), &#instance.#prepare_a #words_a (::gpu_datalog_runtime::shared_prefix::grid(#root.len()))?,
+                    let __dcap = ::gpu_relational_runtime::shared_prefix::SPLIT_DESCRIPTORS;
+                    let __chunk_limit = ::gpu_relational_runtime::shared_prefix::split_chunk_limit(#root.len());
+                    let __desc = ::gpu_relational_runtime::Buffer::<u32>::uninitialized(__cq_gpu_pool.clone(), __dcap * #words)?;
+                    let __dstart = ::gpu_relational_runtime::Buffer::<u64>::uninitialized(__cq_gpu_pool.clone(), __dcap + 1)?;
+                    let __dcount = ::gpu_relational_runtime::Buffer::<u64>::zeroed(__cq_gpu_pool.clone(), 1)?;
+                    #instance.#split_a(__cq_gpu_pool.stream(), &#instance.#prepare_a #words_a (::gpu_relational_runtime::shared_prefix::grid(#root.len()))?,
                         #first, __split_view, #(#rest,)* __desc.ptr(), __dstart.ptr(), __dcount.ptr(), __dcap as u64, __chunk_limit, out, cap, cursor)?;
-                    #instance.#split_b(__cq_gpu_pool.stream(), &#instance.#prepare_b #words_b (::gpu_datalog_runtime::shared_prefix::spread_grid())?,
+                    #instance.#split_b(__cq_gpu_pool.stream(), &#instance.#prepare_b #words_b (::gpu_relational_runtime::shared_prefix::spread_grid())?,
                         __split_view, #(#rest,)* __desc.ptr(), __dstart.ptr(), __dcount.ptr(), __dcap as u64, out, cap, cursor)?;
                     Ok(())
             }};
@@ -274,7 +274,7 @@ pub(crate) fn lower(group: &RoundShared, heads: &std::collections::BTreeSet<usiz
             #width, #root.len(), &mut #hint, |out,cap,cursor| { #checked_call })?; }
     });
     epoch.observe.extend(quote!(#pending.observe(&__cq_gpu_words, #prefix_slot, &mut #hint)?;));
-    let mut attempts = quote!(let mut #pending = ::gpu_datalog_runtime::shared_prefix::WitnessAttempt::default(););
+    let mut attempts = quote!(let mut #pending = ::gpu_relational_runtime::shared_prefix::WitnessAttempt::default(););
     for sink in &group.sinks {
         let direct = sink.suffix.is_empty();
         let (params,bounds,words) = reads(&sink.suffix,next);
@@ -317,12 +317,12 @@ pub(crate) fn lower(group: &RoundShared, heads: &std::collections::BTreeSet<usiz
             epoch.slots += 1;
             quote!(Some(#offset))
         };
-        attempts.extend(quote!(let mut #sink_attempt = ::gpu_datalog_runtime::shared_prefix::ProjectionAttempt::default();));
+        attempts.extend(quote!(let mut #sink_attempt = ::gpu_relational_runtime::shared_prefix::ProjectionAttempt::default();));
         epoch.outputs.insert(hole,sink_attempt.clone());
         epoch.submit.extend(quote! {
             unsafe { #sink_attempt.launch(#arena.hole(#hole), &#packing, __cq_gpu_shared_cursors,
                 &#pending, #prefix_slot, #suffix_slot, |rows,extent,count,out,cap,cursor| {
-                    #instance.#gated(__cq_gpu_pool.stream(), &#instance.#gated_prepare #words (::gpu_datalog_runtime::shared_prefix::grid(extent))?,
+                    #instance.#gated(__cq_gpu_pool.stream(), &#instance.#gated_prepare #words (::gpu_relational_runtime::shared_prefix::grid(extent))?,
                         #(#inputs,)* rows,extent,count,out,cap,cursor)?;
                     Ok(())
                 })?; }
@@ -340,8 +340,8 @@ pub(crate) fn lower(group: &RoundShared, heads: &std::collections::BTreeSet<usiz
         let project = quote! { {
             let #bindings = #bindings.as_ref().expect("legacy shared witnesses");
             let __cq_sink_stream = __cq_gpu_arena.pool().stream().clone();
-            unsafe { ::gpu_datalog_runtime::shared_prefix::project(__cq_gpu_arena, &#packing, #bindings.len, #direct, |out,cap,cursor| {
-                #instance.#proj(&__cq_sink_stream, &#instance.#project_prepare #words (::gpu_datalog_runtime::shared_prefix::grid(#bindings.len))?,
+            unsafe { ::gpu_relational_runtime::shared_prefix::project(__cq_gpu_arena, &#packing, #bindings.len, #direct, |out,cap,cursor| {
+                #instance.#proj(&__cq_sink_stream, &#instance.#project_prepare #words (::gpu_relational_runtime::shared_prefix::grid(#bindings.len))?,
                     #(#inputs,)* #bindings.ptr(), #bindings.len, out, cap, cursor)?;
                 Ok(())
             })? }
@@ -354,20 +354,20 @@ pub(crate) fn lower(group: &RoundShared, heads: &std::collections::BTreeSet<usiz
     // held by exactly one descriptor whose children the second launch covers.
     prepare.extend(quote!{
         let #bindings = if __cq_gpu_shared_enabled { None } else {
-            Some(unsafe { ::gpu_datalog_runtime::shared_prefix::materialize(&__cq_gpu_pool,#width,&mut #hint,#root.is_empty(),|out,cap,cursor| { #prefix_call })? })
+            Some(unsafe { ::gpu_relational_runtime::shared_prefix::materialize(&__cq_gpu_pool,#width,&mut #hint,#root.is_empty(),|out,cap,cursor| { #prefix_call })? })
         };
         #attempts
     });
-    let tables = (!defs.is_empty()).then(|| quote!(let #directories = ::gpu_datalog_runtime::shared_prefix::Directories::new(&__cq_gpu_pool)?;));
+    let tables = (!defs.is_empty()).then(|| quote!(let #directories = ::gpu_relational_runtime::shared_prefix::Directories::new(&__cq_gpu_pool)?;));
     epoch.state.extend(quote! {
         #[::cuda_device::cuda_module]
         mod #module {
             use ::cuda_device::{kernel,launch_bounds,launch_contract,atomic::{AtomicOrdering::Relaxed, DeviceAtomicU64}};
-            use ::gpu_datalog_runtime::{radix_run::device::{decode_key,encode_prefix,interval,run},shared_prefix::{shared_hash,shared_tid,shared_stride}};
+            use ::gpu_relational_runtime::{radix_run::device::{decode_key,encode_prefix,interval,run},shared_prefix::{shared_hash,shared_tid,shared_stride}};
             #kernels
         }
         let #instance = unsafe { #module::load(__cq_gpu_pool.context())? };
-        let mut #hint = ::gpu_datalog_runtime::shared_prefix::WitnessHint::default();
+        let mut #hint = ::gpu_relational_runtime::shared_prefix::WitnessHint::default();
         #tables
         #defs
     });

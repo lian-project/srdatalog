@@ -1,6 +1,6 @@
 //! Exercise the real pilot, not a force-route switch. The small-bag case
 //! retains witnesses; both grouped cases must write each supported pair once.
-use gpu_datalog_runtime::{Buffer, CandidateArena, DeviceRadixRun, Pool, RadixLayout, RadixRunParams, Result, SortedBatch};
+use gpu_relational_runtime::{Buffer, CandidateArena, DeviceRadixRun, Pool, RadixLayout, RadixRunParams, Result, SortedBatch};
 use std::{collections::BTreeSet, sync::Arc};
 
 type Layout = RadixLayout<(i16, i16), (), u64, u64, ()>;

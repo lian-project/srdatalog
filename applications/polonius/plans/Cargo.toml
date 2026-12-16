@@ -10,9 +10,9 @@ publish = false
 proc-macro = true
 
 [dependencies]
-cq-stage = { path = "../../../compiler/cq-stage" }
-cq-planning = { path = "../../../planning/cq-planning" }
-cq-lang-vo = { path = "../../../languages/cq-lang-vo", default-features = false }
+cq-stage.workspace = true
+cq-planning.workspace = true
+cq-lang-vo.workspace = true
 cq-lang-datalog-round = { path = "../../../frontends/datalog/languages/dl-round" }
 proc-macro2 = "1"
 quote = "1"

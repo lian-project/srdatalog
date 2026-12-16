@@ -400,7 +400,7 @@ class Generator:
             resident = {n for n in reads if not n.startswith('answer')}
             for n in sorted(resident):
                 source = ('device_' if n in narrowed else 'data.') + ident(n)
-                w.append(f'let retained_{ident(n)} = gpu_datalog_runtime::ResidentInput::new(&{source});')
+                w.append(f'let retained_{ident(n)} = gpu_relational_runtime::ResidentInput::new(&{source});')
         if self.device:
             w.append('let mut string_time = std::time::Duration::ZERO;')
             w.extend(self.answer_strings('initial', self.initial))
@@ -517,14 +517,14 @@ class Generator:
         if self.gpu:
             # Only the last stage touches CUDA. Execute the entire host prefix
             # on the loading thread while the caller creates its TLS pool.
-            w.append('let (lit, host) = gpu_datalog_runtime::load_during_init(|| -> Result<_> {')
+            w.append('let (lit, host) = gpu_relational_runtime::load_during_init(|| -> Result<_> {')
         w.append('let lit = load_all(dir, data, start)?;')
         w.append('let evaluation = Instant::now();')
         for i in range(len(self.stages)):
             if self.gpu and i == len(self.stages) - 1:
                 w.extend(['Ok((lit, evaluation.elapsed()))', '})?;',
                           'let evaluation = Instant::now();',
-                          'gpu_datalog_runtime::phases::preparation_since(start);'])
+                          'gpu_relational_runtime::phases::preparation_since(start);'])
             w.extend([f'let now = Instant::now(); stage{i}(data, &lit);',
                       f'eprintln!("stage_{i}_seconds\\t{{:.6}}", now.elapsed().as_secs_f64());'])
         for tag, _ in self.packed.values():
@@ -571,26 +571,25 @@ class Generator:
 
 
 def manifest(gpu, fingerprint, parallel_host):
-    deps = {'cq-datalog':'frontends/datalog/facade/cq-datalog', 'mini-linq':'distributions/mini-linq',
-            'cq-storage':'runtime/cq-storage', 'doop-shared':'applications/doop/shared'}
+    deps = {'cq-datalog': 'frontends/datalog/facade/cq-datalog', 'doop-shared': 'applications/doop/shared'}
+    shared = ['mini-linq', 'cq-storage']
+    workspace = (ROOT / ('backends/gpu/Cargo.toml' if gpu else 'Cargo.toml')).read_text()
     if gpu:
         deps['cq-datalog-canonical'] = 'frontends/datalog/passes/canonical'
-        deps['cq-sequence-rewrites'] = 'extensions/sequence-rewrites'
-        for name, path in [('cq-gpu-datalog','datalog/facade'), ('cq-gpu-sequence','sequence'),
-                           ('cq-gpu-sequence-runtime','sequence-runtime'), ('cq-gpu-runtime','printer-runtime'),
-                           ('gpu-datalog-runtime','datalog-runtime')]:
-            deps[name] = 'backends/gpu/' + path
+        deps['cq-gpu-datalog'] = 'backends/gpu/datalog/facade'
+        deps['gpu-datalog-runtime'] = 'backends/gpu/datalog-runtime'
+        shared.extend(['cq-sequence-rewrites', 'cq-gpu-sequence', 'cq-gpu-sequence-runtime',
+                       'cq-gpu-runtime', 'gpu-relational-runtime', 'cuda-core', 'cuda-device', 'cuda-host'])
     lines = ['[workspace]', 'resolver="3"', '[package]', 'name="doop-full"', 'edition="2024"',
              f'version="0.1.0-{fingerprint}"', 'publish=false', '[profile.release]', 'codegen-units=32',
              '[profile.release.build-override]', 'opt-level=3', '[dependencies]', 'rustc-hash="=2.1.3"']
     lines.extend(f'{n} = {{ path={json.dumps(str(ROOT / path))} }}' for n,path in deps.items())
     if parallel_host:
         lines.append('rayon = "1"')
+    for name in shared:
+        lines.append(next(line for line in workspace.splitlines() if line.startswith(name + ' = { git')))
     if gpu:
-        workspace = (ROOT / 'backends/gpu/Cargo.toml').read_text()
-        lines.extend(line for line in workspace.splitlines() if line.startswith(('cuda-core = { git', 'cuda-device = { git', 'cuda-host = { git')))
-        patches = workspace[workspace.index('[patch.'):workspace.index('[profile.release]')]
-        lines.append(patches.replace('"vendor/', f'"{ROOT}/backends/gpu/vendor/'))
+        lines.append(workspace[workspace.index('[patch.'):workspace.index('[profile.release]')])
     return '\n'.join(lines) + '\n'
 
 

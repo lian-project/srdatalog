@@ -14,5 +14,5 @@ phase-timing = ["cq-datalog/phase-timing"]
 [dependencies]
 oracle-shared = { path = "../../shared" }
 cq-datalog = { path = "../../../../frontends/datalog/facade/cq-datalog" }
-mini-linq = { path = "../../../../distributions/mini-linq" }
-cq-storage = { path = "../../../../runtime/cq-storage" }
+mini-linq.workspace = true
+cq-storage.workspace = true

@@ -5,8 +5,8 @@ use cuda_device::{
     atomic::{AtomicOrdering::Relaxed, DeviceAtomicU64},
     device, thread, warp,
 };
-use gpu_datalog_runtime::radix_run::device::{interval, run};
-use gpu_datalog_runtime::{
+use gpu_relational_runtime::radix_run::device::{interval, run};
+use gpu_relational_runtime::{
     Buffer, CandidateArena, CandidateBatch, Packing, RadixLayout, RadixLayoutView, Word,
 };
 
@@ -217,7 +217,7 @@ pub fn compose<KD, D: Word + 'static, KR, R: Word + 'static>(
         _ => panic!("unrecognized field lookup order: {reads:?}"),
     };
     MODULE
-        .with(|cache| -> gpu_datalog_runtime::Result<CandidateBatch> {
+        .with(|cache| -> gpu_relational_runtime::Result<CandidateBatch> {
             let pool = arena.pool().clone();
             let mut cache = cache.borrow_mut();
             if cache
@@ -290,7 +290,7 @@ pub fn compose<KD, D: Word + 'static, KR, R: Word + 'static>(
                     lease.capacity() as u64,
                 )?;
                 let rows = usize::try_from(scratch.to_host_prefix(1)?[0])?;
-                gpu_datalog_runtime::record_readback();
+                gpu_relational_runtime::record_readback();
                 if rows > u32::MAX as usize {
                     return Err("field union exceeds candidate capacity".into());
                 }

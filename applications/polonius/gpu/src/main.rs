@@ -48,7 +48,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let expected_digests = reference.as_ref().map(|path| read_digests(path)).transpose()?;
     // CUDA context creation is outside the evaluation time; upload, layout
     // construction, fixpoint, download and output collection are inside.
-    let _pool = gpu_datalog_runtime::thread_pool()?;
+    let _pool = gpu_relational_runtime::thread_pool()?;
     for round in 0..repeat {
         for &(variant, run, rules) in &selected {
             println!("run\t{round}\t{variant}");

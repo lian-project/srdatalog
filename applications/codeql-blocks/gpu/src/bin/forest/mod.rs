@@ -3,7 +3,7 @@
 use super::{Edge, Result};
 use cq_gpu_sequence_runtime::{Geometry, offsets};
 use cuda_core::LaunchConfig1D;
-use gpu_datalog_runtime::{Buffer, OutputStaging, Pool};
+use gpu_relational_runtime::{Buffer, OutputStaging, Pool};
 use std::{collections::HashSet, sync::Arc, time::Instant};
 
 // A link packs (distance, ancestor). Roots have a zero-distance self link.

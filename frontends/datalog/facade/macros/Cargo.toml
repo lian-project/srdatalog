@@ -40,5 +40,5 @@ syn.workspace = true
 cq-datalog-stratify.workspace = true
 cq-datalog-specialize.workspace = true
 cq-datalog-incremental.workspace = true
-cq-cost-model = { path = "../../../../planning/planners/model", version = "0.1.0" }
+cq-cost-model.workspace = true
 cq-cost = { path = "../../../../planning/planners/cost" }

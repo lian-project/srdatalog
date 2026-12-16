@@ -8,7 +8,7 @@ publish = false
 proc-macro = true
 
 [dependencies]
-cq-stage = { path = "../../../compiler/cq-stage" }
+cq-stage.workspace = true
 cq-datalog-partition = { path = "../partition" }
 cq-lang-datalog-round = { path = "../../../frontends/datalog/languages/dl-round" }
 syn = { version = "2", features = ["full"] }

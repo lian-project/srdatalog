@@ -10,7 +10,7 @@ proc-macro = true
 cq-gpu-datalog-core = { path = ".." }
 cq-lang-datalog-storage = { path = "../../../../frontends/datalog/languages/dl-storage" }
 cq-lang-datalog-round = { path = "../../../../frontends/datalog/languages/dl-round" }
-cq-lang-structures = { path = "../../../../languages/cq-lang-structures" }
-cq-stage = { path = "../../../../compiler/cq-stage" }
+cq-lang-structures.workspace = true
+cq-stage.workspace = true
 proc-macro2 = "1"
 syn = { version = "2", features = ["full"] }

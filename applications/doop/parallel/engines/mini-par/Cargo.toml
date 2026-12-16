@@ -13,8 +13,8 @@ hole-timing = ["cq-datalog-parallel/hole-timing"]
 [dependencies]
 doop-shared = { path = "../../../shared" }
 cq-datalog = { path = "../../../../../frontends/datalog/facade/cq-datalog" }
-mini-linq = { path = "../../../../../distributions/mini-linq" }
-cq-storage = { path = "../../../../../runtime/cq-storage" }
+mini-linq.workspace = true
+cq-storage.workspace = true
 cq-datalog-parallel = { path = "../../../../../backends/parallel" }
 cq-datalog-parallel-runtime = { path = "../../../../../backends/parallel/runtime" }
 rayon = "1"

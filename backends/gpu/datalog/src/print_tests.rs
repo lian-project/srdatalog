@@ -311,7 +311,7 @@ fn negative_device_bindings_preserve_fork_declarations() {
         .chain(&mut records.delta_layouts).chain(&mut records.negations)
     {
         let word = &record.word;
-        record.active_bits = syn::parse_quote!(<#word as ::gpu_datalog_runtime::Word>::BITS);
+        record.active_bits = syn::parse_quote!(<#word as ::gpu_relational_runtime::Word>::BITS);
         let state = &record.state;
         let active_bits = &record.active_bits;
         let (ratio, radix_bits, merge_tile_rows, block_threads) = (
@@ -319,7 +319,7 @@ fn negative_device_bindings_preserve_fork_declarations() {
         );
         record.state_init = syn::parse_quote!(<#state>::new_set(
             __cq_gpu_pool.clone(),
-            ::gpu_datalog_runtime::RadixRunParams {
+            ::gpu_relational_runtime::RadixRunParams {
                 ratio: #ratio, radix_bits: #radix_bits,
                 merge_tile_rows: #merge_tile_rows, block_threads: #block_threads
             }, #active_bits
@@ -369,7 +369,7 @@ fn negative_device_bindings_preserve_fork_declarations() {
     let syn::Expr::Block(printed) = print::compile(&bound).unwrap() else { panic!("expected generated block") };
     let key_function = quote::format_ident!("__cq_gpu_hole_{}", key.hole);
     assert!(printed.block.stmts.iter().any(|stmt| matches!(stmt, syn::Stmt::Item(syn::Item::Fn(f))
-        if f.sig.ident == key_function && f.sig.output == syn::parse_quote!(-> ::gpu_datalog_runtime::CandidateBatch))),
+        if f.sig.ident == key_function && f.sig.output == syn::parse_quote!(-> ::gpu_relational_runtime::CandidateBatch))),
         "immediate key-set consumers cannot park at a later rule cut");
     let records = bound.storage.device.as_ref().unwrap();
     for record in records.layouts.iter()
@@ -377,7 +377,7 @@ fn negative_device_bindings_preserve_fork_declarations() {
     {
         let word = &record.word;
         let expected: syn::Expr =
-            syn::parse_quote!(<#word as ::gpu_datalog_runtime::Word>::BITS);
+            syn::parse_quote!(<#word as ::gpu_relational_runtime::Word>::BITS);
         assert_eq!(record.active_bits, expected);
     }
 
@@ -679,12 +679,12 @@ fn symbols_cross_only_host_boundaries_and_keep_logical_types() {
         .unwrap()
         .to_token_stream()
         .to_string();
-    let symbol = quote!(::gpu_datalog_runtime::Symbol<String, TextCodec>);
-    let encode = quote!(<(#symbol, #symbol,) as ::gpu_datalog_runtime::ScalarTuple>::pack_row);
+    let symbol = quote!(::gpu_relational_runtime::Symbol<String, TextCodec>);
+    let encode = quote!(<(#symbol, #symbol,) as ::gpu_relational_runtime::ScalarTuple>::pack_row);
     assert_eq!(source.matches(&encode.to_string()).count(), 1);
     assert_eq!(source.matches(":: decode").count(), 2);
     assert!(source.contains("Symbol < String , TextCodec >"));
-    assert!(source.contains("as :: gpu_datalog_runtime :: Scalar > :: COLUMN"));
+    assert!(source.contains("as :: gpu_relational_runtime :: Scalar > :: COLUMN"));
     assert!(!source.contains("as String"));
     for relation in &program.context.relations {
         assert!(
@@ -864,7 +864,7 @@ fn replay_proof_writers_join_the_cut_without_adding_lane_members() {
     let bound = crate::bindings::compile_with(&round, quote!(binding = #binding)).unwrap();
     let source = print::compile_with(&bound, &print::HoleHooks::default()).unwrap().to_token_stream().to_string();
     // A's pure writers lane A; B (constraint writers only) gets no lane.
-    assert!(source.contains(&quote!(::gpu_datalog_runtime::Lanes::new(&__cq_gpu_pool, 1usize)).to_string()), "{source}");
+    assert!(source.contains(&quote!(::gpu_relational_runtime::Lanes::new(&__cq_gpu_pool, 1usize)).to_string()), "{source}");
     // A's seed and both steps and B's step are private; B's constraint seed
     // (one call, no hint) is not. A's constraint step joins the cut on A's
     // owner arena: it neither moves onto the lane nor leaves the cut.
@@ -910,7 +910,7 @@ fn grouped_abi_is_explicit_checked_per_head_and_per_phase() {
     assert_eq!(source.matches("consumer :: output").count(), grouped.holes.len());
     assert!(source.contains(". active ("));
     assert!(source.contains("if let Some (__cq_gpu_batch)"));
-    assert!(source.contains("else if __cq_gpu_trace_memory || :: gpu_datalog_runtime :: trace_kernels ()"));
+    assert!(source.contains("else if __cq_gpu_trace_memory || :: gpu_relational_runtime :: trace_kernels ()"));
     assert!(source.contains("checked_sub (* __cq_gpu_last)"));
     // The seed group's first read precedes every retry. All retry call sites
     // retain the original wave order and occur before the first admission.
@@ -986,9 +986,9 @@ fn hooked_version_keeps_its_whole_head_legacy_without_disabling_other_heads_or_p
             assert!(signature.is_none(), "manual replacement should compile no kernel");
         } else {
             let expected: syn::ReturnType = if head_argument(hole) || (enabled && crate::bindings::replay_safe(&hole.cq)) {
-                syn::parse_quote!(-> ::core::option::Option<::gpu_datalog_runtime::CandidateBatch>)
+                syn::parse_quote!(-> ::core::option::Option<::gpu_relational_runtime::CandidateBatch>)
             } else {
-                syn::parse_quote!(-> ::gpu_datalog_runtime::CandidateBatch)
+                syn::parse_quote!(-> ::gpu_relational_runtime::CandidateBatch)
             };
             assert_eq!(signature.unwrap().output, expected);
         }
@@ -1121,6 +1121,7 @@ fn hooked_three_way(reverse: bool) -> cq_lang_datalog_round::Program {
                 read.index = count - 1 - read.index;
             }
         }
+        host.rebind_demands();
         for providers in &mut host.providers {
             providers.canonical = providers.canonical.map(|canonical| count - 1 - canonical);
         }

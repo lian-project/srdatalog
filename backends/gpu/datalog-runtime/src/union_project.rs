@@ -7,8 +7,8 @@ use cuda_device::{
     atomic::{AtomicOrdering::Relaxed, DeviceAtomicU32, DeviceAtomicU64},
     device, thread, warp,
 };
-use crate::radix_run::device::{decode_key, encode_prefix, interval, run};
-use crate::{
+use gpu_relational_runtime::radix_run::device::{decode_key, encode_prefix, interval, run};
+use gpu_relational_runtime::{
     Buffer, CandidateArena, CandidateBatch, Packing, RadixLayout, RadixLayoutView, ScalarTuple, Word,
 };
 
@@ -997,7 +997,7 @@ pub enum Outcome { Fallback, Detached(CandidateBatch), Private }
 // EpochCut header only when a proven bound makes its high word zero.
 // The failure word at +2 also belongs exclusively to this writer. A
 // shared Sequence head is NEVER a private slot, even with one writer.
-fn private_cursor(arena: &CandidateArena, bound: u64) -> crate::Result<Option<*mut u64>> {
+fn private_cursor(arena: &CandidateArena, bound: u64) -> gpu_relational_runtime::Result<Option<*mut u64>> {
     let Some(dst) = arena.private_result().filter(|_| bound <= u32::MAX as u64) else { return Ok(None) };
     if !(dst as usize).is_multiple_of(8) { return Err("unaligned private UnionProject cursor".into()); }
     unsafe {
@@ -1017,7 +1017,7 @@ pub fn execute<KD: ScalarTuple, WD: Word + 'static, KR: ScalarTuple, WR: Word + 
     rhs: &RadixLayout<KR, (), WR, u64, ()>,
     witness_second: bool,
     group_first: bool,
-) -> crate::Result<Outcome> {
+) -> gpu_relational_runtime::Result<Outcome> {
     use cuda_core::LaunchConfig1D;
     let pool = arena.pool().clone();
     let stream = pool.stream();
@@ -1033,7 +1033,7 @@ pub fn execute<KD: ScalarTuple, WD: Word + 'static, KR: ScalarTuple, WR: Word + 
     }
     let cols = if group_first { [*group, *member] } else { [*member, *group] };
     let pack = Packing::with_columns(&cols)?;
-    let sign = |col: crate::Column| if col.is_signed() { 1u64 << (col.bits() - 1) } else { 0 };
+    let sign = |col: gpu_relational_runtime::Column| if col.is_signed() { 1u64 << (col.bits() - 1) } else { 0 };
     let p = Projection {
         witness: u32::from(witness_second), group_first,
         group_signed: group.is_signed(), member_signed: member.is_signed(),
@@ -1064,7 +1064,7 @@ pub fn execute<KD: ScalarTuple, WD: Word + 'static, KR: ScalarTuple, WR: Word + 
     if append_raw && raw_bound < crossover {
         return Ok(Outcome::Fallback);
     }
-    let empty = |arena: &mut CandidateArena| -> crate::Result<_> {
+    let empty = |arena: &mut CandidateArena| -> gpu_relational_runtime::Result<_> {
         let lease = arena.reserve(pack.clone(), 0)?;
         arena.record_count(0);
         unsafe { lease.finish(0, owners()).map(Outcome::Detached) }
@@ -1073,7 +1073,7 @@ pub fn execute<KD: ScalarTuple, WD: Word + 'static, KR: ScalarTuple, WR: Word + 
         return empty(arena);
     }
     let _range = cq_gpu_runtime::nvtx::range(c"union_project");
-    MODULE.with(|slot| -> crate::Result<_> {
+    MODULE.with(|slot| -> gpu_relational_runtime::Result<_> {
         let mut slot = slot.borrow_mut();
         if slot.as_ref().is_none_or(|(ctx, _)| !std::sync::Arc::ptr_eq(ctx, pool.context())) {
             *slot = Some((pool.context().clone(), unsafe { union_project_kernels::load(pool.context())? }));
@@ -1086,14 +1086,14 @@ pub fn execute<KD: ScalarTuple, WD: Word + 'static, KR: ScalarTuple, WR: Word + 
         let u32s = |n: usize| unsafe { Buffer::<u32>::uninitialized(pool.clone(), n.max(1)) };
         let u64s = |n: usize| unsafe { Buffer::<u64>::uninitialized(pool.clone(), n.max(1)) };
         let zero = |n: usize| Buffer::<u32>::zeroed(pool.clone(), n.max(1));
-        let read = |b: &Buffer<u32>| -> crate::Result<Vec<u32>> {
+        let read = |b: &Buffer<u32>| -> gpu_relational_runtime::Result<Vec<u32>> {
             let h = b.to_host()?;
-            crate::record_readback();
+            gpu_relational_runtime::record_readback();
             Ok(h)
         };
-        let read64 = |b: &Buffer<u64>| -> crate::Result<u64> {
+        let read64 = |b: &Buffer<u64>| -> gpu_relational_runtime::Result<u64> {
             let h = b.to_host()?;
-            crate::record_readback();
+            gpu_relational_runtime::record_readback();
             Ok(h[0])
         };
 
@@ -1130,7 +1130,7 @@ pub fn execute<KD: ScalarTuple, WD: Word + 'static, KR: ScalarTuple, WR: Word + 
                 } else { None };
                 let _trace = cq_gpu_runtime::nvtx::range(c"host2/read/union-pilot-and-extents");
                 let h = count.to_host()?;
-                crate::record_readback();
+                gpu_relational_runtime::record_readback();
                 if known.is_none() {
                     let max_run = h[1].max(2 * pitch as u64);
                     let bound = (rhs.len() as u64).min(max_run * rhs.run_count() as u64);
@@ -1192,7 +1192,7 @@ pub fn execute<KD: ScalarTuple, WD: Word + 'static, KR: ScalarTuple, WR: Word + 
                 if rows>u32::MAX as usize{break;}
                 if rows<=lease.capacity(){
                     arena.record_count(rows);
-                    if crate::trace_kernels() {
+                    if gpu_relational_runtime::trace_kernels() {
                         eprintln!("gpu_union_project\tmethod=raw\tdriver={n}\testimate={estimate}\tcandidates={rows}");
                     }
                     return unsafe{lease.finish(rows,owners()).map(Outcome::Detached)};
@@ -1229,7 +1229,7 @@ pub fn execute<KD: ScalarTuple, WD: Word + 'static, KR: ScalarTuple, WR: Word + 
         let source_cap = if bounded { max_sources } else {
             let _trace = cq_gpu_runtime::nvtx::range(c"host2/read/union-source-count");
             let h = ctl.to_host()?;
-            crate::record_readback();
+            gpu_relational_runtime::record_readback();
             h[1] as u32 as usize
         };
         let span_cap = source_cap.checked_mul(rhs.run_count()).and_then(|s| s.checked_mul(2))
@@ -1245,7 +1245,7 @@ pub fn execute<KD: ScalarTuple, WD: Word + 'static, KR: ScalarTuple, WR: Word + 
         let (sources, children, peak) = {
             let _trace = cq_gpu_runtime::nvtx::range(c"host2/read/union-child-word-source-counts");
             let h = ctl.to_host()?;
-            crate::record_readback();
+            gpu_relational_runtime::record_readback();
             let sources = h[1] as u32 as usize;
             if sources > source_cap || h[0] > rhs.len() as u64 {
                 return Err("UnionProject range count exceeded input bound".into());
@@ -1300,7 +1300,7 @@ pub fn execute<KD: ScalarTuple, WD: Word + 'static, KR: ScalarTuple, WR: Word + 
                 }
                 let _trace = cq_gpu_runtime::nvtx::range(c"host2/read/union-stripe-status");
                 let h = ctl.to_host()?;
-                crate::record_readback();
+                gpu_relational_runtime::record_readback();
                 let (g, w) = (h[1] as u32 as usize, (h[1] >> 32) as usize);
                 if g == 0 || w == 0 { return Err("UnionProject nonempty ranges have empty compact dimensions".into()); }
                 if g * w <= cells {
@@ -1322,7 +1322,7 @@ pub fn execute<KD: ScalarTuple, WD: Word + 'static, KR: ScalarTuple, WR: Word + 
             } else {
                 let _trace = cq_gpu_runtime::nvtx::range(c"host2/read/union-compact-dimensions");
                 let h = ctl.to_host()?;
-                crate::record_readback();
+                gpu_relational_runtime::record_readback();
                 (h[1] as u32 as usize, (h[1] >> 32) as usize)
             }
         };
@@ -1374,7 +1374,7 @@ pub fn execute<KD: ScalarTuple, WD: Word + 'static, KR: ScalarTuple, WR: Word + 
                 m.up_rep_layout(stream, &m.prepare_up_rep_layout(cfg(groups))?, groups, owner.ptr(), rank.ptr(),
                                 counts.ptr(), bases.ptr(), out_off.ptr(), totals.ptr())?;
                 let sizes = totals.to_host()?;
-                crate::record_readback();
+                gpu_relational_runtime::record_readback();
                 let rows = usize::try_from(sizes[0])?;
                 if rows > u32::MAX as usize {
                     return Err("UnionProject candidate count exceeds arena limit".into());
@@ -1388,7 +1388,7 @@ pub fn execute<KD: ScalarTuple, WD: Word + 'static, KR: ScalarTuple, WR: Word + 
                                      rank.ptr(), counts.ptr(), bases.ptr(), out_off.ptr(), child.ptr(),
                                      gdecode.ptr(), p, lease.buffer().ptr())?;
                     arena.record_count(rows);
-                    if crate::trace_kernels() {
+                    if gpu_relational_runtime::trace_kernels() {
                         eprintln!("gpu_union_project\tmethod=interned\tdriver={n}\tsources={sources}\tgroups={groups}\trepresentatives={reps}\tcandidates={rows}");
                     }
                     return unsafe { lease.finish(rows, owners()).map(Outcome::Detached) };
@@ -1445,7 +1445,7 @@ pub fn execute<KD: ScalarTuple, WD: Word + 'static, KR: ScalarTuple, WR: Word + 
             }
             if found <= lease.capacity() {
                 arena.record_count(found);
-                if crate::trace_kernels() {
+                if gpu_relational_runtime::trace_kernels() {
                     eprintln!("gpu_union_project\tmethod=striped\tdriver={n}\tsources={sources}\tgroups={groups}\tcandidates={found}");
                 }
                 return unsafe { lease.finish(found, owners()).map(Outcome::Detached) };
@@ -1459,7 +1459,7 @@ pub fn execute<KD: ScalarTuple, WD: Word + 'static, KR: ScalarTuple, WR: Word + 
 #[cfg(test)]
 mod kernel_tests {
     use super::union_project_kernels;
-    use crate::{Buffer, DeviceRadixRun, Pool, RadixLayout, RadixRunParams, Result, SortedBatch};
+    use gpu_relational_runtime::{Buffer, DeviceRadixRun, Pool, RadixLayout, RadixRunParams, Result, SortedBatch};
     use cuda_core::LaunchConfig1D;
 
     #[test]

@@ -18,10 +18,10 @@ calibration = [
 [dependencies]
 polonius-shared = { path = "../../shared" }
 cq-datalog = { path = "../../../../frontends/datalog/facade/cq-datalog" }
-mini-linq = { path = "../../../../distributions/mini-linq" }
-cq-storage = { path = "../../../../runtime/cq-storage" }
+mini-linq.workspace = true
+cq-storage.workspace = true
 polonius-plans = { path = "../../plans" }
-cq-cost-model = { path = "../../../../planning/planners/model", version = "0.1.0", optional = true }
+cq-cost-model = { workspace = true, optional = true }
 cq-cost = { path = "../../../../planning/planners/cost", optional = true }
 cq-load = { workspace = true, optional = true }
 cq-syntax = { workspace = true, optional = true }

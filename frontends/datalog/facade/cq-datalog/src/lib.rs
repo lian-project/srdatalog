@@ -299,8 +299,7 @@
 //! explicit `--write` flag replaces checked-in files. Correctness tests compare
 //! full answer sets against Ascent and a feature-local naive evaluator.
 //! Golden encoding and byte comparison use `cq-testkit`'s public helpers.
-//! The frozen testkit gates them behind `duckdb`, so oracle builds also compile
-//! bundled DuckDB even though the Datalog oracle itself uses sequential Ascent.
+//! The `golden` feature enables those helpers without requiring DuckDB.
 //!
 //! Counters are opt-in; `bench` rejects counters-enabled builds. Counters describe
 //! the ordinary CQ runtime: Datalog-owned fast-hashed full-layout insertions
@@ -339,8 +338,8 @@
 //! `doop-mini-keyed`, and `doop-ascent`) instantiate the engines. CLI features
 //! select those optional dependencies; `phase-timing` forwards instrumentation
 //! only to enabled engines rather than enabling additional engines.
-//! Fetch published facts with `python3 doop/fetch.py cassandra` from
-//! `frontends/datalog`; generated facts remain outside the repository.
+//! Fetch published facts with `python3 applications/doop/fetch.py cassandra`
+//! from the repository root; generated facts remain outside the repository.
 
 pub use cq_datalog_configuration::DatalogConfiguration;
 pub use cq_datalog_macros::datalog;

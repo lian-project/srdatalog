@@ -234,9 +234,9 @@ an invariant, not a rule. Substituting the view and removing each hoisted
 predicate preserves every valuation of the rewritten body, also when a
 predicate targets several atoms (\code{specialize\_const},
 \code{specialize\_repeat} in
-\code{/data/design-notes/filter-view-proof/FilterView.v};
+\href{https://github.com/lian-project/mini-linq/blob/main/doc/formal/proofs/filter-view/FilterView.v}{MiniLinq filter-view proof};
 \code{specialize\_pred}, \code{view\_reads}, \code{hoisted\_target\_enforces} and
-\code{reflexive\_drop} in \code{/data/design-notes/maintained-proof/Maintained.v}).
+\code{reflexive\_drop} in \code{Maintained.v}, external design notes).
 Both H-Local premises are necessary: a predicate with no target cannot be
 removed (\code{drop\_without\_target\_unsound}), and a view may enforce a
 predicate only at an atom covering its variables (\code{wrong\_atom\_unsound}).
@@ -641,9 +641,9 @@ source ordinals, bound like the occurrence's read.
 \and
 \Rule{DL-DemandLayout}{K_1\subseteq\dots\subseteq K_n\text{ the demands of read }r\quad
  \sigma\text{ its written-order layout}\\
- \sigma'=\begin{cases}\sigma&\sigma\text{ leads with every }K_m\\
+ \sigma'={\begin{cases}\sigma&\sigma\text{ leads with every }K_m\\
  \text{an earlier same-lifetime order of }R\text{ leading with them}&\text{no repeated variable}\\
- K_1\mathbin{+\!\!+}(K_2\setminus K_1)\mathbin{+\!\!+}\dots\mathbin{+\!\!+}\text{rest (stable)}&\text{otherwise}\end{cases}}
+ K_1\mathbin{+\!\!+}(K_2\setminus K_1)\mathbin{+\!\!+}\dots\mathbin{+\!\!+}\text{rest (stable)}&\text{otherwise}\end{cases}}}
  {r\text{ reads }(\sigma',\ \text{longest available leading run})}
 \and
 \Rule{CK-DL-LookupDemand}{H\text{ a rule hole of Round program }P\quad
@@ -755,7 +755,7 @@ With $\Gamma$ the recorded registry and $\mathrm{last}(Q)$ the terminal:
  h.\mathrm{answer}_i=\mathrm{borrowed}\Rightarrow\mathrm{borrowable}(h,\iota)_i}
  {\Gamma\vdash(h,Q,\iota)\ \mathrm{hole}}
 \end{mathpar}
-\paragraph{Relational copies and bounded recursion.}
+\paragraph{Frozen-filter projections.}
 Frozen-filter helpers project all named columns of their single frozen positive
 input, in column order. Their heads are relational variables, not Rust copy
 expressions; the ordinary \textsc{DL-AnswerOwnership} record realizes storage.
@@ -763,38 +763,11 @@ A helper filters by closed selection constants (Rust naming no rule variable)
 or locally bound frozen negations. A recursive rule may factor each frozen
 positive atom into its own helper; joins between frozen atoms stay in the rule,
 so every helper is bounded by its input's cardinality.
-The CQ recursion extension likewise requires variable heads from positive atoms,
-not merely expressions whose free variables are bound: $*x+1$ can generate an
-infinite domain. All Rust head expressions, including dereference and clone
-spellings, are rejected; the user writes the plain column instead.
 \begin{mathpar}
 \Rule{DL-InvariantProjection}
  {H\text{ is a certified frozen-filter helper}\quad A\text{ is its positive input}}
  {H.\mathrm{head}=\mathrm{variables}(A)\text{ in column order}}
-\and
-\Rule{EXT-ActiveDomain}
- {\mathrm{head}(q)\subseteq\mathrm{variables}(\mathrm{positive}(q))\quad
-  \mathrm{head}(q)\text{ contains only plain variables}\quad
-  \#\mathrm{recursive}(q)\leq1\quad
-  \mathrm{seeds}\ne\varnothing\quad\mathrm{steps}\ne\varnothing}
- {\mathrm{finiteActiveDomain}(P)}
-\and
-\Rule{EXT-AnswerOwnership}
- {|a_q|=|\mathrm{head}(q)|\quad
-  a_{q,i}=\mathrm{borrowed}\ \Leftrightarrow\
-  \mathrm{def}_q(\mathrm{head}_i)\text{ is a positive atom}}
- {\mathrm{WFAnswer}(q,a_q)}
 \end{mathpar}
-The extension context records one source-ownership vector per rule and each
-hole's owned-head realization: borrowed $x$ becomes the uniform generated
-\code{::core::clone::Clone::clone(x)}, while owned $x$ stays a variable.
-This realizes ownership before CQ planning and canonicalization; no printer
-chooses a copy spelling or canonicalizes borrowed pointers in place of owned
-rows. Rustc checks Clone without compiler type recognition. The checker checks
-the defining binders and exact recorded realization, then erases that realization
-to the authored variables; it neither invokes compilation nor recognizes user
-Rust copies. A prior generator-bound variable joined to a positive atom remains
-in the finite domain but is owned.
 \begin{mathpar}
 \Rule{WF-DL-Round}{\mathrm{WF}_{\mathrm{Storage}}(D)\quad
  H\text{ implements the recorded variants and frozen keys}\\
@@ -900,7 +873,7 @@ with \code{Hole.facts}. Execution erasure preserves this consumer context;
 scan renaming updates declared relational evidence, not input-set facts.
 The core protocol also supports introduction through \code{select}.
 Once the facts are recorded in Physical, every factful reentry carries
-the exact explicit \code{context} envelope of Section~\ref{sec:context}:
+the exact explicit \code{context} envelope of the \href{https://github.com/lian-project/mini-linq/blob/main/doc/formal/context.tex}{MiniLinq context contract}:
 \begin{lstlisting}
 context { consumer = canonical };
 pipeline { ... };
@@ -1770,52 +1743,12 @@ A sorted-run canonical layout admits by the same anti-join: candidates found in
 an accepted run are removed, and the round's survivors are concatenated,
 sorted and deduplicated into the fresh batch (\textsc{DL-ShardedAdmission}),
 which publication appends as a run (merging as above).
-Device radix full-key sets realize the same relational admission over packed words.
-For fixed-width column types $\tau_1\ldots\tau_n$ with $b=\sum_i w_i$,
-a word is $L=\max(1,\lceil b/64\rceil)$
-64-bit lanes ($u64$, $u128$, or $[u64;L]$ for $L>2$) read as one
-$64L$-bit integer, most significant lane first. Packing places column $i$ of a
-layout's permutation in the next $w_i$ bits from the most significant end,
-after an order-preserving encoding $e_i$ (signed integers flip the sign bit;
-symbol codes are unsigned). Packing is injective and maps the lexicographic
-order to the integer order, so sort, uniqueness, merge and binary search on
-words coincide with those on tuples, and a key prefix $k$ of length $j$
-selects the inclusive word interval
-$[p(k)\cdot2^{s_j},p(k)\cdot2^{s_j}+(2^{s_j}-1)]$
-with $s_j=64L-\sum_{i\le j}w_i$. Inclusive bounds avoid overflow at the
-maximum word; only demanded key fields are decoded after the search.
-\begin{mathpar}
-\Rule{DL-DevicePacking}{\forall i.\ e_i\text{ injective and monotone}\quad
- L=\max(1,\lceil\textstyle\sum_i w_i/64\rceil)}
- {\mathrm{pack}(r)<\mathrm{pack}(r')\iff r<_{\mathrm{lex}}r'\quad
- \mathrm{lookup}_L(k)=\mathrm{unpack}(\{x\in L\mid p(k)2^{s_j}\le x\le p(k)2^{s_j}+(2^{s_j}-1)\})}
-\Rule{DL-DeviceRuns}{\textsc{DL-DevicePacking}\quad
- \text{device fresh (sort, deduplicate, drop rows found in an accepted run, read-only)}\\
- \text{and append of sorted unique disjoint complete keys follows \textsc{GPU-RadixPublish}}}
- {\mathrm{unpack}(\text{state after fresh then append})=\text{the CPU relation after the same candidate batches}}
-\end{mathpar}
-Run maintenance consumes the recorded ratio, exact-directory radix bits,
-positive merge-tile row count and per-family auxiliary block widths.
-The radix merge condition is $\mathrm{older.items}/r<\mathrm{newer.items}$
-(integer division); run-count differences from the former device-run threshold
-are maintenance cost changes, not relation changes.
-Dropping rows found in an accepted run may instead test a membership cache of
-the committed two-field words (a rank directory over the major field and
-bitmap pages over the minor one, under a byte budget), appended at
-publication. The committed runs stay authoritative: the cache answers exactly
-or is discarded (budget, capacity overflow), and then the runs are searched,
-so the fresh batch is the same.
-The current run and permutation kernels require exactly 256 threads;
-unsupported widths are rejected, never adjusted.
-A layout run built from an admitted delta permutes columns of a run whose
-words are pairwise distinct; the permutation is injective, so its image is
-also pairwise distinct and sorting alone yields a sorted unique run of the same
-known length, with no compaction and no count readback. Uploads and admission
-still deduplicate.
-\begin{mathpar}
-\Rule{DL-SortKnownUnique}{x_0\ldots x_{n-1}\text{ initialized and pairwise distinct}}
- {\mathrm{sort}(x)\text{ is sorted, unique, of length }n}
-\end{mathpar}
+Device radix full-key sets implement the same admission over packed words.
+The shared \href{https://github.com/lian-project/mini-linq/blob/main/doc/formal/incremental.tex}{MiniLinq device-run laws}
+are premises: \textsc{DL-DevicePacking} preserves lexicographic order and
+prefix lookup, \textsc{DL-DeviceRuns} admits exactly the fresh set,
+\textsc{DL-DeviceRatio} governs compaction, and \textsc{DL-SortKnownUnique}
+allows sorting a bijective permutation without a second admission.
 Device Storage additionally records the complete significant low-bit width
 $b=\sum_i w_i$ from declared scalar/codec metadata, with zero padding outside
 $[0,b)$. Stable radix passes restricted to that window induce exactly the

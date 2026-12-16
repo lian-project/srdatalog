@@ -10,7 +10,7 @@ mod capture;
 /// Device kernels receive its integer codes and never resolve strings.
 pub struct DoopSymbols;
 
-impl gpu_datalog_runtime::SymbolCodec<doop_shared::IStr> for DoopSymbols {
+impl gpu_relational_runtime::SymbolCodec<doop_shared::IStr> for DoopSymbols {
     fn code(value: &doop_shared::IStr) -> u32 {
         value.code()
     }

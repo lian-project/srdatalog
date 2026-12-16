@@ -1,0 +1,136 @@
+[workspace]
+resolver = "3"
+members = [
+    "backends/parallel",
+    "applications/doop/parallel",
+    "applications/doop/parallel/engines/ascent-par",
+    "applications/doop/parallel/engines/mini-par",
+    "applications/doop/parallel/engines/mini-par-keyed",
+    "applications/oracle/parallel",
+    "applications/oracle/parallel/engines/ascent-par",
+    "applications/oracle/parallel/engines/mini-par",
+    "backends/parallel/partition",
+    "backends/parallel/print",
+    "backends/parallel/runtime",
+    "backends/parallel/test-passes",
+    "applications/codeql-blocks",
+    "applications/codeql-blocks/ascent",
+    "applications/ddisasm",
+    "applications/ddisasm-full",
+    "applications/doop",
+    "applications/doop/engines/ascent",
+    "applications/doop/engines/mini",
+    "applications/doop/engines/mini-keyed",
+    "applications/doop/shared",
+    "applications/doop/srd",
+    "applications/doop/srd-engines/harness",
+    "applications/doop/srd-engines/mini",
+    "applications/doop/srd-engines/mini-par",
+    "applications/polonius/shared",
+    "applications/polonius/engines/mini",
+    "applications/polonius/engines/mini-par",
+    "applications/polonius/plans",
+    "frontends/datalog/facade/configuration",
+    "frontends/datalog/facade/cq-datalog",
+    "frontends/datalog/facade/macros",
+    "frontends/datalog/languages/dl-incremental",
+    "frontends/datalog/languages/dl-round",
+    "frontends/datalog/languages/dl-source",
+    "frontends/datalog/languages/dl-storage",
+    "frontends/datalog/languages/dl-strata",
+    "applications/oracle",
+    "applications/oracle/engines/ascent",
+    "applications/oracle/engines/mini",
+    "applications/oracle/engines/mini-keyed",
+    "applications/oracle/shared",
+    "frontends/datalog/passes/canonical",
+    "frontends/datalog/passes/fork",
+    "frontends/datalog/passes/hasher",
+    "frontends/datalog/passes/incremental",
+    "frontends/datalog/passes/print-rounds",
+    "frontends/datalog/passes/schedule",
+    "frontends/datalog/passes/specialize",
+    "frontends/datalog/passes/storage",
+    "frontends/datalog/passes/stratify",
+    "frontends/datalog/passes/surface-if-let",
+    "frontends/datalog/print",
+    "frontends/datalog/support",
+    "frontends/datalog/test-passes",
+    "frontends/datalog/testkit",
+    "planning/planners/cost",
+]
+exclude = ["backends/gpu", "applications/doop-full/planner"]
+
+[workspace.package]
+version = "0.5.0-alpha.1"
+edition = "2024"
+rust-version = "1.85.1"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/lian-project/srdatalog"
+
+[workspace.dependencies]
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", features = ["extra-traits", "full", "visit", "visit-mut"] }
+rustc-hash = "=2.1.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+cq-datalog = { version = "0.5.0-alpha.1", path = "frontends/datalog/facade/cq-datalog" }
+cq-datalog-configuration = { version = "0.0.0", path = "frontends/datalog/facade/configuration" }
+cq-datalog-canonical = { version = "0.0.0", path = "frontends/datalog/passes/canonical" }
+cq-datalog-fork = { version = "0.0.0", path = "frontends/datalog/passes/fork" }
+cq-datalog-hasher = { version = "0.0.0", path = "frontends/datalog/passes/hasher" }
+cq-datalog-incremental = { version = "0.0.0", path = "frontends/datalog/passes/incremental" }
+cq-datalog-macros = { version = "0.0.0", path = "frontends/datalog/facade/macros" }
+cq-datalog-print = { version = "0.0.0", path = "frontends/datalog/print" }
+cq-datalog-print-rounds = { version = "0.0.0", path = "frontends/datalog/passes/print-rounds" }
+cq-datalog-schedule = { version = "0.0.0", path = "frontends/datalog/passes/schedule" }
+cq-datalog-specialize = { version = "0.0.0", path = "frontends/datalog/passes/specialize" }
+cq-datalog-storage = { version = "0.0.0", path = "frontends/datalog/passes/storage" }
+cq-datalog-stratify = { version = "0.0.0", path = "frontends/datalog/passes/stratify" }
+cq-datalog-support = { version = "0.0.0", path = "frontends/datalog/support" }
+cq-datalog-surface-if-let = { version = "0.0.0", path = "frontends/datalog/passes/surface-if-let" }
+cq-lang-datalog-incremental = { version = "0.0.0", path = "frontends/datalog/languages/dl-incremental" }
+cq-lang-datalog-round = { version = "0.0.0", path = "frontends/datalog/languages/dl-round" }
+cq-lang-datalog-source = { version = "0.0.0", path = "frontends/datalog/languages/dl-source" }
+cq-lang-datalog-storage = { version = "0.0.0", path = "frontends/datalog/languages/dl-storage" }
+cq-lang-datalog-strata = { version = "0.0.0", path = "frontends/datalog/languages/dl-strata" }
+
+# All generated code and compiler passes must share one MiniLinq source identity.
+bench-check = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed" }
+cq-cost-model = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed" }
+cq-evidence = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed" }
+cq-index-policy = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed", default-features = false }
+cq-lang-cq = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed", default-features = false }
+cq-lang-gpu = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed" }
+cq-lang-ix = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed", default-features = false }
+cq-lang-physical = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed", default-features = false }
+cq-lang-sequence = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed", default-features = false }
+cq-lang-structures = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed", default-features = false }
+cq-lang-vo = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed", default-features = false }
+cq-load = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed" }
+cq-order = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed", default-features = false }
+cq-physical-lowering = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed", default-features = false }
+cq-pipeline = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed" }
+cq-planners = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed" }
+cq-planners-plan = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed" }
+cq-planning = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed" }
+cq-rewrite-passes = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed" }
+cq-sequence-lowering = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed", default-features = false }
+cq-sequence-pull = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed", default-features = false }
+cq-stage = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed" }
+cq-storage = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed" }
+cq-structure-selection = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed", default-features = false }
+cq-syntax = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed" }
+cq-testkit = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed" }
+cq-word = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed" }
+mini-linq = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed" }
+own-push = { git = "https://github.com/lian-project/mini-linq.git", rev = "e5fb65ad166fd9b74a1c0287128bfaf1f6c2d7ed" }
+
+[profile.dev.build-override]
+opt-level = 3
+
+[profile.release.build-override]
+opt-level = 3

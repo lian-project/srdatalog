@@ -15,7 +15,7 @@ cq-lang-datalog-round = { path = "../../../frontends/datalog/languages/dl-round"
 proc-macro2 = "1"
 syn = { version = "2", features = ["full", "extra-traits"] }
 quote = "1"
-cq-stage = { version = "0.1.0", path = "../../../compiler/cq-stage" }
+cq-stage.workspace = true
 
 [dev-dependencies]
 cq-datalog-stratify = { path = "../../../frontends/datalog/passes/stratify" }

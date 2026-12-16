@@ -2,7 +2,7 @@
 //! extraction with the GPU pipeline and write the 37 outputs as Souffle TSV
 //! (compare with `applications/ddisasm-full/compare.py`).
 use datalog_ddisasm_full as full;
-use gpu_datalog_runtime::word::DeviceDictionary;
+use gpu_relational_runtime::word::DeviceDictionary;
 use std::{path::PathBuf, time::Instant};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -24,7 +24,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (coded, words) = full::encode_inputs(facts).map_err(|e| e.to_string())?;
     println!("load_seconds\t{:.3}", start.elapsed().as_secs_f64());
     println!("static_words\t{:?}", words.static_words());
-    let pool = gpu_datalog_runtime::thread_pool()?;
+    let pool = gpu_relational_runtime::thread_pool()?;
     let resident = DeviceDictionary::upload(pool, &words)?;
     let start = Instant::now();
     let results = ddisasm_full_gpu::engine::evaluate(coded, consts, resident.handle());

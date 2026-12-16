@@ -12,7 +12,7 @@ test-fixture = []
 default-query = []
 
 [dependencies]
-bench-check = { path = "../../../testkit/bench-check" }
+bench-check.workspace = true
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"

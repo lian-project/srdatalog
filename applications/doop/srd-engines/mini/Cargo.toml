@@ -12,8 +12,8 @@ planner-calibration = ["cq-datalog/planner-calibration", "srd-doop-harness/plann
 srd-doop-shared = { path = "../../srd" }
 srd-doop-harness = { path = "../harness" }
 cq-datalog = { path = "../../../../frontends/datalog/facade/cq-datalog" }
-mini-linq = { path = "../../../../distributions/mini-linq" }
-cq-storage = { path = "../../../../runtime/cq-storage" }
+mini-linq.workspace = true
+cq-storage.workspace = true
 
 [dev-dependencies]
 srd-doop-shared = { path = "../../srd", features = ["test-fixture"] }

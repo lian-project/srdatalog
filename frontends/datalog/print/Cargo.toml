@@ -30,6 +30,6 @@ cq-datalog-storage.workspace = true
 cq-datalog-stratify.workspace = true
 cq-datalog-incremental.workspace = true
 cq-stage.workspace = true
-cq-lang-ix = { path = "../../../languages/cq-lang-ix" }
-cq-lang-physical = { path = "../../../languages/cq-lang-physical" }
-cq-physical-lowering = { path = "../../../passes/cq-physical-lowering" }
+cq-lang-ix.workspace = true
+cq-lang-physical.workspace = true
+cq-physical-lowering.workspace = true

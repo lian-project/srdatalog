@@ -165,7 +165,7 @@ pub fn batch_source(seed: u64, count: usize, routes: &[(&str, &str)]) -> String 
     source
 }
 
-pub fn manifest(root: &Path) -> String {
+pub fn manifest(root: &Path) -> toml::Table {
     let mut manifest = String::from(
         "[package]\nname = \"datalog-generated-batch\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[workspace]\n[profile.dev.build-override]\nopt-level = 3\n[dependencies]\nrayon = \"1\"\n",
     );
@@ -179,10 +179,15 @@ pub fn manifest(root: &Path) -> String {
             "backends/parallel/runtime",
         ),
         ("cq-datalog-schedule", "frontends/datalog/passes/schedule"),
-        ("mini-linq", "distributions/mini-linq"),
-        ("cq-storage", "runtime/cq-storage"),
     ] {
         writeln!(manifest, "{name} = {{ path = {:?} }}", root.join(path)).unwrap();
+    }
+    let workspace: toml::Table = include_str!("../../../Cargo.toml").parse().unwrap();
+    let mut manifest: toml::Table = manifest.parse().unwrap();
+    for name in ["mini-linq", "cq-storage"] {
+        manifest["dependencies"].as_table_mut().unwrap().insert(
+            name.into(), workspace["workspace"]["dependencies"][name].clone(),
+        );
     }
     manifest
 }
@@ -201,7 +206,7 @@ fn run_cpu_routes(root: &Path, seed: u64, count: usize, routes: &[(&str, &str)])
         .join("target/generated-datalog")
         .join(format!("{seed}-{count}-{}", routes.len()));
     std::fs::create_dir_all(directory.join("src")).unwrap();
-    std::fs::write(directory.join("Cargo.toml"), manifest(root)).unwrap();
+    std::fs::write(directory.join("Cargo.toml"), toml::to_string(&manifest(root)).unwrap()).unwrap();
     std::fs::write(
         directory.join("src/main.rs"),
         batch_source(seed, count, routes),

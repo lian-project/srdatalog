@@ -11,5 +11,5 @@ default = []
 counters = ["cq-storage/counters"]
 
 [dependencies]
-cq-storage = { path = "../../../runtime/cq-storage" }
-cq-testkit = { version = "0.1.0", path = "../../../testkit/cq-testkit", features = ["golden"] }
+cq-storage.workspace = true
+cq-testkit = { workspace = true, features = ["golden"] }

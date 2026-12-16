@@ -1,6 +1,8 @@
 [package]
 name = "cq-datalog"
-version = "0.0.0"
+version.workspace = true
+repository.workspace = true
+description = "Compile recursive Datalog rules over Rust relations with MiniLinq"
 edition.workspace = true
 rust-version = "1.85.1"
 license.workspace = true
@@ -29,7 +31,7 @@ rustc-hash.workspace = true
 own-push.workspace = true
 
 [dev-dependencies]
-cq-cost-model = { path = "../../../../planning/planners/model", version = "0.1.0" }
+cq-cost-model.workspace = true
 mini-linq.workspace = true
 cq-load.workspace = true
 cq-stage.workspace = true

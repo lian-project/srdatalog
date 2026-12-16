@@ -25,6 +25,6 @@ oracle-mini = { path = "../engines/mini", optional = true }
 oracle-ascent = { path = "../engines/ascent", optional = true }
 oracle-mini-par = { path = "engines/mini-par", optional = true }
 oracle-ascent-par = { path = "engines/ascent-par", optional = true }
-cq-storage = { version = "0.1.0", path = "../../../runtime/cq-storage", optional = true }
+cq-storage = { workspace = true, optional = true }
 rayon = "1"
-cq-testkit = { version = "0.1.0", path = "../../../testkit/cq-testkit", features = ["golden"] }
+cq-testkit = { workspace = true, features = ["golden"] }

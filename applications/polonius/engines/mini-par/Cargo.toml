@@ -16,6 +16,6 @@ cq-datalog = { path = "../../../../frontends/datalog/facade/cq-datalog" }
 cq-datalog-schedule = { path = "../../../../frontends/datalog/passes/schedule" }
 cq-datalog-parallel = { path = "../../../../backends/parallel" }
 cq-datalog-parallel-runtime = { path = "../../../../backends/parallel/runtime" }
-mini-linq = { path = "../../../../distributions/mini-linq" }
-cq-storage = { path = "../../../../runtime/cq-storage" }
+mini-linq.workspace = true
+cq-storage.workspace = true
 rayon = "1"

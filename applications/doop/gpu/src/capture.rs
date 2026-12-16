@@ -1,6 +1,6 @@
 //! Capture one subdirectory per hole/round; the manifest commits a completed
 //! observation only after the generated kernel has returned its raw batch.
-use gpu_datalog_runtime::{Result, capture::RowSource};
+use gpu_relational_runtime::{Result, capture::RowSource};
 use serde_json::{Value, json};
 use std::{cell::RefCell, collections::HashMap, env, fs, path::PathBuf};
 

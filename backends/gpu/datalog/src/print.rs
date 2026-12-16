@@ -145,7 +145,7 @@ fn memory_snapshot(
             .filter(|layout| layout.relation == index)
             .map(|layout| &layout.host)
             .collect::<Vec<_>>();
-        quote!(__cq_gpu_memory_usage[#index] = ::gpu_datalog_runtime::MemoryUse {
+        quote!(__cq_gpu_memory_usage[#index] = ::gpu_relational_runtime::MemoryUse {
             name: #name, rows: #canonical.len(), accepted_live_bytes: #canonical.live_bytes(),
             accepted_bytes: #canonical.allocated_bytes(),
             layout_live_bytes: 0usize #(+ #layouts.live_bytes())*,
@@ -155,7 +155,7 @@ fn memory_snapshot(
     });
     quote!(if __cq_gpu_trace_memory {
         #(#entries)*
-        ::gpu_datalog_runtime::trace_memory(&__cq_gpu_pool, #stage, &__cq_gpu_memory_usage);
+        ::gpu_relational_runtime::trace_memory(&__cq_gpu_pool, #stage, &__cq_gpu_memory_usage);
     })
 }
 
@@ -368,8 +368,8 @@ fn filtered_view(
         let #view_fresh = if #fresh.is_empty() {
             // SAFETY: an empty prefix is trivially sorted and unique.
             unsafe {
-                ::gpu_datalog_runtime::SortedBatch::from_sorted(
-                    ::gpu_datalog_runtime::Buffer::uninitialized(__cq_gpu_pool.clone(), 0)?, 0,
+                ::gpu_relational_runtime::SortedBatch::from_sorted(
+                    ::gpu_relational_runtime::Buffer::uninitialized(__cq_gpu_pool.clone(), 0)?, 0,
                 )?
             }
         } else {
@@ -377,7 +377,7 @@ fn filtered_view(
             let __cq_gpu_arena = &mut arena;
             let #binding = &#host;
             let batch = #invocation;
-            let buffer = ::gpu_datalog_runtime::concatenate_batches::<#word>(__cq_gpu_pool.clone(), &#packing, &[batch])?;
+            let buffer = ::gpu_relational_runtime::concatenate_batches::<#word>(__cq_gpu_pool.clone(), &#packing, &[batch])?;
             // SAFETY: the view hole's answer is duplicate-free (DL-FilterView:
             // distinct base rows, injective projection), packed in the view's
             // packing by the concatenation above.
@@ -512,28 +512,28 @@ fn publication_code(
     let size = local("admit_input_len", i);
     let start = quote! {
         let #size = #candidates.iter().map(|batch| batch.len()).sum::<usize>();
-        if ::gpu_datalog_runtime::profiling() {
-            ::gpu_datalog_runtime::profile_enter(&__cq_gpu_pool, #index_in_stratum, "admit", #relation_name);
+        if ::gpu_relational_runtime::profiling() {
+            ::gpu_relational_runtime::profile_enter(&__cq_gpu_pool, #index_in_stratum, "admit", #relation_name);
         }
     };
     let report = quote! {
-        if ::gpu_datalog_runtime::trace_kernels() {
+        if ::gpu_relational_runtime::trace_kernels() {
             ::std::eprintln!("gpu_datalog_admission\tstratum={}\tphase={}\tround={}\trelation={}\tcandidates={}\tadmitted={}",
                 #index_in_stratum, #phase, __cq_gpu_round, #relation_name, #size, #fresh.len());
         }
     };
     let publish = quote!({
         #report
-        if ::gpu_datalog_runtime::profiling() {
-            ::gpu_datalog_runtime::profile_enter(&__cq_gpu_pool, #index_in_stratum, "orders", #relation_name);
+        if ::gpu_relational_runtime::profiling() {
+            ::gpu_relational_runtime::profile_enter(&__cq_gpu_pool, #index_in_stratum, "orders", #relation_name);
         }
         #orders
-        if ::gpu_datalog_runtime::profiling() {
-            ::gpu_datalog_runtime::profile_enter(&__cq_gpu_pool, #index_in_stratum, "publish", #relation_name);
+        if ::gpu_relational_runtime::profiling() {
+            ::gpu_relational_runtime::profile_enter(&__cq_gpu_pool, #index_in_stratum, "publish", #relation_name);
         }
         #(#operations)*
-        if ::gpu_datalog_runtime::profiling() {
-            ::gpu_datalog_runtime::profile_enter(&__cq_gpu_pool, #index_in_stratum, "holes", "");
+        if ::gpu_relational_runtime::profiling() {
+            ::gpu_relational_runtime::profile_enter(&__cq_gpu_pool, #index_in_stratum, "holes", "");
         }
     });
     // SAFETY: every candidate uses this relation's checked packing. Each
@@ -547,7 +547,7 @@ fn publication_code(
         quote!(match __cq_cut_fresh.take() {
             Some((fresh, distinct)) => {
                 #canonical.record_admission(&#packing, #permutation, #size, distinct);
-                ::gpu_datalog_runtime::Admission::Ready(fresh)
+                ::gpu_relational_runtime::Admission::Ready(fresh)
             }
             None => #submit,
         })
@@ -574,7 +574,7 @@ fn publication_code(
         let bridge = small_cut.then(|| quote!(|| __cq_cut_fresh.is_some()));
         let needed = quote! {
             #size != 0 || !#delta.is_empty() #bridge
-                || ::gpu_datalog_runtime::profiling() || ::gpu_datalog_runtime::trace_kernels()
+                || ::gpu_relational_runtime::profiling() || ::gpu_relational_runtime::trace_kernels()
         };
         let prepare = quote! {
             #start
@@ -592,7 +592,7 @@ fn publication_code(
     } else { (prepare, resolve, publish) };
     Ok(AdmissionCode {
         serial: quote!({
-            let mut __cq_admit_group = ::gpu_datalog_runtime::AdmissionCounts::new(__cq_gpu_pool.clone(), 1)?;
+            let mut __cq_admit_group = ::gpu_relational_runtime::AdmissionCounts::new(__cq_gpu_pool.clone(), 1)?;
             #prepare
             let __cq_admit_snapshot = __cq_admit_group.observe()?;
             #resolve
@@ -1274,7 +1274,7 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
             let invocation = generate_set()?;
             let arena = &device.relations[owners[index]].arena;
             let declared = parameters.iter().map(|(parameter, _, ty)| quote!(#parameter: &#ty));
-            let batch = quote!(::gpu_datalog_runtime::CandidateBatch);
+            let batch = quote!(::gpu_relational_runtime::CandidateBatch);
             let result = if crate::bindings::head_argument(hole) || private.contains(&index) {
                 quote!(::core::option::Option<#batch>)
             } else {
@@ -1320,7 +1320,7 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
     if !union_inventory.is_empty() {
         let inventory = union_inventory.join("\n");
         initialize.push(quote! {
-            if ::gpu_datalog_runtime::trace_kernels() { ::std::eprintln!("{}", #inventory); }
+            if ::gpu_relational_runtime::trace_kernels() { ::std::eprintln!("{}", #inventory); }
         });
     }
     for (index, (layout, record)) in context.layouts.iter().zip(&device.layouts).enumerate() {
@@ -1341,7 +1341,7 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
         );
         let runner = program_runner();
         initialize.push(quote!(
-            let (#packing, mut #state, mut #host) = #runner(#[inline] || -> ::gpu_datalog_runtime::Result<(_, #state_ty, #ty)> {
+            let (#packing, mut #state, mut #host) = #runner(#[inline] || -> ::gpu_relational_runtime::Result<(_, #state_ty, #ty)> {
                 let __cq_gpu_packing = #packing_init;
                 let __cq_gpu_state: #state_ty = #state_init;
                 let __cq_gpu_view: #ty = #init;
@@ -1381,7 +1381,7 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
         );
         let runner = program_runner();
         initialize.push(quote!(
-            let (#packing, #state, mut #host) = #runner(#[inline] || -> ::gpu_datalog_runtime::Result<(_, #state_ty, #ty)> {
+            let (#packing, #state, mut #host) = #runner(#[inline] || -> ::gpu_relational_runtime::Result<(_, #state_ty, #ty)> {
                 let __cq_gpu_packing = #packing_init;
                 let __cq_gpu_state: #state_ty = #state_init;
                 let __cq_gpu_view: #ty = #init;
@@ -1401,7 +1401,7 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
         let packing_init = &record.packing;
         let runner = program_runner();
         initialize.push(quote!(
-            let #packing = #runner(#[inline] || -> ::gpu_datalog_runtime::Result<::gpu_datalog_runtime::Packing> {
+            let #packing = #runner(#[inline] || -> ::gpu_relational_runtime::Result<::gpu_relational_runtime::Packing> {
                 Ok(#packing_init)
             })?;
         ));
@@ -1412,7 +1412,7 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
             let (sorter, ty, init) = (local("view_sorter", index), &state.state, &state.state_init);
             let runner = program_runner();
             initialize.push(quote!(
-                let #sorter: #ty = #runner(#[inline] || -> ::gpu_datalog_runtime::Result<#ty> {
+                let #sorter: #ty = #runner(#[inline] || -> ::gpu_relational_runtime::Result<#ty> {
                     Ok(#init)
                 })?;
             ));
@@ -1432,7 +1432,7 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
         let (ty, init) = (&relation.providers.delta.ty, &relation.providers.delta_init);
         let runner = program_runner();
         initialize.push(quote!(
-            let mut #delta: #ty = #runner(#[inline] || -> ::gpu_datalog_runtime::Result<#ty> {
+            let mut #delta: #ty = #runner(#[inline] || -> ::gpu_relational_runtime::Result<#ty> {
                 let __cq_gpu_active_bits = #active_bits;
                 Ok(#init)
             })?;
@@ -1458,12 +1458,12 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
         let fresh = local("fresh", index);
         let fallback = admission(program, context, index, &upload, &fresh);
         let (check_order, admit) = if record.candidate_order == "canonical" {
-            (quote!(::gpu_datalog_runtime::prepare_edb(words)), quote!(
+            (quote!(::gpu_relational_runtime::prepare_edb(words)), quote!(
                 let #fresh = if __cq_gpu_ordered {
                     let len = #upload.len();
                     // SAFETY: prepare_edb established strict packed order, and this
                     // is the initial admission against an empty canonical set.
-                    unsafe { ::gpu_datalog_runtime::SortedBatch::from_sorted(#upload, len)? }
+                    unsafe { ::gpu_relational_runtime::SortedBatch::from_sorted(#upload, len)? }
                 } else { #fallback #fresh };
             ))
         } else { (quote!((words.len(), false)), fallback) };
@@ -1490,10 +1490,10 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
         let flag_types = flags.iter().map(|_| quote!(bool));
         let build = quote! {
                 __cq_gpu_edb_phase("edb/pack", #name);
-                let (#upload, __cq_gpu_ordered) = ::gpu_datalog_runtime::Buffer::from_iter_async(
+                let (#upload, __cq_gpu_ordered) = ::gpu_relational_runtime::Buffer::from_iter_async(
                     __cq_gpu_pool.clone(),
                     ::cq_storage::rows::Rows::rows(host)
-                        .map(<(#(#columns,)*) as ::gpu_datalog_runtime::ScalarTuple>::pack_row::<#word>),
+                        .map(<(#(#columns,)*) as ::gpu_relational_runtime::ScalarTuple>::pack_row::<#word>),
                     |words| {
                         let prepared = #check_order;
                         __cq_gpu_edb_phase("edb/upload", #name);
@@ -1528,9 +1528,9 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
             let views = view_refresh(program, &full_states, &holes, &context.view_loads, index, canonical_host)?;
             initialize.push(quote!(
                 #(#constants)*
-                let ((#(#flags,)*), #state) = #runner(#[inline] || -> ::gpu_datalog_runtime::Result<_> {
+                let ((#(#flags,)*), #state) = #runner(#[inline] || -> ::gpu_relational_runtime::Result<_> {
                     struct __CqInputSite;
-                    let input: &::gpu_datalog_runtime::ResidentInput<'_, (#(#types,)*)> = #expression;
+                    let input: &::gpu_relational_runtime::ResidentInput<'_, (#(#types,)*)> = #expression;
                     let host = input.rows();
                     let __cq_gpu_guards = (#(#tests,)*);
                     let (run, (#(#saved,)*)) = input.prepare::<__CqInputSite, _>(&__cq_gpu_pool, || {
@@ -1546,7 +1546,7 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
             let views = view_refresh(program, &full_states, &holes, &context.view_loads, index, &fresh)?;
             initialize.push(quote!(
                 #(#constants)*
-                let (#(#flags,)*) = #runner(#[inline] || -> ::gpu_datalog_runtime::Result<(#(#flag_types,)*)> {
+                let (#(#flags,)*) = #runner(#[inline] || -> ::gpu_relational_runtime::Result<(#(#flag_types,)*)> {
                     __cq_gpu_edb_phase("edb/input", #name);
                     let host = &(#expression);
                     let __cq_gpu_guards = (#(#tests,)*);
@@ -1585,7 +1585,7 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
                 let __cq_gpu_arena = &mut arena;
                 let batch = #invocation;
                 let packing = #packing;
-                let buffer = ::gpu_datalog_runtime::concatenate_batches::<#word>(__cq_gpu_pool.clone(), &packing, &[batch])?;
+                let buffer = ::gpu_relational_runtime::concatenate_batches::<#word>(__cq_gpu_pool.clone(), &packing, &[batch])?;
                 let state: #state_ty = #state_init;
                 // SAFETY: candidate concatenation used this checked projected packing.
                 let run = unsafe { state.sort_unique(&buffer, buffer.len())? };
@@ -1620,9 +1620,9 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
             advance.extend(quote!(let #old = ::core::mem::replace(&mut #saved, #host.clone());));
         }
         let (seed_groups, seed) = phase(program, &full_states, index, round::schedule::SEED, &holes, &shared_epochs, &private, &owner_private, &gates, &old_reads, &lanes)?;
-        let seed = quote!(#initial #seed_runner(#[inline] || -> ::gpu_datalog_runtime::Result<()> { #seed Ok(()) })?;);
+        let seed = quote!(#initial #seed_runner(#[inline] || -> ::gpu_relational_runtime::Result<()> { #seed Ok(()) })?;);
         let (step_groups, step) = phase(program, &full_states, index, round::schedule::STEP, &holes, &shared_epochs, &private, &owner_private, &gates, &old_reads, &lanes)?;
-        let step = quote!(#step_runner(#[inline] || -> ::gpu_datalog_runtime::Result<()> { #advance #step Ok(()) })?;);
+        let step = quote!(#step_runner(#[inline] || -> ::gpu_relational_runtime::Result<()> { #advance #step Ok(()) })?;);
         let lengths = stratum
             .termination
             .iter()
@@ -1701,7 +1701,7 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
         let trim = (index + 1 < context.strata.len()).then(|| quote!(__cq_gpu_pool.release_unused()?;));
         let lane_count = lanes.len().min(4);
         let lane_setup = (lane_count != 0).then(|| quote!(
-            let __cq_gpu_lanes = ::gpu_datalog_runtime::Lanes::new(&__cq_gpu_pool, #lane_count)?;
+            let __cq_gpu_lanes = ::gpu_relational_runtime::Lanes::new(&__cq_gpu_pool, #lane_count)?;
         ));
         let arenas = stratum.members.iter().map(|&i| {
             let arena = local("arena", i);
@@ -1727,8 +1727,8 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
         );
         let stratum_id = u32::try_from(index).expect("stratum index exceeds marker ABI");
         strata.push(quote!({
-            let __cq_gpu_scc = ::gpu_datalog_runtime::phases::SccRange::enter(#stratum_id);
-            #stratum_runner(#[inline] || -> ::gpu_datalog_runtime::Result<()> {
+            let __cq_gpu_scc = ::gpu_relational_runtime::phases::SccRange::enter(#stratum_id);
+            #stratum_runner(#[inline] || -> ::gpu_relational_runtime::Result<()> {
                 #lane_setup
                 #(#arenas)*
                 #(#keys)*
@@ -1738,7 +1738,7 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
                 #rounds
                 Ok(())
             })?;
-            if ::gpu_datalog_runtime::release_at_stratum_boundary(&__cq_gpu_pool) {
+            if ::gpu_relational_runtime::release_at_stratum_boundary(&__cq_gpu_pool) {
                 ::cq_gpu_sequence_runtime::release_cached_scratch(&__cq_gpu_pool);
                 #trim
             }
@@ -1755,7 +1755,7 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
             let ty = &declared.ty;
             match symbols.codec(declared.logical_type_id) {
                 // DECODE P: generated SymbolCodec inverse resolves final datalog host output fields.
-                Some(codec) => quote!(<#codec as ::gpu_datalog_runtime::SymbolCodec<#ty>>::decode(__cq_gpu_row.field(#position) as u32)),
+                Some(codec) => quote!(<#codec as ::gpu_relational_runtime::SymbolCodec<#ty>>::decode(__cq_gpu_row.field(#position) as u32)),
                 // DECODE P: generated numeric carrier inversion constructs final host output fields.
                 None => quote!(__cq_gpu_row.field(#position) as #ty),
             }
@@ -1763,7 +1763,7 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
         // Canonical keys cross to the host only at the output boundary, where
         // each is written once as its logical host row.
         let runner = program_runner();
-        quote!(#runner(#[inline] || -> ::gpu_datalog_runtime::Result<_> {
+        quote!(#runner(#[inline] || -> ::gpu_relational_runtime::Result<_> {
             // DECODE P: invert canonical radix key fields only at final output.
             Ok(#host.publish_rows(&mut __cq_gpu_output, |__cq_gpu_row| (#(#fields,)*))?.into_iter())
         })?)
@@ -1803,43 +1803,43 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
     syn::parse2(quote!({
         #packed_aliases
         #(#hole_items)*
-        (|| -> ::gpu_datalog_runtime::Result<_> {
-            let __cq_gpu_pool = ::gpu_datalog_runtime::thread_pool()?;
+        (|| -> ::gpu_relational_runtime::Result<_> {
+            let __cq_gpu_pool = ::gpu_relational_runtime::thread_pool()?;
             #strategy
-            ::gpu_datalog_runtime::phases::start();
+            ::gpu_relational_runtime::phases::start();
             let __cq_gpu_edb_phase = |phase: &'static str, relation: &str| {
-                if ::gpu_datalog_runtime::profiling() {
-                    ::gpu_datalog_runtime::profile_enter(&__cq_gpu_pool, 0, phase, relation);
+                if ::gpu_relational_runtime::profiling() {
+                    ::gpu_relational_runtime::profile_enter(&__cq_gpu_pool, 0, phase, relation);
                 }
             };
             __cq_gpu_edb_phase("setup", "");
             let __cq_gpu_trace_rounds = ::std::env::var_os("GPU_DATALOG_TRACE_ROUNDS").is_some();
             let __cq_gpu_trace_memory = ::std::env::var_os("GPU_DATALOG_TRACE_MEMORY").is_some();
-            ::gpu_datalog_runtime::reset_work_counters();
+            ::gpu_relational_runtime::reset_work_counters();
             let mut __cq_gpu_memory_usage = if __cq_gpu_trace_memory {
-                ::std::vec![::gpu_datalog_runtime::MemoryUse::default(); #relation_count]
+                ::std::vec![::gpu_relational_runtime::MemoryUse::default(); #relation_count]
             } else { ::std::vec::Vec::new() };
             #early_setup
             #(#initialize)*
             #initialized
             #input_setup
-            ::gpu_datalog_runtime::phases::mark(&__cq_gpu_pool, "setup")?;
-            if ::gpu_datalog_runtime::profiling() {
-                ::gpu_datalog_runtime::profile_enter(&__cq_gpu_pool, 0, "holes", "");
+            ::gpu_relational_runtime::phases::mark(&__cq_gpu_pool, "setup")?;
+            if ::gpu_relational_runtime::profiling() {
+                ::gpu_relational_runtime::profile_enter(&__cq_gpu_pool, 0, "holes", "");
             }
-            ::gpu_datalog_runtime::trace_work("setup");
-            ::gpu_datalog_runtime::reset_work_counters();
+            ::gpu_relational_runtime::trace_work("setup");
+            ::gpu_relational_runtime::reset_work_counters();
             #(#strata)*
-            if ::gpu_datalog_runtime::profiling() {
-                ::gpu_datalog_runtime::profile_report(&__cq_gpu_pool);
+            if ::gpu_relational_runtime::profiling() {
+                ::gpu_relational_runtime::profile_report(&__cq_gpu_pool);
             }
             if __cq_gpu_trace_memory { #(#census)* }
-            ::gpu_datalog_runtime::phases::mark(&__cq_gpu_pool, "fixpoint")?;
-            ::gpu_datalog_runtime::trace_work("fixpoint");
-            let mut __cq_gpu_output = ::gpu_datalog_runtime::OutputStaging::new(&__cq_gpu_pool);
+            ::gpu_relational_runtime::phases::mark(&__cq_gpu_pool, "fixpoint")?;
+            ::gpu_relational_runtime::trace_work("fixpoint");
+            let mut __cq_gpu_output = ::gpu_relational_runtime::OutputStaging::new(&__cq_gpu_pool);
             let __cq_gpu_result = #result;
             ::std::mem::drop(__cq_gpu_output);
-            ::gpu_datalog_runtime::phases::mark(&__cq_gpu_pool, "output")?;
+            ::gpu_relational_runtime::phases::mark(&__cq_gpu_pool, "output")?;
             Ok(__cq_gpu_result)
         })().expect("GPU Datalog execution failed")
     }))
@@ -2031,7 +2031,7 @@ fn head_attempts(
                 if fresh > distinct || distinct > rows { return Err("invalid small-admission summary".into()); }
                 // SAFETY: the validated writer fed this same-cut, same-stream
                 // stable sort and absent compaction. No consumer saw padding.
-                __cq_cut_fresh = Some((unsafe { ::gpu_datalog_runtime::SortedBatch::from_sorted(output, fresh)? }, distinct));
+                __cq_cut_fresh = Some((unsafe { ::gpu_relational_runtime::SortedBatch::from_sorted(output, fresh)? }, distinct));
             }
         }
     });
@@ -2162,7 +2162,7 @@ fn phase(
             let counter_scope = std::env::var_os("CQ_EXPANSION_COUNTERS").is_some().then(|| quote! {
                 let __cq_expansion_capture = ::cq_gpu_runtime::expansions::Capture::begin();
                 let __cq_expansion_previous_timing = ::cq_gpu_runtime::arena_timing_enabled();
-                if ::gpu_datalog_runtime::trace_kernels() {
+                if ::gpu_relational_runtime::trace_kernels() {
                     ::cq_gpu_runtime::enable_arena_timing(true);
                 }
             });
@@ -2182,7 +2182,7 @@ fn phase(
                 let fresh = format_ident!("__cq_expansion_fresh");
                 let admit = admission(program, context, rule.head, &rows, &fresh);
                 Some(quote! {
-                    if ::gpu_datalog_runtime::trace_kernels() {
+                    if ::gpu_relational_runtime::trace_kernels() {
                         if let Some(timing) = ::cq_gpu_runtime::take_last_timings() {
                             ::std::eprintln!("gpu_datalog_hole_timing\trule={}\tvariant={}\tdelta={}\titeration={}\thole={}\tkernel_ms={:.6}\ttotal_ms={:.6}\twall_ms={:.6}",
                                 #rule_name, #variant, #delta, __cq_gpu_round, #hole,
@@ -2192,7 +2192,7 @@ fn phase(
                     }
                     // SQ-ExpansionCounters: this rule's fresh rows against the
                     // committed canonical layout, without publishing them.
-                    let #rows = ::gpu_datalog_runtime::concatenate_batches::<#word>(
+                    let #rows = ::gpu_relational_runtime::concatenate_batches::<#word>(
                         __cq_gpu_pool.clone(), &#packing, ::core::slice::from_ref(&__cq_gpu_batch))?;
                     #admit
                     __cq_expansion_capture.report(#rule_name, #variant, __cq_gpu_round, #fresh.len());
@@ -2214,7 +2214,7 @@ fn phase(
                     if let Some(__cq_gpu_batch) = __cq_gpu_batch {
                         #trace_batch
                         #candidates.push(__cq_gpu_batch);
-                    } else if __cq_gpu_trace_memory || ::gpu_datalog_runtime::trace_kernels() {
+                    } else if __cq_gpu_trace_memory || ::gpu_relational_runtime::trace_kernels() {
                         let count = __cq_gpu_arena.trace_head_count()?;
                         let rows = count.checked_sub(*__cq_gpu_last).ok_or("Sequence device cursor wrapped")?;
                         *__cq_gpu_last = count;
@@ -2223,7 +2223,7 @@ fn phase(
                             ::std::eprintln!("gpu_datalog_hole_result\tstratum={}\tphase={}\thole={}\trows={}\tcapacity={}\tbytes={}",
                                 #index, #phase, #hole, rows, capacity, capacity * (#packing.word_bits() as usize / 8));
                         }
-                        if ::gpu_datalog_runtime::trace_kernels() {
+                        if ::gpu_relational_runtime::trace_kernels() {
                             ::std::eprintln!("gpu_datalog_head_dispatch\tstratum={}\tphase={}\tround={}\thole={}\thead={}\tcapacity={}\tcandidates={}",
                                 #index, #phase, __cq_gpu_round, #hole, #head_name, capacity, rows);
                         }
@@ -2247,8 +2247,8 @@ fn phase(
                 #prior
                 #scan
                 if #live {
-                    if ::gpu_datalog_runtime::profiling() {
-                        ::gpu_datalog_runtime::profile_enter(&__cq_gpu_pool, #index, "holes", #profile_label);
+                    if ::gpu_relational_runtime::profiling() {
+                        ::gpu_relational_runtime::profile_enter(&__cq_gpu_pool, #index, "holes", #profile_label);
                     }
                     if __cq_gpu_trace_memory {
                         let memory = __cq_gpu_pool.memory_stats();
@@ -2264,7 +2264,7 @@ fn phase(
                 } else {
                     // A positive input is empty: no lease, no launch, no readback.
                     #arena.skip_empty_hole(#hole);
-                    if ::gpu_datalog_runtime::trace_kernels() {
+                    if ::gpu_relational_runtime::trace_kernels() {
                         ::std::eprintln!("gpu_datalog_hole_skip\tstratum={}\tphase={}\tround={}\thole={}",
                             #index, #phase, __cq_gpu_round, #hole);
                     }
@@ -2282,7 +2282,7 @@ fn phase(
                 let arena_ty = &device.relations[rule.head].arena;
                 let batches_ty = &device.relations[rule.head].candidates;
                 functions.push(quote! {
-                    let #function = |#arena: &mut #arena_ty, #candidates: &mut #batches_ty, __cq_gpu_last: &mut usize| -> ::gpu_datalog_runtime::Result<()> {
+                    let #function = |#arena: &mut #arena_ty, #candidates: &mut #batches_ty, __cq_gpu_last: &mut usize| -> ::gpu_relational_runtime::Result<()> {
                         #launch
                         Ok(())
                     };
@@ -2314,7 +2314,7 @@ fn phase(
                 let function = local("launch", hole);
                 let arena_ty = &device.relations[rule.head].arena;
                 functions.push(quote! {
-                    let #function = |#arena: &mut #arena_ty| -> ::gpu_datalog_runtime::Result<Option<::gpu_datalog_runtime::CandidateBatch>> {
+                    let #function = |#arena: &mut #arena_ty| -> ::gpu_relational_runtime::Result<Option<::gpu_relational_runtime::CandidateBatch>> {
                         Ok(#launch)
                     };
                 });
@@ -2347,16 +2347,16 @@ fn phase(
             let mut slots = vec![quote!(); members.len()];
             for (&member, &slot) in &members {
                 let kind = match member { Member::Private { .. } => quote!(Private), Member::Head(_) => quote!(Head) };
-                slots[slot] = quote!(::gpu_datalog_runtime::EpochMember::#kind);
+                slots[slot] = quote!(::gpu_relational_runtime::EpochMember::#kind);
             }
             if let Some(epoch) = round_shared {
                 let n = epoch.slots;
-                groups.extend(quote!(let #group = ::gpu_datalog_runtime::EpochCut::with_shared(__cq_gpu_pool.clone(), &[#(#slots),*], #n)?;));
+                groups.extend(quote!(let #group = ::gpu_relational_runtime::EpochCut::with_shared(__cq_gpu_pool.clone(), &[#(#slots),*], #n)?;));
             } else if cut_relation.is_some() {
                 let kind = &slots[0];
-                groups.extend(quote!(let #group = ::gpu_datalog_runtime::EpochCut::with_small_admission(__cq_gpu_pool.clone(), #kind)?;));
+                groups.extend(quote!(let #group = ::gpu_relational_runtime::EpochCut::with_small_admission(__cq_gpu_pool.clone(), #kind)?;));
             } else {
-                groups.extend(quote!(let #group = ::gpu_datalog_runtime::EpochCut::new(__cq_gpu_pool.clone(), &[#(#slots),*])?;));
+                groups.extend(quote!(let #group = ::gpu_relational_runtime::EpochCut::new(__cq_gpu_pool.clone(), &[#(#slots),*])?;));
             }
             let small = cut_relation.map(|rel| {
                 let arena = local("arena", rel);
@@ -2398,7 +2398,7 @@ fn phase(
             let publish = code.iter().map(|p| &p.publish);
             steps.push(quote!({
                 let mut __cq_admit_group =
-                    ::gpu_datalog_runtime::AdmissionCounts::new(__cq_gpu_pool.clone(), #width)?;
+                    ::gpu_relational_runtime::AdmissionCounts::new(__cq_gpu_pool.clone(), #width)?;
                 #(#prepare)*
                 let __cq_admit_snapshot = __cq_admit_group.observe()?;
                 #(#resolve)*
@@ -2423,7 +2423,7 @@ fn phase(
     Ok((groups, quote!(
         #before
         let __cq_gpu_readbacks_before = if __cq_gpu_trace_rounds {
-            ::gpu_datalog_runtime::readback_count()
+            ::gpu_relational_runtime::readback_count()
         } else { 0 };
         let mut __cq_gpu_head_replays = 0usize;
         #(#batches)* #(#steps)*
@@ -2432,7 +2432,7 @@ fn phase(
             ::std::eprintln!(
                 "gpu_datalog_round\tstratum={}\tphase={}\tround={}\thead_replays={}\treadbacks={}",
                 #index, #phase, __cq_gpu_round, __cq_gpu_head_replays,
-                ::gpu_datalog_runtime::readback_count() - __cq_gpu_readbacks_before,
+                ::gpu_relational_runtime::readback_count() - __cq_gpu_readbacks_before,
             );
         }
         __cq_gpu_round += 1;

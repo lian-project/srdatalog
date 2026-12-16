@@ -22,7 +22,7 @@ fn main() -> Result<()> {
     if args.len() < 2 {
         return Err("expected at least one component file".into());
     }
-    let pool = gpu_datalog_runtime::thread_pool()?;
+    let pool = gpu_relational_runtime::thread_pool()?;
     let mut forest = (plan == Some("forest"))
         .then(|| forest::Plan::new(pool))
         .transpose()?;
