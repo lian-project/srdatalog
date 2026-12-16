@@ -54,7 +54,8 @@ Input declarations bind Rust collections of tuples. The first rule seeds `Reach`
 | Write a recursive query or customize a pipeline | [`cq_datalog::datalog!` and `DatalogConfiguration`](frontends/datalog/facade/cq-datalog/src/lib.rs) |
 | Partition scans and shard admission across CPU workers | [Parallel pipeline and examples](backends/parallel/src/lib.rs) |
 | Export checked plans and evaluate candidate orders | [`cq-cost`](planning/planners/cost/src/main.rs) |
-| Run program analyses | [DOOP](applications/doop), [Polonius](applications/polonius), [CodeQL blocks](applications/codeql-blocks), [ddisasm](applications/ddisasm) |
+| Read analysis rules and find runners | [Applications](applications/README.md) · [All query suites](https://github.com/lian-project/workloads/blob/main/catalog/README.md) |
+| Run CodeQL predicate ports | [Blocks and dominance](applications/codeql-blocks) · [SSA and Stage 1](https://github.com/lian-project/workloads/tree/main/codeql) |
 | Inspect compiler contracts | [Source, Strata, Incremental, Storage and Round](frontends/datalog/languages) |
 
 ## Where planning happens
