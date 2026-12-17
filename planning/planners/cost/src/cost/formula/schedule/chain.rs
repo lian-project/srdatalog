@@ -9,7 +9,10 @@ use super::{
 use cq_cost_model::AdviceReport;
 use cq_evidence::DatasetEvidence;
 use cq_pipeline::Configuration;
-use cq_schedule::{contract::Observation, symbolic::Expression};
+use cq_schedule::{
+    contract::Observation,
+    symbolic::{Expression, Search},
+};
 use cq_stage::Language;
 use proc_macro2::TokenStream;
 use std::{
@@ -27,6 +30,13 @@ type Value = Box<dyn Any>;
 type Slots = [Option<Value>];
 type Run = Box<dyn Fn(&mut Slots) -> Result<Value>>;
 type Prepare = dyn Fn(&dyn Any, &mut Decisions, [usize; 2]) -> Result<Run>;
+type Alternatives<T> = Search<'static, T, ExportError>;
+type Optimize = dyn Fn(&dyn Any, Value) -> Alternatives<Value>;
+
+enum Implementation {
+    Pass(Box<Prepare>),
+    Optimization(Rc<Optimize>),
+}
 
 #[derive(Clone, Copy)]
 struct Port {
@@ -61,7 +71,7 @@ pub(super) struct Edge {
     goal: Port,
     inputs: Inputs,
     output: Port,
-    prepare: Box<Prepare>,
+    implementation: Implementation,
 }
 struct Node {
     edge: Edge,
@@ -69,11 +79,9 @@ struct Node {
 }
 struct Graph {
     nodes: Vec<Node>,
-    result: usize,
 }
 struct Executable {
     nodes: Vec<Run>,
-    result: usize,
 }
 
 fn take<A: 'static>(slots: &mut Slots, at: usize) -> A {
@@ -92,26 +100,75 @@ impl Graph {
     }
 
     fn specialize(&self, goal: &dyn Any, facts: &mut Decisions) -> Result<Executable> {
-        let nodes = self
-            .nodes
+        self.segment(goal, facts, 0, self.nodes.len())
+    }
+
+    // A closed segment consumes its only input and leaves its last result.
+    // Only the unused second operand of a unary node may precede `start`.
+    fn segment(
+        &self,
+        goal: &dyn Any,
+        facts: &mut Decisions,
+        start: usize,
+        end: usize,
+    ) -> Result<Executable> {
+        let nodes = self.nodes[start..end]
             .iter()
-            .map(|n| (n.edge.prepare)(goal, facts, n.inputs))
+            .map(|node| {
+                let Implementation::Pass(prepare) = &node.edge.implementation else {
+                    return Err(error("dependent optimization requires Library::search"));
+                };
+                let [i, j] = node.inputs;
+                prepare(goal, facts, [i - start, j.saturating_sub(start)])
+            })
             .collect::<Result<_>>()?;
-        Ok(Executable {
-            nodes,
-            result: self.result,
-        })
+        Ok(Executable { nodes })
+    }
+
+    fn search<A: 'static, B: 'static, S: Copy + 'static>(
+        &self,
+        goal: S,
+        input: &impl Fn() -> Result<A>,
+    ) -> Result<Alternatives<B>> {
+        let mut facts = Decisions::new();
+        let mut start = 0;
+        let mut term = Search::lift(input().map(|x| Box::new(x) as Value));
+        for (i, node) in self.nodes.iter().enumerate() {
+            let Implementation::Optimization(choose) = &node.edge.implementation else {
+                continue;
+            };
+            if start < i {
+                let block = self.segment(&goal, &mut facts, start, i)?;
+                term = term.then(move |x| block.evaluate(x));
+            }
+            let choose = Rc::clone(choose);
+            term = term.bind(move |x| choose(&goal, x));
+            start = i + 1;
+        }
+        if start < self.nodes.len() {
+            let block = self.segment(&goal, &mut facts, start, self.nodes.len())?;
+            term = term.then(move |x| block.evaluate(x));
+        }
+        facts.finish()?;
+        Ok(term.then(|x| Ok(*x.downcast::<B>().expect("checked result port"))))
     }
 }
 impl Executable {
     fn run<A: 'static, B: 'static>(&self, input: A) -> Result<B> {
+        Ok(*self
+            .evaluate(Box::new(input))?
+            .downcast::<B>()
+            .expect("checked result port"))
+    }
+
+    fn evaluate(&self, input: Value) -> Result<Value> {
         let mut slots: Vec<Option<Value>> = Vec::with_capacity(self.nodes.len() + 1);
-        slots.push(Some(Box::new(input)));
+        slots.push(Some(input));
         for node in &self.nodes {
             let output = node(&mut slots)?;
             slots.push(Some(output));
         }
-        Ok(take(&mut slots, self.result))
+        Ok(slots.pop().flatten().expect("one live graph result"))
     }
 }
 
@@ -180,14 +237,43 @@ impl Library {
                     goal: Port::of::<S>(),
                     inputs,
                     output: Port::of::<B>(),
-                    prepare: Box::new(move |goal, facts, indices| {
+                    implementation: Implementation::Pass(Box::new(move |goal, facts, indices| {
                         build(
                             &make,
                             *goal.downcast_ref::<S>().expect("checked graph goal"),
                             facts,
                             indices,
                         )
-                    }),
+                    })),
+                })
+            })),
+        )
+    }
+
+    /// An extension supplies a finite search over checked outputs. It owns
+    /// eligibility and preservation just as a deterministic pass does. No
+    /// other live value may be implicitly duplicated across alternatives.
+    pub fn optimization<A: 'static, B: 'static, S: 'static, F>(
+        &mut self,
+        name: &str,
+        parse: impl Fn(Names<'_>, TokenStream) -> Result<F> + 'static,
+    ) -> Result<()>
+    where
+        F: Fn(&S, A) -> Alternatives<B> + 'static,
+    {
+        self.register(
+            name,
+            Definition::Transform(Box::new(move |names, args| {
+                let choose = parse(names, args)?;
+                Ok(Edge {
+                    goal: Port::of::<S>(),
+                    inputs: Inputs::Move(Port::of::<A>()),
+                    output: Port::of::<B>(),
+                    implementation: Implementation::Optimization(Rc::new(move |goal, input| {
+                        let goal = goal.downcast_ref::<S>().expect("checked graph goal");
+                        let input = *input.downcast::<A>().expect("checked graph port");
+                        choose(goal, input).then(|x| Ok(Box::new(x) as Value))
+                    })),
                 })
             })),
         )
@@ -373,10 +459,7 @@ impl Library {
             });
         }
         Port::of::<Configuration>().check(current, body.span(), "pipeline output")?;
-        Ok(Graph {
-            result: nodes.len(),
-            nodes,
-        })
+        Ok(Graph { nodes })
     }
 
     fn graph<A: 'static, B: 'static, S: 'static>(&self, p: ParseStream) -> syn::Result<Graph> {
@@ -428,6 +511,14 @@ impl Library {
                 return Err(args.error("unexpected graph operand"));
             }
             body.parse::<Token![;]>()?;
+            if matches!(edge.implementation, Implementation::Optimization(_))
+                && locals.values().any(Option::is_some)
+            {
+                return Err(syn::Error::new(
+                    out.span(),
+                    "an optimization must consume the only live value; join outstanding observations first",
+                ));
+            }
             locals.insert(out.to_string(), Some((nodes.len() + 1, edge.output)));
             nodes.push(Node { edge, inputs });
         }
@@ -437,7 +528,7 @@ impl Library {
         if !body.is_empty() {
             return Err(body.error("return must end the graph"));
         }
-        let (result, port) = locals.remove(&name.to_string()).flatten().ok_or_else(|| {
+        let (_, port) = locals.remove(&name.to_string()).flatten().ok_or_else(|| {
             syn::Error::new(name.span(), "graph result is undefined or already moved")
         })?;
         Port::of::<B>().check(port, name.span(), "graph result")?;
@@ -447,7 +538,7 @@ impl Library {
                 format!("unconsumed graph value `{unused}`"),
             ));
         }
-        Ok(Graph { nodes, result })
+        Ok(Graph { nodes })
     }
 
     pub(super) fn pass_pipeline(&self, p: ParseStream, named: bool) -> syn::Result<Statement> {
@@ -501,15 +592,26 @@ impl Library {
         &self,
         p: ParseStream,
         depth: usize,
+        dependent: bool,
     ) -> syn::Result<Expression<'static, Rc<Graph>, ExportError>> {
         if depth > 64 {
             return Err(p.error("schedule nesting exceeds 64"));
         }
         if p.fork().parse::<Ident>()? == "choose" {
             p.parse::<Ident>()?;
-            return Self::choice(p, depth, |body, d| self.alternatives::<A, B, S>(body, d));
+            return Self::choice(p, depth, |body, d| {
+                self.alternatives::<A, B, S>(body, d, dependent)
+            });
         }
         let graph = Rc::new(self.parse_graph::<A, B, S>(p)?);
+        if !dependent
+            && graph
+                .nodes
+                .iter()
+                .any(|n| matches!(n.edge.implementation, Implementation::Optimization(_)))
+        {
+            return Err(p.error("dependent optimization requires Library::search"));
+        }
         Ok(Expression::generate(move || Ok(Rc::clone(&graph))))
     }
 
@@ -521,8 +623,27 @@ impl Library {
         source: &str,
         input: impl Fn() -> Result<A> + 'a,
     ) -> Result<Expression<'a, B, ExportError>> {
-        let choices = (|p: ParseStream| self.alternatives::<A, B, S>(p, 0)).parse_str(source)?;
+        let choices =
+            (|p: ParseStream| self.alternatives::<A, B, S>(p, 0, false)).parse_str(source)?;
         Ok(choices.then(move |graph| graph.standalone(&goal)?.run(input()?)))
+    }
+
+    /// Link all graph arms statically. A reached optimization discovers
+    /// its named alternatives from its input, not from a global knob list.
+    pub fn search<'a, A: 'static, B: 'static, S: Copy + 'static>(
+        &self,
+        goal: S,
+        source: &str,
+        input: impl Fn() -> Result<A> + 'a,
+    ) -> Result<Search<'a, B, ExportError>> {
+        let choices =
+            (|p: ParseStream| self.alternatives::<A, B, S>(p, 0, true)).parse_str(source)?;
+        Ok(
+            choices.bind(move |graph| match graph.search::<A, B, S>(goal, &input) {
+                Ok(plan) => plan,
+                Err(e) => Search::lift(Err(e)),
+            }),
+        )
     }
 
     /// Bind a complete program (manual or selected) before optimizing.

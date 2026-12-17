@@ -12,5 +12,6 @@ pub fn library() -> Result<Library> {
     let mut lib = datalog::library()?;
     lib.install("", execution::library()?)?;
     lib.install("waves", waves::library()?)?;
+    lib.install("cq", relational::library()?)?;
     Ok(lib)
 }

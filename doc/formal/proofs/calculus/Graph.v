@@ -1,5 +1,5 @@
 From Stdlib Require Import List PeanoNat.
-From Calculus Require Import Pipeline Contracts.
+From Calculus Require Import Pipeline Contracts Symbolic.
 Import ListNotations.
 Unset Implicit Arguments.
 Set Universe Polymorphism.
@@ -56,6 +56,48 @@ Section Graph.
   Proof. exact (@law S _ _ (diamond p q join) s x y). Qed.
 End Graph.
 
+(* A branching edge consumes the sole live owner between deterministic
+   segments. A fresh local proof is required for EACH reachable input.
+   No ranking function appears in this judgment. *)
+Section SearchGraph.
+  Context {K V S : Type}.
+  Local Notation Plans := (@Symbolic.Term K V).
+  Record Optimization (A B : Stage S) := {
+    propose : S -> artifact A -> Plans (artifact B);
+    valid : forall s x, realizes A s x ->
+      Symbolic.admits (realizes B s) (propose s x)
+  }.
+  Arguments propose {A B} _ _ _.
+  Arguments valid {A B} _ _ _ _.
+
+  Definition sequence {A B C} (p : Optimization A B) (q : Optimization B C) :
+      Optimization A C.
+  Proof.
+    refine {| propose := fun s x => Symbolic.bind (propose p s x) (propose q s) |}.
+    intros s x H. eapply Symbolic.bind_rule; [exact (valid p s x H)|exact (valid q s)].
+  Defined.
+
+  Definition deterministic {A B} (p : @Arrow S A B) : Optimization A B.
+  Proof.
+    refine {| propose := fun s x => Symbolic.generate (@run S _ _ p s x) |}.
+    intros s x H b y uses E. cbn [Symbolic.generate Symbolic.resolve] in E.
+    destruct (@run S _ _ p s x) as [z|] eqn:R; [|discriminate].
+    inversion E; subst. exact (@law S _ _ p s x y H R).
+  Defined.
+
+  Theorem segment_sound {A B C D} (before : @Arrow S A B)
+      (choices : Optimization B C) (after : @Arrow S C D) s x b y :
+      realizes A s x ->
+      Symbolic.exact (propose (sequence (sequence (deterministic before) choices)
+                                      (deterministic after)) s x) b y ->
+      realizes D s y.
+  Proof.
+    intros H [_ [uses [E _]]].
+    exact (valid (sequence (sequence (deterministic before) choices)
+                           (deterministic after)) s x H b y uses E).
+  Qed.
+End SearchGraph.
+
 (* Names are fresh slot numbers. `spent` tracks exactly the moved slots;
    a successful return consumes the last remaining owner. *)
 Section Slots.
@@ -93,3 +135,6 @@ Print Assumptions diamond_sound.
 Print Assumptions at_most_once.
 Print Assumptions distinct_operands.
 Print Assumptions closed_graph.
+Print Assumptions sequence.
+Print Assumptions deterministic.
+Print Assumptions segment_sound.

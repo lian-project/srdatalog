@@ -85,13 +85,17 @@ fn search_derives_the_width_domain_from_the_checked_round() {
     let lib = cq_datalog_schedules::library().unwrap();
     let input = fixture();
     let plan = || {
-        lib.implementations::<_, Program, _>(
+        lib.search::<_, Program, _>(
             (),
-            "graph(x) { let r = schedule[per_hole](x); return r; }",
+            "graph(x) {
+                let r = schedule[per_hole](x);
+                let grouped = waves::batches[width](r);
+                let checked = waves::max_width[3](grouped);
+                return checked;
+            }",
             || Ok(input.clone()),
         )
         .unwrap()
-        .bind(|r| waves::batches("width", r))
     };
     let mut scored = Vec::new();
     let (receipt, selected) = plan()
@@ -132,6 +136,74 @@ fn search_derives_the_width_domain_from_the_checked_round() {
         single
     );
     assert!(waves::batches("width", single).replay(&receipt).is_err());
+}
+
+#[test]
+fn dependent_graphs_do_not_copy_live_owners_or_lose_observations() {
+    let lib = cq_datalog_schedules::library().unwrap();
+    let input = fixture();
+    let invalid = "graph(r) {
+        let order = waves::order(&r);
+        let y = waves::batches[first](r);
+        let z = waves::batch[1](y, order);
+        return z;
+    }";
+    let failure = lib
+        .search::<Program, Program, _>((), invalid, || panic!("input requested at link time"))
+        .err()
+        .unwrap();
+    assert!(failure.to_string().contains("only live value"));
+    let source = "choose(strategy) {
+        unchanged { graph(x) { return x; } }
+        regroup { graph(x) {
+            let a = waves::batches[first](x);
+            let order = waves::order(&a);
+            let b = waves::batch[1](a, order);
+            let c = waves::batches[second](b);
+            let d = waves::max_width[3](c);
+            return d;
+        } }
+    }";
+    assert!(
+        lib.implementations::<_, Program, _>((), source, || Ok(input.clone()))
+            .is_err()
+    );
+    let search = || {
+        lib.search::<_, Program, _>((), source, || Ok(input.clone()))
+            .unwrap()
+    };
+    let pins = Bindings::from([("first".into(), "3".into()), ("second".into(), "2".into())]);
+    let (receipt, chosen) = search()
+        .select(&pins, |p| Ok(p.schedule.strata[0].waves.len()))
+        .unwrap();
+    assert_eq!(receipt["strategy"], "regroup");
+    assert_eq!(search().replay(&receipt).unwrap(), chosen);
+    assert_eq!(
+        chosen.schedule.strata[0]
+            .waves
+            .iter()
+            .map(|w| w.holes.len())
+            .collect::<Vec<_>>(),
+        [1, 2, 1]
+    );
+    assert!(search().replay(&pins).is_err());
+    assert_eq!(
+        search()
+            .replay(&Bindings::from([("strategy".into(), "unchanged".into())]))
+            .unwrap(),
+        input
+    );
+    let reject = "graph(r) {
+        let a = waves::batches[width](r);
+        let b = waves::max_width[1](a);
+        return b;
+    }";
+    let err = lib
+        .search::<_, Program, _>((), reject, || Ok(input.clone()))
+        .unwrap()
+        .select(&Bindings::new(), |_| Ok(0))
+        .unwrap_err();
+    assert!(err.to_string().contains("exceeds width"), "{err}");
 }
 
 #[test]

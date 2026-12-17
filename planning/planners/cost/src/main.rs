@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use cq_cost::artifacts::publish;
 use std::path::Path;
 
-mod selection;
+use cq_cost::selection::{self, Mode, DEFAULT_MAX_PLANS};
 
 const USAGE: &str = "cq-cost export --language cq|datalog --source INPUT --compiler-hash sha256:HEX --out plans.json\n  [--target cpu|cpu-par|gpu]                            (default cpu)\n  [--plan-options 'order(...)']                        (CPU CQ compilation only)\n  [--cq NORMAL.cq --vo CHECKED.vo]                      (consumed backend-neutral CQ)\n  [--round CHECKED.round --cq HOLE0.cq --vo HOLE0.vo ...] (consumed target Datalog)\n\nEach consumed valuation requires its separately recorded normalized CQ, in the\nsame hole order. Without checked records, compile the common CPU route once\nusing the production parsers/passes. Non-CPU targets require consumed records.\nCQ VO is backend-neutral; Datalog targets must agree with recorded device,\nbatch and parallel execution facts. No dataset is opened and no cost/advice is\ngenerated. Evidence is the source's separate declared_evidence attachment, not\nplan evidence. The compiler hash is the caller's build identity; retain\ninput_hash and full Identity for later check_against. A self-hash is not\nauthentication.";
 
@@ -165,12 +165,11 @@ fn compare(mut args: impl Iterator<Item = String>) -> Result<()> {
 
 fn advise(mut args: impl Iterator<Item = String>, emit_plan: bool) -> Result<()> {
     let mut flags = BTreeMap::new();
-    let mut pins = BTreeMap::new();
+    let mut pins = selection::Pins::default();
     while let Some(flag) = args.next() {
         if emit_plan && flag == "--bind" {
             let value = args.next().ok_or("missing SITE=ARM for --bind")?;
-            let (site, arm) = value.split_once('=').ok_or("--bind requires SITE=ARM")?;
-            selection::bind(&mut pins, site.into(), arm.into())?;
+            pins.bind(&value)?;
             continue;
         }
         if !matches!(flag.as_str(), "--plans" | "--evidence" | "--out" | "--expected-input-hash" | "--partial-reads" | "--phased" | "--profile")
@@ -183,8 +182,9 @@ fn advise(mut args: impl Iterator<Item = String>, emit_plan: bool) -> Result<()>
     let required = |flag: &str| -> Result<&str> {
         flags.get(flag).map(String::as_str).ok_or_else(|| format!("missing {flag}").into())
     };
-    if !flags.contains_key("--schedule") && (!pins.is_empty()
-        || ["--save-selection", "--replay-selection", "--max-plans"].iter().any(|k| flags.contains_key(*k))) {
+    pins.validate(flags.contains_key("--schedule"), flags.contains_key("--tuning"))?;
+    if !flags.contains_key("--schedule")
+        && ["--save-selection", "--replay-selection", "--max-plans"].iter().any(|k| flags.contains_key(*k)) {
         return Err("selection options require --schedule".into());
     }
     if flags.contains_key("--replay-selection") && flags.contains_key("--max-plans") {
@@ -226,9 +226,17 @@ fn advise(mut args: impl Iterator<Item = String>, emit_plan: bool) -> Result<()>
     }).transpose()?;
     if emit_plan {
         let result = match (flags.get("--schedule"), flags.get("--tuning")) {
-            (Some(_), Some(_)) => return Err("choose either --schedule or --tuning".into()),
-            (Some(_), None) => {
-                let (result, receipt) = selection::plan(&input, &evidence, profile.as_ref(), space, &flags, pins)?;
+            (Some(path), _) => {
+                let source = std::fs::read_to_string(path)?;
+                let mode = match flags.get("--replay-selection") {
+                    Some(path) => Mode::Replay(serde_json::from_slice(&std::fs::read(path)?)?),
+                    None => Mode::Search {
+                        limit: flags.get("--max-plans").map_or(Ok(DEFAULT_MAX_PLANS), |n| n.parse())?,
+                    },
+                };
+                let (result, receipt) = selection::plan(
+                    &input, &evidence, profile.as_ref(), space, &source, pins, mode,
+                )?;
                 if let Some(path) = flags.get("--save-selection") {
                     publish(Path::new(path), &serde_json::to_vec_pretty(&receipt)?)?;
                 }

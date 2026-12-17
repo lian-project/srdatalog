@@ -7,10 +7,14 @@ use cq_lang_structures::{
     self as ir, Declaration, Structure,
     provider::{Capability, base},
 };
-use cq_schedule::contract::Pass;
+use cq_schedule::{
+    contract::Pass,
+    symbolic::{Expression, Search},
+};
 use cq_stage::Language;
 use proc_macro2::TokenStream;
 use quote::quote;
+use std::rc::Rc;
 use syn::{
     Ident, Token,
     parse::{ParseStream, Parser},
@@ -23,14 +27,10 @@ type Rewrite = Pass<Realization, Realization, (), ExportError>;
 // Resolve and check the static argument even in alternatives not yet chosen.
 // The actual reader, levels, native support and remaining uses are checked by
 // MiniLinq at application time, not inferred from the identifier or Rust type.
-fn retype<F>(
+fn replacement(
     declaration: &Declaration,
     required: Capability,
-    selector: F,
-) -> Result<impl Fn(&(), &mut Decisions) -> Result<Rewrite> + use<F>>
-where
-    F: Fn(&Realization) -> Result<TokenStream> + Clone + 'static,
-{
+) -> Result<impl Fn(&Realization, TokenStream) -> Result<ir::Program> + Clone + use<>> {
     if declaration.facts.composition.is_some() || !declaration.facts.reads(&required) {
         return Err(ExportError(format!(
             "expected a standalone provider supporting {required:?}"
@@ -39,44 +39,153 @@ where
     let instance = declaration.instance();
     let declarations = quote!(providers { #declaration });
     let token = declaration.token.clone();
+    Ok(move |source: &Realization, at: TokenStream| {
+        let result = cq_structure_selection::retype(
+            &source.physical,
+            &source.structures,
+            quote!(#declarations #at => #instance),
+        )?;
+        if result.structures.providers.get(&token).is_none() {
+            return Err(ExportError("selected provider missing from Structures".into()));
+        }
+        Ok(result)
+    })
+}
+
+fn retype<F>(
+    declaration: &Declaration,
+    required: Capability,
+    selector: F,
+) -> Result<impl Fn(&(), &mut Decisions) -> Result<Rewrite> + use<F>>
+where
+    F: Fn(&Realization) -> Result<TokenStream> + Clone + 'static,
+{
+    let replace = replacement(declaration, required)?;
     Ok(move |_: &(), _: &mut Decisions| {
         let selector = selector.clone();
-        let declarations = declarations.clone();
-        let token = token.clone();
-        let instance = instance.clone();
+        let replace = replace.clone();
         Ok(Pass::checked(
             move |_, source: &Realization| {
                 source.check()?;
-                let at = selector(source)?;
-                Ok(quote!(#declarations #at => #instance))
+                selector(source)
             },
-            |mut source, args: &TokenStream| {
-                source.structures = cq_structure_selection::retype(
-                    &source.physical,
-                    &source.structures,
-                    args.clone(),
-                )?;
+            move |mut source, at: &TokenStream| {
+                source.structures = replace(&source, at.clone())?;
                 Ok(source)
             },
-            move |_, _, result| {
-                if result.structures.structures.providers.get(&token).is_none() {
-                    return Err(ExportError(
-                        "selected provider missing from Structures".into(),
-                    ));
-                }
-                Ok(())
-            },
+            |_, _, result| Ok(result.check()?),
         ))
     })
 }
 
+// Built storage is selected by key, not provider spelling. Host adapters
+// name a reader; production retype also checks agreement on shared keys.
+fn payload_entry(source: &Realization, reader: &str, rhs: &str) -> Result<syn::Index> {
+    let facts = ir::contract::check(&source.physical, &source.structures)?;
+    let graph = facts.executable(&source.physical);
+    let missing = || ExportError(format!("no replaceable payload probe `{reader}` on `{rhs}`"));
+    if !graph.program.definitions.iter().any(|d| {
+        ir::symbol_name(&d.name) == reader
+            && matches!(&d.operator, ir::physical::Operator::Probe(_, k)
+                if ir::symbol_name(&k.right) == rhs)
+    }) {
+        return Err(missing());
+    }
+    let reads = facts.physical.keyed_reads.get(rhs).ok_or_else(missing)?;
+    let (_, columns, _) = reads
+        .iter()
+        .find(|(name, key, _)| name == reader && !key.is_empty())
+        .ok_or_else(missing)?;
+    let levels = if facts.host_read(rhs) {
+        None
+    } else {
+        // built_on returns a reference into built. Compare identity, since
+        // two different keys can be backed by identical provider instances.
+        let (selected, _) = facts.built_on(rhs, columns).ok_or_else(missing)?;
+        if reads.iter().any(|(name, key, _)| {
+            name != reader && facts.built_on(rhs, key)
+                .is_some_and(|(provider, _)| std::ptr::eq(provider, selected))
+        }) {
+            return Err(ExportError(format!("`{reader}` uses shared storage on `{rhs}`")));
+        }
+        Some(&facts.built[rhs].iter()
+            .find(|(_, provider)| std::ptr::eq(provider, selected))
+            .ok_or_else(missing)?.0)
+    };
+    source.structures.structures.entries.iter().position(|entry| {
+        ir::symbol_name(&entry.name) == rhs && match (&entry.structure, levels) {
+            (Structure::Built { keyed, .. }, Some(levels)) => {
+                keyed.membership.is_none() && keyed.level_names() == *levels
+            }
+            (Structure::Host { reader: ir::ReaderRef::Result(name), keyed, .. }, None) => {
+                ir::symbol_name(name) == reader && keyed.membership.is_none()
+                    && ir::prefix_depth(&keyed.level_names(), columns) == Some(keyed.levels.len())
+            }
+            _ => false,
+        }
+    }).map(syn::Index::from).ok_or_else(missing)
+}
+
 /// The caller supplies a checked realization, not a Datalog Round. An
 /// application can install additional `Declaration` values under any names.
+///
+/// In a `Library::search` graph, `probe_provider[layout, joined, r,
+/// indexed=hash, runs=sorted_run](x)` binds `layout` to `indexed` or `runs`.
+/// `joined` names the executable probe result, `r` its right input. Each
+/// arm resolves a provider constant (qualified paths are allowed). The
+/// incoming realization determines the actual entry. Native reads, scans,
+/// membership-only representations and shared builds cannot be individually
+/// retyped. Use `probe_index` for a deliberate whole-program rewrite.
 pub fn library() -> Result<Library> {
     let mut lib = Library::default();
     lib.constant("hash", base::declaration("hash_index"))?;
     lib.constant("sorted_run", base::declaration("sorted_run"))?;
     lib.constant("sort", base::declaration("sort"))?;
+    lib.optimization::<Realization, Realization, (), _>("probe_provider", |names, args| {
+        let (site, reader, rhs, arms) = (|p: ParseStream| {
+            let site = ir::symbol_name(&p.parse()?);
+            p.parse::<Token![,]>()?;
+            let reader = ir::symbol_name(&p.parse()?);
+            p.parse::<Token![,]>()?;
+            let rhs = ir::symbol_name(&p.parse()?);
+            let mut arms = std::collections::BTreeMap::new();
+            if p.is_empty() {
+                return Err(p.error("a provider choice requires at least one arm"));
+            }
+            while !p.is_empty() {
+                p.parse::<Token![,]>()?;
+                let arm = p.parse::<Ident>()?;
+                p.parse::<Token![=]>()?;
+                let declaration = names.resolve::<Declaration>(p)?;
+                if arms.insert(ir::symbol_name(&arm), declaration).is_some() {
+                    return Err(syn::Error::new(arm.span(), format!("repeated arm `{arm}`")));
+                }
+            }
+            Ok((site, reader, rhs, arms))
+        }).parse2(args)?;
+        let arms = Rc::new(arms.into_iter().map(|(arm, declaration)| {
+            Ok((arm, replacement(declaration, Capability::Exact)?))
+        }).collect::<Result<Vec<_>>>()?);
+        Ok(move |_: &(), source: Realization| {
+            let index = match payload_entry(&source, &reader, &rhs) {
+                Ok(index) => index,
+                Err(error) => return Search::lift(Err(error)),
+            };
+            let arms = Rc::clone(&arms);
+            let cases = arms.iter().enumerate().map(|(i, (arm, _))| {
+                (arm.clone(), Expression::generate(move || Ok(i)))
+            }).collect();
+            let choice = match Expression::choose(site.clone(), cases) {
+                Ok(choice) => choice,
+                Err(message) => return Search::lift(Err(ExportError(message))),
+            };
+            choice.then(move |i| {
+                let (_, replace) = &arms[i];
+                let structures = replace(&source, quote!(entry(#index)))?;
+                Ok(Realization::new(source.physical.clone(), structures))
+            }).into()
+        })
+    })?;
     lib.pass("probe_index", |names, args| {
         retype(names.value::<Declaration>(args)?, Capability::Exact, |_| {
             Ok(quote!(kind(payload)))

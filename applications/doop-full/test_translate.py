@@ -19,6 +19,20 @@ class PlanningOptions(unittest.TestCase):
                 error = self.reject('--gpu', *mode, '--profile', 'profile.json')
                 self.assertIn('--profile requires --advice', error)
 
+    def test_schedule_requires_checked_gpu_advice(self):
+        for mode in ([], ['--planner-source', 'stage.dl'], ['--manual-gpu']):
+            with self.subTest(mode=mode):
+                error = self.reject('--gpu', *mode, '--schedule', 'strategy.dl')
+                self.assertIn('--schedule requires --advice', error)
+        error = self.reject('--advice', 'plans', 'facts', 'hash', '--schedule', 'strategy.dl',
+                            '--bind', 'left=stream', '--bind', 'right=pull')
+        self.assertIn('require --gpu', error)
+
+    def test_strategy_options_do_not_mix(self):
+        advice = ['--gpu', '--advice', 'plans', 'facts', 'hash', '--tuning', 'constraints.json']
+        self.assertIn('not allowed with argument --tuning', self.reject(*advice, '--schedule', 's.dl'))
+        self.assertIn('--bind requires --schedule', self.reject(*advice, '--bind', 'left=stream'))
+
     def test_profile_does_not_bypass_gpu_requirement(self):
         error = self.reject('--advice', 'plans', 'facts', 'hash', '--profile', 'profile.json')
         self.assertIn('require --gpu', error)

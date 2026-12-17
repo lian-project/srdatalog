@@ -143,6 +143,10 @@ pub fn library() -> Result<Library> {
         let n = width(args)?;
         Ok(move |_: &(), _: &mut Decisions| Ok(batch(n)))
     })?;
+    lib.optimization::<Program, Program, (), _>("batches", |_, args| {
+        let site = syn::parse2::<Ident>(args)?.to_string();
+        Ok(move |_: &(), program| batches(&site, program))
+    })?;
     lib.pass::<Program, Program, (), _>("max_width", |_, args| {
         let n = width(args)?;
         Ok(move |_: &(), _: &mut Decisions| {

@@ -508,6 +508,14 @@ once and, only on success, passing the original owner and its observation
 to the consumer. This equality includes rejection. It assumes the abstract
 arrows; it does not prove a particular target implementation correct.
 
+`Graph.Optimization` maps each input to a term of alternative outputs
+at the same specification. `deterministic` embeds a partial arrow and
+`sequence` composes two such families by symbolic bind. `segment_sound`
+covers exact replay through an optimization between deterministic segments.
+At a branching boundary the graph checker requires a single live owner.
+The extension must justify its output law for each admitted input; Rust
+checks the ports and ownership discipline, not that semantic law.
+
 The ownership judgment numbers the input and fresh outputs in definition
 order. A borrow requires a live slot and a move spends it. A join checks
 the second slot after spending the first. `at_most_once` excludes double

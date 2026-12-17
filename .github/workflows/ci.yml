@@ -27,6 +27,7 @@ jobs:
           cargo test --locked -p cq-datalog-print --test realization
           cargo test --locked -p cq-datalog-partition --test correspondence
           cargo test --locked -p cq-schedule
+          cargo test --locked -p cq-datalog-schedules --lib --test waves --test providers
           cargo test --locked -p cq-cost --test export --test partition --test parallel_formula
           cargo test --locked -p cq-cost --test static_advice schedule
       - name: Compare fully expanded Rust for identical implementations
@@ -45,6 +46,7 @@ jobs:
           cargo test --locked --manifest-path backends/gpu/Cargo.toml -p cq-gpu-datalog-core --lib
           cargo test --locked --manifest-path backends/gpu/Cargo.toml -p srdatalog-gpu-fuzz
           python3 -m unittest discover -s applications/doop-full -p 'test_translate.py'
+          cargo check --locked --manifest-path applications/doop-full/planner/Cargo.toml
       - name: Build public API documentation
         env:
           RUSTDOCFLAGS: -D warnings

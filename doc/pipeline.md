@@ -169,8 +169,8 @@ not selected. A constant does not add a variant to a closed Rust enum.
 
 **MiniLinq example.** The [relational package](../planning/planners/datalog/src/relational.rs)
 takes a MiniLinq `Realization` (Physical plus Structures), not a Datalog
-Round or a macro queue. Install it with `lib.install("cq", relational::library()?)?`
-and use `lib.implementations::<Realization, Realization, _>` on this graph:
+Round or a macro queue. `cq_datalog_schedules::library()` installs it as `cq`.
+Use `lib.implementations::<Realization, Realization, _>` on this graph:
 
 ```text
 choose(layout) {
@@ -197,6 +197,30 @@ be linked without extending the grammar; a new capability or physical
 protocol needs a contract and a consumer. The registration of a Rust
 implementation alone does not prove the advertised laws. See
 [provider checks](../planning/planners/datalog/tests/providers.rs).
+
+For a single probe on a MiniLinq `Realization`, use the same `search`
+interface with the relational package installed under `cq`:
+
+```text
+graph(x) {
+    let y = cq::probe_provider[layout, joined, r, indexed=hash, runs=sorted_run](x);
+    return y;
+}
+```
+
+`layout` names a replay decision; `joined` and `r` identify a reader
+and its input in the physical graph, not a Datalog relation or rule number.
+The operation cannot silently retype a shared entry for a single reader.
+This interface does not change the storage of the enclosing recursive program.
+
+Save the graph as `lookup.dl`. With a Physical input containing that probe,
+this command runs default structure selection, applies the selected alternative
+and writes the checked Physical/Structures pair:
+
+```sh
+cargo run --locked -p cq-datalog-schedules --bin cq-compile -- \
+  --physical query.physical --graph lookup.dl --bind layout=runs --out chosen.structures
+```
 
 ### Decision domains and typed pass pipelines
 
@@ -304,13 +328,16 @@ compiler actually produced. For example, after a graph produces a checked
 Round, the longest seed or step phase determines the distinct batch widths:
 
 ```rust
-use cq_datalog_schedules::waves;
 use cq_lang_datalog_round::Program;
 use cq_schedule::symbolic::Bindings;
 
-let make = || lib.implementations::<_, Program, _>(
-    (), graph, || Ok(round.clone()),
-).map(|plans| plans.bind(|r| waves::batches("width", r)));
+let lib = cq_datalog_schedules::library()?;
+let make = || lib.search::<_, Program, _>(
+    (), "graph(r) {
+        let grouped = waves::batches[width](r);
+        return grouped;
+    }", || Ok(round.clone()),
+);
 
 let (receipt, best) = make()?.select(&Bindings::new(), |r| {
     Ok(r.schedule.strata.iter().map(|s| s.waves.len()).sum::<usize>())
@@ -332,6 +359,17 @@ A search consumes its input once. Rebuild it from the same inputs for replay.
 Errors abort, even if another candidate has a good score. Continuations
 must be finite and deterministic. Choices are made offline in the Rust EDSL;
 no new query syntax or runtime dispatch is involved.
+
+`Library::optimization` registers an operation `(&Goal, Input) → Search<Output>`
+after parsing its arguments. Like `pass`, the extension owns its local
+semantic contract. The production wave implementation uses `Observation`
+and `Pass` to check the input and each regrouping. Each alternative must
+own its entire input: join any pending observations before branching.
+The graph resumes at the next binding for each output. Use `Library::search`
+when an operation can introduce choices; `implementations` requires all
+choices to be known before execution. `cq-compile` replays either form.
+For example, insert `let grouped = waves::batches[width](r); return grouped;`
+after `fork` and pass `--bind width=2` for a phase with at least two holes.
 
 ### Reading a generated plan
 
@@ -373,7 +411,7 @@ cargo run --locked -p cq-datalog-schedules --bin cq-compile -- \
   --source query.dl --graph build.dl --out checked.round
 ```
 
-The result is **Round IR**, not Rust, a pipeline snippet or an executable. For `cq-cost export --round` supply the corresponding normalized CQ and checked VO of every hole too. Use the source alone for normal CPU planning. The CLI replays exactly one graph; for `choose` around graphs give one `--bind site=arm` per active choice. It does not invent a ranking for intermediate representations.
+With `--source` the result is **Round IR**, not Rust, a pipeline snippet or an executable. For `cq-cost export --round` supply the corresponding normalized CQ and checked VO of every hole too. Use the source alone for normal CPU planning. The CLI replays exactly one graph; give one `--bind site=arm` per active choice. It does not invent a ranking for intermediate representations.
 
 | Compiler package | What can be scheduled | Where the checks live |
 | --- | --- | --- |
