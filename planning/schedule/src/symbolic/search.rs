@@ -112,42 +112,38 @@ impl<'a, T: 'a, E: 'a> From<Expression<'a, T, E>> for Search<'a, T, E> {
                     true
                 });
             }
-            let mut space = expr.constrain(Bindings::new()).map_err(Error::Binding)?;
-            let supplied = match request {
-                Request::Replay(b) | Request::Explore(b) => b,
-            };
-            let mut local = Bindings::new();
-            for site in &space.expr.sites {
-                if path.contains_key(&site.name) {
-                    return Err(Error::Binding(format!(
-                        "duplicate choice site `{}`",
-                        site.name
-                    )));
-                }
-                if let Some(arm) = supplied.get(&site.name) {
-                    local.insert(site.name.clone(), arm.clone());
-                }
-            }
+            expr.check_sites().map_err(Error::Binding)?;
             let mut visit = |assignment: Bindings| {
-                path.extend(assignment);
-                let value = (space.expr.realize)(path).map_err(Error::Evaluation)?;
+                for (name, arm) in assignment {
+                    if path.contains_key(&name) {
+                        return Err(Error::Binding(format!("duplicate choice site `{name}`")));
+                    }
+                    path.insert(name, arm);
+                }
+                let value = (expr.realize)(path).map_err(Error::Evaluation)?;
                 emit(path, value)?;
-                for site in &space.expr.sites {
-                    path.remove(&site.name);
+                // Pop children before their guards, keeping the caller's
+                // bindings intact even when a dormant arm has the same key.
+                for site in expr.sites.iter().rev() {
+                    if site.active(path) {
+                        path.remove(&site.name);
+                    }
                 }
                 Ok(())
             };
             match request {
-                Request::Replay(_) => {
-                    space.validate_receipt(&local)?;
+                Request::Replay(receipt) => {
+                    // Project only the consumed keys, not every key mentioned
+                    // in a dormant branch. Replay checks surplus keys at exit.
+                    let mut local = Bindings::new();
+                    for binding in expr.consumed(receipt) {
+                        let (key, arm) = binding?;
+                        local.insert(key.clone(), arm.clone());
+                    }
                     visit(local)
                 }
-                Request::Explore(_) => {
-                    if space.expr.close_pins(&mut local).is_err() {
-                        return Ok(());
-                    }
-                    space.pins = local;
-                    for assignment in space.candidates() {
+                Request::Explore(pins) => {
+                    for assignment in expr.assignments(pins) {
                         visit(assignment)?;
                     }
                     Ok(())

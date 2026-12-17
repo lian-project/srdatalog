@@ -430,9 +430,12 @@ Neither arbitrary edits to a named arm nor a collision-resistant hash is
 assumed to prove program equivalence.
 
 The [offline implementation](../pipeline.md#named-choices-and-replay)
-additionally rejects duplicate sites at declaration time and closes partial
-pins over their enclosing choices. The model's exactness theorem concerns
-the resulting complete assignments, not optimality of proposal generation.
+checks for overlapping declarations and permits the same key in disjoint
+arms. `Space` and `Search` use the same active declarations for enumeration
+and replay. A fragment consumes only its active keys; an inactive occurrence
+cannot reserve a key for itself or reject its use by a continuation.
+The model's exactness theorem concerns complete assignments, not optimality
+of proposal generation.
 
 **Dependent choices.** `Symbolic.bind` shares the binding environment and
 concatenates consumed sites in execution order. `bind_left`, `bind_right`
@@ -600,7 +603,12 @@ the named elaboration above. This is partial correctness: a pass may fail.
 After `make -C doc/formal proofs`, `make -C doc/formal linker` compares
 the Rust and Rocq linkers. It enumerates all graphs of up to three wave
 operations with earlier operand names, trying every return name and one
-undefined name. This bounded comparison is not a proof of Rust name
+undefined name. It also parses a schedule with different domains under
+one key in disjoint arms. Rocq checks the ordered Rust receipts and outputs
+against `Parameters.paths` and the replay results against `Symbolic.resolve`.
+The Rust check compares static and dependent search for all 25 combinations
+of missing, available and unknown labels, both as pins and as receipts.
+This bounded comparison is not a proof of Rust name
 resolution, `TypeId` or `Any`, alias freedom inside artifacts, or GPU execution.
 
 **Scope.** This semantics models fork/join parallelism with snapshot reads

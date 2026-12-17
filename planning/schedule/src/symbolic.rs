@@ -1,5 +1,5 @@
-//! Finite, named alternatives. Sites are unique throughout an expression;
-//! arms are local to a site. A nested site exists only under its parent arm.
+//! Finite, named alternatives. Keys are unique on a path; disjoint arms
+//! can declare the same key with different domains.
 //! Decision order belongs to the proposer, never to the replay protocol.
 //! `Expression` exposes a static choice tree. `Search` sequences those
 //! trees when later alternatives depend on earlier checked artifacts.
@@ -102,12 +102,11 @@ impl<'a, T: 'a, E: 'a> Expression<'a, T, E> {
 
     /// Introduce one finite parameter. The operation creates a receipt entry;
     /// case analysis below is a pure use and creates no further entry.
-    pub fn parameter(name: String, mut arms: Vec<String>) -> Result<Expression<'a, (), E>, String> {
-        arms.sort();
+    pub fn parameter(name: String, arms: Vec<String>) -> Result<Expression<'a, (), E>, String> {
+        let mut seen = BTreeSet::new();
         if name.is_empty()
             || arms.is_empty()
-            || arms[0].is_empty()
-            || arms.windows(2).any(|pair| pair[0] == pair[1])
+            || arms.iter().any(|a| a.is_empty() || !seen.insert(a))
         {
             return Err(format!(
                 "expected a nonempty domain of distinct labels at `{name}`"
@@ -154,11 +153,15 @@ impl<'a, T: 'a, E: 'a> Expression<'a, T, E> {
     /// A producer that computes its domain from a live input can bind and
     /// consume a fresh parameter atomically.
     pub fn choose(name: String, cases: Vec<(String, Self)>) -> Result<Self, String> {
-        let declaration =
-            Self::parameter(name.clone(), cases.iter().map(|(a, _)| a.clone()).collect())?;
-        let body = Self::cases(name, cases.into_iter().collect(), || {
-            unreachable!("bound parameter")
-        });
+        // Host proposals use canonical label order. An authored parameter
+        // instead keeps the explicit order of its finite domain.
+        let count = cases.len();
+        let cases: BTreeMap<_, _> = cases.into_iter().collect();
+        if cases.len() != count {
+            return Err(format!("duplicate label at `{name}`"));
+        }
+        let declaration = Self::parameter(name.clone(), cases.keys().cloned().collect())?;
+        let body = Self::cases(name, cases, || unreachable!("bound parameter"));
         Ok(declaration.pair(body).then(|(_, value)| Ok(value)))
     }
 
@@ -167,41 +170,118 @@ impl<'a, T: 'a, E: 'a> Expression<'a, T, E> {
         Search::from(self).bind(next)
     }
 
-    /// Resolve names before any generator runs. A constraint on a nested
-    /// site also forces every enclosing arm. No invisible pins are ignored.
-    pub fn constrain(self, mut pins: Bindings) -> Result<Space<'a, T, E>, String> {
+    /// A key may have multiple declarations only when their enclosing
+    /// matches require different responses to a common parameter.
+    fn check_sites(&self) -> Result<(), String> {
         let mut names = BTreeSet::new();
-        for site in &self.sites {
-            if !names.insert(&site.name) {
-                return Err(format!("duplicate choice site `{}`", site.name));
-            }
-        }
-        if let Some(name) = pins.keys().find(|k| !names.contains(k)) {
-            return Err(format!("unknown choice site `{name}`"));
-        }
-        self.close_pins(&mut pins)?;
-        Ok(Space { expr: self, pins })
-    }
-
-    fn close_pins(&self, pins: &mut Bindings) -> Result<(), String> {
-        for site in self.sites.iter().rev() {
-            let Some(arm) = pins.get(&site.name) else {
+        for (i, site) in self.sites.iter().enumerate() {
+            if names.insert(&site.name) {
                 continue;
-            };
-            if site.arms.binary_search(arm).is_err() {
-                return Err(format!("unknown arm `{arm}` at `{}`", site.name));
             }
-            for (parent, required) in &site.guards {
-                if pins
-                    .entry(parent.clone())
-                    .or_insert_with(|| required.clone())
-                    != required
-                {
-                    return Err(format!("`{}` requires `{parent}={required}`", site.name));
+            for other in self.sites[..i].iter().filter(|s| s.name == site.name) {
+                let disjoint = site
+                    .guards
+                    .iter()
+                    .any(|(k, v)| other.guards.iter().any(|(j, w)| j == k && w != v));
+                if !disjoint {
+                    return Err(format!("duplicate choice site `{}`", site.name));
                 }
             }
         }
         Ok(())
+    }
+
+    /// A pin with a unique declaration entails its enclosing guards.
+    /// For several possible declarations, defer selection to the path.
+    pub fn constrain(self, mut pins: Bindings) -> Result<Space<'a, T, E>, String> {
+        self.check_sites()?;
+        if !pins.is_empty() {
+            let mut required = Bindings::new();
+            for (name, arm) in &pins {
+                let mut possible = self.sites.iter().filter(|s| {
+                    s.name == *name
+                        && s.arms.contains(arm)
+                        && s.guards
+                            .iter()
+                            .all(|(k, v)| pins.get(k).is_none_or(|w| w == v))
+                });
+                let Some(site) = possible.next() else {
+                    return Err(format!("unknown or conflicting binding `{name}={arm}`"));
+                };
+                if possible.next().is_none() {
+                    for (k, v) in &site.guards {
+                        if required.entry(k.clone()).or_insert_with(|| v.clone()) != v {
+                            return Err(format!("`{name}` requires `{k}={v}`"));
+                        }
+                    }
+                }
+            }
+            pins.extend(required);
+        }
+        Ok(Space { expr: self, pins })
+    }
+
+    // Resolve just this fragment's declarations. Exactness (no surplus
+    // keys) belongs at the end of the entire computation.
+    fn consumed<'b>(
+        &'b self,
+        receipt: &'b Bindings,
+    ) -> impl Iterator<Item = Result<(&'b String, &'b String), Error<E>>> + 'b {
+        self.sites
+            .iter()
+            .filter(move |s| s.active(receipt))
+            .map(move |s| {
+                let arm = receipt
+                    .get(&s.name)
+                    .ok_or_else(|| Error::Binding(format!("missing choice `{}`", s.name)))?;
+                if !s.arms.contains(arm) {
+                    return Err(Error::Binding(format!("unavailable `{}={arm}`", s.name)));
+                }
+                Ok((&s.name, arm))
+            })
+    }
+
+    // Pins restrict a declaration only if it is reached. A continuation
+    // may consume an otherwise absent key. Only the whole path must cover
+    // the supplied bindings.
+    fn assignments<'b>(&'b self, pins: &'b Bindings) -> impl Iterator<Item = Bindings> + 'b {
+        let mut digits = vec![0; self.sites.len()];
+        let mut exhausted = false;
+        std::iter::from_fn(move || {
+            while !exhausted {
+                let mut b = Bindings::new();
+                let mut carry = None;
+                let mut compatible = true;
+                for (i, site) in self.sites.iter().enumerate() {
+                    if !site.active(&b) {
+                        continue;
+                    }
+                    let arm = if let Some(pin) = pins.get(&site.name) {
+                        if !site.arms.contains(pin) {
+                            compatible = false;
+                            break;
+                        }
+                        pin
+                    } else {
+                        if digits[i] + 1 < site.arms.len() {
+                            carry = Some(i);
+                        }
+                        &site.arms[digits[i]]
+                    };
+                    b.insert(site.name.clone(), arm.clone());
+                }
+                if let Some(i) = carry {
+                    digits[i] += 1;
+                    digits[i + 1..].fill(0);
+                } else {
+                    exhausted = true;
+                }
+                if compatible {
+                    return Some(b);
+                }
+            }
+            None
+        })
     }
 }
 
@@ -220,22 +300,12 @@ impl<T, E> Space<'_, T, E> {
 
     fn validate_receipt(&self, bindings: &Bindings) -> Result<(), Error<E>> {
         let mut active = 0;
-        for site in &self.expr.sites {
-            if !site.active(bindings) {
-                continue;
-            }
+        for binding in self.expr.consumed(bindings) {
+            binding?;
             active += 1;
-            let name = &site.name;
-            let Some(arm) = bindings.get(name) else {
-                return Err(Error::Binding(format!("missing choice `{name}`")));
-            };
-            if site.arms.binary_search(arm).is_err()
-                || self.pins.get(name).is_some_and(|v| v != arm)
-            {
-                return Err(Error::Binding(format!(
-                    "unavailable or conflicting `{name}={arm}`"
-                )));
-            }
+        }
+        if self.pins.iter().any(|(k, v)| bindings.get(k) != Some(v)) {
+            return Err(Error::Binding("receipt conflicts with pins".into()));
         }
         if active != bindings.len() {
             return Err(Error::Binding(
@@ -248,34 +318,9 @@ impl<T, E> Space<'_, T, E> {
     /// Lazy depth-first Cartesian product. Advance the last active free
     /// digit; decisions in inactive subtrees never multiply the search.
     pub fn candidates(&self) -> impl Iterator<Item = Bindings> + '_ {
-        let mut digits = vec![0; self.expr.sites.len()];
-        let mut exhausted = false;
-        std::iter::from_fn(move || {
-            if exhausted {
-                return None;
-            }
-            let mut b = Bindings::new();
-            let mut carry = None;
-            for (i, site) in self.expr.sites.iter().enumerate() {
-                if !site.active(&b) {
-                    continue;
-                }
-                let arm = self.pins.get(&site.name).unwrap_or_else(|| {
-                    if digits[i] + 1 < site.arms.len() {
-                        carry = Some(i);
-                    }
-                    &site.arms[digits[i]]
-                });
-                b.insert(site.name.clone(), arm.clone());
-            }
-            if let Some(i) = carry {
-                digits[i] += 1;
-                digits[i + 1..].fill(0);
-            } else {
-                exhausted = true;
-            }
-            Some(b)
-        })
+        self.expr
+            .assignments(&self.pins)
+            .filter(|b| self.pins.keys().all(|k| b.contains_key(k)))
     }
 
     /// Rank only checked outputs. Equal prices use the canonical binding

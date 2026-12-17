@@ -236,6 +236,96 @@ fn binds_preserve_receipts_and_propagate_errors() {
 }
 
 #[test]
+fn an_inactive_key_can_be_consumed_by_a_later_computation() {
+    let plans = || {
+        layout().bind(|size| {
+            if size == 20 {
+                Expr::choose("runs::fanout".into(), vec![("eight".into(), value(8))])
+                    .unwrap()
+                    .into()
+            } else {
+                Search::pure(size)
+            }
+        })
+    };
+    let mut scored = Vec::new();
+    let winner = plans()
+        .select(&Bindings::new(), |n| {
+            scored.push(*n);
+            Ok(std::cmp::Reverse(*n))
+        })
+        .unwrap();
+    assert_eq!(scored, [8, 4, 2]);
+    let exact = bindings(&[("storage", "heap"), ("runs::fanout", "eight")]);
+    assert_eq!(winner, (exact.clone(), 8));
+    assert_eq!(plans().replay(&exact), Ok(8));
+    let pins = bindings(&[("runs::fanout", "eight")]);
+    assert_eq!(plans().select(&pins, |_| Ok(())), Ok(winner));
+    assert!(
+        plans()
+            .replay(&bindings(&[("storage", "runs"), ("runs::fanout", "eight")]))
+            .is_err()
+    );
+}
+
+#[test]
+fn disjoint_domains_share_a_receipt_key_without_leaking_pins() {
+    let build = || {
+        Expr::choose(
+            "outer".into(),
+            vec![
+                (
+                    "a".into(),
+                    Expr::choose(
+                        "inner".into(),
+                        vec![("shared".into(), value(1)), ("left".into(), value(2))],
+                    )
+                    .unwrap(),
+                ),
+                (
+                    "b".into(),
+                    Expr::choose(
+                        "inner".into(),
+                        vec![("shared".into(), value(3)), ("right".into(), value(4))],
+                    )
+                    .unwrap(),
+                ),
+                ("c".into(), value(5)),
+            ],
+        )
+        .unwrap()
+    };
+    let pins = bindings(&[("inner", "shared")]);
+    let space = build().constrain(pins.clone()).unwrap();
+    let offered: Vec<_> = space
+        .candidates()
+        .map(|b| space.replay(&b).unwrap())
+        .collect();
+    assert_eq!(offered, [1, 3]);
+    assert!(space.replay(&bindings(&[("outer", "c")])).is_err());
+    let mut seen = Vec::new();
+    let (receipt, selected) = Search::from(build())
+        .select(&pins, |n| {
+            seen.push(*n);
+            Ok(std::cmp::Reverse(*n))
+        })
+        .unwrap();
+    assert_eq!(seen, offered);
+    assert_eq!(selected, 3);
+    assert_eq!(Search::from(build()).replay(&receipt), Ok(3));
+    let left = build().constrain(bindings(&[("inner", "left")])).unwrap();
+    assert_eq!(
+        left.candidates().collect::<Vec<_>>(),
+        [bindings(&[("outer", "a"), ("inner", "left")])]
+    );
+    assert!(
+        build()
+            .constrain(bindings(&[("outer", "b"), ("inner", "left")]))
+            .is_err()
+    );
+}
+
+#[test]
 fn checked_failures_are_not_discarded_by_ranking() {
     let plans = layout()
         .then(|n| if n == 2 { Err("unsupported") } else { Ok(n) })

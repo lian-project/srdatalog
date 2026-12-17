@@ -69,6 +69,13 @@ another rule shares the same decision. Only declarations on the selected
 path need bindings. A label is a name, not an implementation. An empty
 policy arm adds no constraint.
 
+Declarations are enumerated in domain order, regardless of how the `match`
+arms are ordered. Two mutually exclusive arms may each declare the same
+key with different domains. For example, if both arms declare `width`,
+pinning `width=two` keeps every arm that offers `two`. Exact replay still
+needs the enclosing decision. Two declarations active on one path are an
+error; to reuse a decision, declare it once and match it again.
+
 ```text
 rule(Extend) {
     mode <- {recorded, search}; match mode {
