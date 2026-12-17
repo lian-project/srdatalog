@@ -98,50 +98,142 @@ Section SearchGraph.
   Qed.
 End SearchGraph.
 
-(* The outer goal need not even have the same TYPE as the inner goal.
-   Extraction determines the local specification and frame. Plugging
-   discharges the obligations of that particular frame, not of all frames. *)
+(* Projection consumes the parent, leaving only the frame F for reassembly.
+   Plugging consumes the child result and returns a private witness W.
+   Neither the representations nor the two goal types need coincide. The
+   plug law is required only for the frame and goal actually extracted. *)
 Section Nested.
-  Context {K V S T : Type} {P : Stage S} {C : Stage T}.
-  Variable project : artifact P -> option (T * artifact C).
-  Variable plug : artifact P -> artifact C -> option (artifact P).
-  Hypothesis extract_law : forall s p t x, realizes P s p ->
-    project p = Some (t,x) -> realizes C t x.
-  Hypothesis plug_law : forall s p t x y q, realizes P s p ->
-    project p = Some (t,x) -> realizes C t y -> plug p y = Some q -> realizes P s q.
+  Context {K V S T F W : Type} {P Q : Stage S} {C D : Stage T}.
+  Variable project : S -> artifact P -> option (T * artifact C * F).
+  Variable plug : S -> F -> artifact D -> option (artifact Q * W).
+  Variable validate : S -> F -> W -> artifact Q -> bool.
+  Hypothesis extract_law : forall s p t x f, realizes P s p ->
+    project s p = Some (t,x,f) -> realizes C t x.
+  Hypothesis plug_law : forall s p t x f y q w, realizes P s p ->
+    project s p = Some (t,x,f) -> realizes D t y ->
+    plug s f y = Some (q,w) -> validate s f w q = true -> realizes Q s q.
 
-  Definition nested (child : @Optimization K V T C C) : @Optimization K V S P P.
+  Definition checked_plug s f y :=
+    match plug s f y with
+    | Some (q,w) => if validate s f w q then Some q else None
+    | None => None
+    end.
+
+  Lemma checked_plug_exact s f y q :
+    checked_plug s f y = Some q <-> exists w, plug s f y = Some (q,w) /\ validate s f w q = true.
   Proof.
-    refine {| propose := fun _ p =>
-      match project p with
+    unfold checked_plug. split.
+    - destruct (plug s f y) as [[z w]|]; [|discriminate].
+      destruct (validate s f w z) eqn:E; [|discriminate].
+      intro H. injection H as <-. exists w. auto.
+    - intros [w [G A]]. now rewrite G,A.
+  Qed.
+
+  Definition nested (child : @Optimization K V T C D) : @Optimization K V S P Q.
+  Proof.
+    refine {| propose := fun s p =>
+      match project s p with
       | None => Symbolic.generate None
-      | Some (t,x) => Symbolic.thenDo (@propose K V T _ _ child t x) (plug p)
+      | Some (t,x,f) => Symbolic.thenDo (@propose K V T _ _ child t x) (checked_plug s f)
       end |}.
-    intros s p H. destruct (project p) as [[t x]|] eqn:E.
+    intros s p H. destruct (project s p) as [[[t x] f]|] eqn:E.
     - eapply Symbolic.composition.
-      + exact (@valid K V T _ _ child t x (extract_law s p t x H E)).
-      + intros y q Y R. exact (plug_law s p t x y q H E Y R).
+      + exact (@valid K V T _ _ child t x (extract_law s p t x f H E)).
+      + intros y q Y R. apply checked_plug_exact in R as [w [G A]].
+        exact (plug_law s p t x f y q w H E Y G A).
     - intros b q ks R. discriminate.
   Defined.
 
-  (* No parent decision is created by opening/closing a focus. The exact
-     child receipt suffices; failed reassembly is still rejection. *)
-  Theorem nested_exact (child : @Optimization K V T C C) s p t x b q :
-    project p = Some (t,x) ->
-    (Symbolic.exact (@propose K V S _ _ (nested child) s p) b q <->
-      exists y, Symbolic.exact (@propose K V T _ _ child t x) b y /\
-                plug p y = Some q).
+  Theorem nested_sound (child : @Optimization K V T C D) s p b q :
+    realizes P s p -> Symbolic.exact (@propose K V S _ _ (nested child) s p) b q ->
+    realizes Q s q.
   Proof.
-    intro E. cbn [nested propose]. rewrite E. unfold Symbolic.exact.
-    cbn [Symbolic.thenDo Symbolic.resolve]. split.
-    - intros [N [ks [R M]]].
-      destruct (Symbolic.resolve _ (@propose K V T _ _ child t x) b) as [[y js]|] eqn:D; [|discriminate].
-      destruct (plug p y) as [z|] eqn:F; [|discriminate].
-      inversion R; subst. exists y. split; [split; [exact N|eexists; eauto]|exact F].
-    - intros [y [[N [ks [R M]]] F]]. split; [exact N|].
-      exists ks. rewrite R,F. auto.
+    intros H [_ [ks [R _]]]. exact (@valid K V S _ _ (nested child) s p H b q ks R).
+  Qed.
+
+  (* Even before exactness is checked, the trace of consumed sites is
+     unchanged. Projection, plugging and validation can each reject. *)
+  Theorem nested_resolve (child : @Optimization K V T C D) s p b q ks :
+    Symbolic.resolve _ (@propose K V S _ _ (nested child) s p) b = Some (q,ks) <->
+    exists t x f y, project s p = Some (t,x,f) /\
+      Symbolic.resolve _ (@propose K V T _ _ child t x) b = Some (y,ks) /\
+      checked_plug s f y = Some q.
+  Proof.
+    cbn [nested propose]. split.
+    - destruct (project s p) as [[[t x] f]|]; [|discriminate].
+      cbn [Symbolic.thenDo Symbolic.resolve].
+      destruct (Symbolic.resolve _ (@propose K V T _ _ child t x) b) as [[y js]|] eqn:R;
+        [|discriminate].
+      destruct (checked_plug s f y) as [z|] eqn:G; [|discriminate].
+      intro E. inversion E; subst. exists t,x,f,y. auto.
+    - intros [t [x [f [y [E [R G]]]]]]. rewrite E.
+      cbn [Symbolic.thenDo Symbolic.resolve]. now rewrite R,G.
+  Qed.
+
+  Theorem nested_exact (child : @Optimization K V T C D) s p b q :
+    Symbolic.exact (@propose K V S _ _ (nested child) s p) b q <->
+    exists t x f y, project s p = Some (t,x,f) /\
+      Symbolic.exact (@propose K V T _ _ child t x) b y /\
+      exists w, plug s f y = Some (q,w) /\ validate s f w q = true.
+  Proof.
+    split.
+    - intros [N [ks [R M]]]. apply nested_resolve in R as [t [x [f [y [E [R G]]]]]].
+      exists t,x,f,y. split; [exact E|]. split; [split; [exact N|exists ks; auto]|].
+      now apply checked_plug_exact.
+    - intros [t [x [f [y [E [[N [ks [R M]]] G]]]]]].
+      split; [exact N|]. exists ks. split; [|exact M]. apply nested_resolve.
+      exists t,x,f,y. split; [exact E|]. split; [exact R|]. now apply checked_plug_exact.
   Qed.
 End Nested.
+
+(* A tagged batch is lowered to two chunk sizes. The child preserves the
+   row count in either layout; only the parent requires a nonempty head. *)
+Module PackedRows.
+  Definition batch : Stage (bool * nat) :=
+    {| artifact := bool * list nat; realizes := fun s p => (fst p, length (snd p)) = s |}.
+  Definition packed : Stage (bool * nat) :=
+    {| artifact := bool * (nat * nat); realizes := fun s q =>
+         (fst q, fst (snd q) + snd (snd q)) = s /\ fst (snd q) <> 0 |}.
+  Definition rows : Stage nat :=
+    {| artifact := list nat; realizes := fun n xs => length xs = n |}.
+  Definition chunks : Stage nat :=
+    {| artifact := nat * nat; realizes := fun n y => fst y + snd y = n |}.
+
+  Definition layouts : @Optimization nat nat nat rows chunks.
+  Proof.
+    refine (@Build_Optimization nat nat nat rows chunks
+      (fun _ xs => Symbolic.choose Nat.eq_dec Nat.eq_dec 0
+        [(0, Symbolic.pure (length xs,0)); (1, Symbolic.pure (0,length xs))]) _).
+    intros n xs H. apply Symbolic.alternatives.
+    - repeat constructor; cbn; intuition discriminate.
+    - intros a t [E|[E|[]]]; injection E as <- <-; apply Symbolic.constant; cbn.
+      + now rewrite Nat.add_0_r.
+      + exact H.
+  Defined.
+
+  Definition pack : @Optimization nat nat (bool * nat) batch packed.
+  Proof.
+    refine (@nested nat nat (bool * nat) nat bool nat batch packed rows chunks
+      (fun _ p => Some (length (snd p), snd p, fst p))
+      (fun _ tag y => Some ((tag,y),fst y))
+      (fun _ tag head q => if Nat.eqb head 0 then false else Bool.eqb tag (fst q)) _ _ layouts).
+    - intros s p t x f H E. injection E as <- <- <-. reflexivity.
+    - intros s p t x f y q w H E Y G A. injection E as <- <- <-. injection G as <- <-.
+      split; [cbn in Y |- *; now rewrite Y|].
+      intro Z. cbn in Z. rewrite Z in A. discriminate.
+  Defined.
+
+  Example pack_replay tag row rest :
+    let plans := @propose nat nat _ _ _ pack (tag,S (length rest)) (tag,row::rest) in
+    Symbolic.exact plans [(0,0)] (tag,(S (length rest),0)) /\
+    forall q, ~Symbolic.exact plans [(0,1)] q.
+  Proof.
+    intros plans. split.
+    - split; [repeat constructor; cbn; tauto|]. exists [0].
+      split; [destruct tag; reflexivity|repeat constructor].
+    - intros q [_ [ks [E _]]]. discriminate.
+  Qed.
+End PackedRows.
 
 (* A first-order function is a binder for its input artifact. A call
    denotes the entire finite computation, not a selected output. An
@@ -242,6 +334,9 @@ Print Assumptions sequence.
 Print Assumptions deterministic.
 Print Assumptions segment_sound.
 Print Assumptions nested.
+Print Assumptions nested_sound.
+Print Assumptions nested_resolve.
 Print Assumptions nested_exact.
+Print Assumptions PackedRows.pack_replay.
 Print Assumptions body_sound.
 Print Assumptions planned_function.
