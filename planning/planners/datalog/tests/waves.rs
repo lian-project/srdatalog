@@ -109,9 +109,12 @@ fn search_derives_the_width_domain_from_the_checked_round() {
     assert_eq!(scored, [1, 2, 3]);
     assert_eq!(receipt, Bindings::from([("width".into(), "2".into())]));
     assert_eq!(plan().replay(&receipt).unwrap(), selected);
-    let manual = lib.compile_graph::<Program, Program, _>((),
-        "fn(x) { order <- waves::order(&x); y <- waves::batch[2](x, order); return y; }"
-    ).unwrap();
+    let manual = lib
+        .compile_graph::<Program, Program, _>(
+            (),
+            "fn(x) { order <- waves::order(&x); y <- waves::batch[2](x, order); return y; }",
+        )
+        .unwrap();
     assert_eq!(selected, manual(input.clone()).unwrap());
     assert!(
         plan()
@@ -136,6 +139,48 @@ fn search_derives_the_width_domain_from_the_checked_round() {
         single
     );
     assert!(waves::batches("width", single).replay(&receipt).is_err());
+}
+
+#[test]
+fn adjacent_choices_restart_a_segment_with_only_the_selected_program() {
+    let lib = waves::library().unwrap();
+    let input = fixture();
+    let source = "fn(x) {
+        a <- batches[first](x);
+        b <- batches[second](a);
+        ord <- order(&b);
+        c <- max_width[3](b);
+        d <- batch[2](c,ord);
+        e <- batches[last](d);
+        return e;
+    }";
+    let pins = Bindings::from([
+        ("first".into(), "1".into()),
+        ("second".into(), "3".into()),
+        ("last".into(), "2".into()),
+    ]);
+    let expected = lib
+        .compile_graph::<Program, Program, _>(
+            (),
+            "fn(x) { ord <- order(&x); y <- batch[2](x,ord); return y; }",
+        )
+        .unwrap()(input.clone())
+    .unwrap();
+    let actual = lib
+        .search::<_, Program, _>((), source, || Ok(input.clone()))
+        .unwrap()
+        .replay(&pins)
+        .unwrap();
+    assert_eq!(actual, expected);
+
+    let stale = source.replace("order(&b)", "order(&a)");
+    assert!(
+        lib.search::<Program, Program, _>((), &stale, || panic!("stale input"))
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("already moved")
+    );
 }
 
 #[test]
@@ -218,8 +263,7 @@ fn width_is_a_result_constraint_and_the_private_port_cannot_escape() {
             .contains("exceeds width")
     );
     assert!(
-        compile("fn(r) { p <- waves::order(&r); y <- waves::batch[0](r, p); return y; }")
-            .is_err()
+        compile("fn(r) { p <- waves::order(&r); y <- waves::batch[0](r, p); return y; }").is_err()
     );
     let relational = compile("fn(r) { x <- schedule[relational](r); p <- waves::order(&x); y <- waves::batch[2](x, p); return y; }").unwrap();
     assert!(

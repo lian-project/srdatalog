@@ -103,8 +103,8 @@ impl Graph {
         self.segment(goal, facts, 0, self.nodes.len())
     }
 
-    // A closed segment consumes its only input and leaves its last result.
-    // Only the unused second operand of a unary node may precede `start`.
+    // Operands are numbered locally when linked. The first slot of every
+    // segment is its input, even after adjacent dependent optimizations.
     fn segment(
         &self,
         goal: &dyn Any,
@@ -118,8 +118,7 @@ impl Graph {
                 let Implementation::Pass(prepare) = &node.edge.implementation else {
                     return Err(error("dependent optimization requires Library::search"));
                 };
-                let [i, j] = node.inputs;
-                prepare(goal, facts, [i - start, j.saturating_sub(start)])
+                prepare(goal, facts, node.inputs)
             })
             .collect::<Result<_>>()?;
         Ok(Executable { nodes })
@@ -510,6 +509,7 @@ impl Library {
         syn::braced!(body in p);
         let mut locals = BTreeMap::from([(input.to_string(), Some((0, Port::of::<A>())))]);
         let mut nodes = Vec::new();
+        let mut next_slot = 1;
         while !body.peek(Token![return]) {
             let out = body.parse::<Ident>()?;
             if locals.contains_key(&out.to_string()) {
@@ -548,15 +548,19 @@ impl Library {
                 return Err(args.error("unexpected graph operand"));
             }
             body.parse::<Token![;]>()?;
-            if matches!(edge.implementation, Implementation::Optimization(_))
-                && locals.values().any(Option::is_some)
-            {
-                return Err(syn::Error::new(
-                    out.span(),
-                    "an optimization must consume the only live value; join outstanding observations first",
-                ));
+            if matches!(edge.implementation, Implementation::Optimization(_)) {
+                if locals.values().any(Option::is_some) {
+                    return Err(syn::Error::new(
+                        out.span(),
+                        "an optimization must consume the only live value; join outstanding observations first",
+                    ));
+                }
+                // Linker.cleared and rebase: every preceding slot is spent.
+                // Keep the names for diagnostics, not the dead slot prefix.
+                next_slot = 0;
             }
-            locals.insert(out.to_string(), Some((nodes.len() + 1, edge.output)));
+            locals.insert(out.to_string(), Some((next_slot, edge.output)));
+            next_slot += 1;
             nodes.push(Node { edge, inputs });
         }
         body.parse::<Token![return]>()?;

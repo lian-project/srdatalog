@@ -40,6 +40,43 @@ Section Parameters.
     intros [N [U D]] H. repeat split; auto.
   Qed.
 
+  (* Structural equality of the finite trees, not equality of functions
+     on all V. Only responses in the declared domain are children. *)
+  Inductive equivalent {X : Type} : Tree X -> Tree X -> Prop :=
+  | same_result x : equivalent (result x) (result x)
+  | same_failure : equivalent failure failure
+  | same_parameter k vs f g :
+      (forall v, In v vs -> equivalent (f v) (g v)) ->
+      equivalent (parameter k vs f) (parameter k vs g).
+
+  Lemma equivalent_refl {X} (t : Tree X) : equivalent t t.
+  Proof. induction t; constructor; auto. Qed.
+
+  Lemma equivalent_sym {X} (t u : Tree X) : equivalent t u -> equivalent u t.
+  Proof. induction 1; constructor; auto. Qed.
+
+  Lemma equivalent_trans {X} (t u w : Tree X) :
+    equivalent t u -> equivalent u w -> equivalent t w.
+  Proof.
+    intro E. revert w. induction E; intros w F; inversion F; subst; constructor; eauto.
+  Qed.
+
+  Theorem subst_congruent {X Y} (t u : Tree X) (f g : X -> Tree Y) :
+    equivalent t u -> (forall x, equivalent (f x) (g x)) ->
+    equivalent (subst t f) (subst u g).
+  Proof. intros E H. induction E; cbn [subst]; [apply H|constructor|constructor; auto]. Qed.
+
+  Theorem subst_left {X Y} (x : X) (f : X -> Tree Y) :
+    equivalent (subst (result x) f) (f x).
+  Proof. apply equivalent_refl. Qed.
+
+  Theorem subst_right {X} (t : Tree X) : equivalent (subst t result) t.
+  Proof. induction t; cbn [subst]; constructor; auto. Qed.
+
+  Theorem subst_assoc {X Y Z} (t : Tree X) (f : X -> Tree Y) (g : Y -> Tree Z) :
+    equivalent (subst (subst t f) g) (subst t (fun x => subst (f x) g)).
+  Proof. induction t; cbn [subst]; [apply equivalent_refl|constructor|constructor; auto]. Qed.
+
   (* List enumeration is a specification, not the allocation strategy of
      a streaming interpreter. A failed branch has no successful leaf. *)
   Fixpoint paths {X} (t : Tree X) : list (Env * X) :=
@@ -71,6 +108,25 @@ Section Parameters.
 
   (* Compositionality: substitution into a decision tree implements the
      same bind as replay, including failure and order of consumed names. *)
+  Theorem equivalent_replay {X} (t u : Tree X) :
+    equivalent t u -> Symbolic.same (interpret t) (interpret u).
+  Proof.
+    induction 1 as [x| |k vs f g E IH]; intro b; try reflexivity.
+    cbn [interpret Symbolic.choose Symbolic.resolve].
+    destruct (Symbolic.lookup keyEq k b) as [v|]; [|reflexivity].
+    rewrite !dispatch. destruct (in_dec armEq v vs) as [D|]; [|reflexivity].
+    now rewrite (IH v D b).
+  Qed.
+
+  Theorem equivalent_paths {X} (t u : Tree X) :
+    equivalent t u -> paths t = paths u.
+  Proof.
+    induction 1 as [x| |k vs f g E IH]; try reflexivity.
+    cbn [paths]. clear E. induction vs as [|a vs I]; [reflexivity|].
+    cbn [flat_map]. rewrite (IH a (or_introl eq_refl)).
+    f_equal. apply I. intros v D. now apply IH; right.
+  Qed.
+
   Theorem interpret_subst {X Y} (t : Tree X) (f : X -> Tree Y) :
     Symbolic.same (interpret (subst t f))
       (Symbolic.bind (interpret t) (fun x => interpret (f x))).
@@ -151,6 +207,15 @@ Arguments subst {K V X Y} _ _.
 Arguments paths {K V X} _.
 
 Print Assumptions valid_subst.
+Print Assumptions equivalent_refl.
+Print Assumptions equivalent_sym.
+Print Assumptions equivalent_trans.
+Print Assumptions subst_congruent.
+Print Assumptions subst_left.
+Print Assumptions subst_right.
+Print Assumptions subst_assoc.
+Print Assumptions equivalent_replay.
+Print Assumptions equivalent_paths.
 Print Assumptions interpret_subst.
 Print Assumptions enumeration_exact.
 Print Assumptions coherent.

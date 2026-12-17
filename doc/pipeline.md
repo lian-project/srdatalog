@@ -396,6 +396,15 @@ this language. `y <- f(x); rest` sequences `f` with the continuation using
 can offer several results, each with its own continuation. `return x;`
 completes the computation. There is no separate pure `let` form.
 
+For a fixed specification, the mathematical type is `A → M B`. This is a
+**Kleisli arrow**: the function returns a computation, not the monad itself.
+Here `M B` is a decision tree with leaves that fail or return a `B`.
+`return` builds a successful leaf. Bind substitutes the next computation
+at every successful leaf. A deterministic implementation can run directly;
+it need not allocate that tree. `match` reads a bound label without
+performing another effect. Ranking and manual replay interpret computations
+and are not part of the function's type.
+
 `policy <- {native, local};` binds a **parameter**, not an artifact. The
 response can be used repeatedly. For example, the following has three
 paths, not four: `native`, `local` with default storage, and `local` with

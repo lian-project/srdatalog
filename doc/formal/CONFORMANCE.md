@@ -392,6 +392,16 @@ A later domain may depend on a previous response. Substitution of a continuation
 at the successful leaves gives sequencing. `interpret_subst` proves that
 interpreting this substitution is symbolic bind, including failure and trace.
 
+For each fixed specification the denotation of a function is a **Kleisli
+arrow** `A → Tree B`. `result` and `subst` obey left identity, right identity
+and associativity (`subst_left`, `subst_right`, `subst_assoc`). The equality
+here is structural: same failures, results, keys and ordered domains, with
+equivalent children for each in-domain response. It does not require
+functional extensionality. `subst_congruent` respects this equality, and
+`equivalent_paths` and `equivalent_replay` transfer it to both interpreters.
+These are laws of the tree computation, not a claim that distinct receipt
+keys are preserved by arbitrary substitution or that ranking is a monad.
+
 `paths` enumerates successful leaves with their binding lists. For a
 duplicate-free receipt, `enumeration_exact` proves **both directions**:
 exact replay returns `x` iff some path to `x` is a permutation of the receipt.
@@ -572,9 +582,26 @@ order. A borrow requires a live slot and a move spends it. A join checks
 the second slot after spending the first. `at_most_once` excludes double
 moves and `distinct_operands` excludes self-joins of one owner. For a
 closed graph, `closed_graph` proves that consuming the sole remaining
-result accounts for every defined slot exactly once. These proofs concern
-the abstract transitions, not the Rust parser, the absence of aliases
-inside an artifact or scheduling on a GPU.
+result accounts for every defined slot exactly once.
+
+[Linker](proofs/calculus/Linker.v) starts with numbered operands and the
+signatures supplied by registration. `accepts` runs on port names;
+`fetch` runs on values without checking their types again. `accepts_ready`
+proves that every accepted instruction can retrieve its operands in order
+with their required predicates, for **every** legal output of its
+predecessors. This excludes a second move and requires no outstanding
+owner when starting a dependent search. `cleared` and `rebase` justify
+discarding a spent prefix and restarting numbering at zero; `pop_result`
+justifies returning the last slot rather than resolving the name again.
+Given the local implementation laws, `execute_sound` establishes the
+output predicate and `Linker.link` constructs a `Graph.Body` usable by
+the named elaboration above. This is partial correctness: a pass may fail.
+
+After `make -C doc/formal proofs`, `make -C doc/formal linker` compares
+the Rust and Rocq linkers. It enumerates all graphs of up to three wave
+operations with earlier operand names, trying every return name and one
+undefined name. This bounded comparison is not a proof of Rust name
+resolution, `TypeId` or `Any`, alias freedom inside artifacts, or GPU execution.
 
 **Scope.** This semantics models fork/join parallelism with snapshot reads
 and exclusive publication. It does not model arbitrary shared writes,
