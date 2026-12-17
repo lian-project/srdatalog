@@ -4,7 +4,7 @@
 use super::{
     CodegenPlan, Decisions, Definition, ExportError, Library, Names, Parameters, Pass,
     PlannerInput, PlanningContext, Profile, Program, Result, RuleContext, Rules, Schedule, Scope,
-    Space, Statement, Target, arguments, bind_with, cases, error, parameters, qualified, replay,
+    Space, Statement, Target, bind_with, cases, error, parameters, qualified, replay,
 };
 use cq_cost_model::AdviceReport;
 use cq_evidence::DatasetEvidence;
@@ -131,7 +131,7 @@ impl Graph {
     ) -> Result<Alternatives<B>> {
         let mut facts = Decisions::new();
         let mut start = 0;
-        let mut term = Search::lift(input().map(|x| Box::new(x) as Value));
+        let mut term = Search::pure(Box::new(input()?) as Value);
         for (i, node) in self.nodes.iter().enumerate() {
             let Implementation::Optimization(choose) = &node.edge.implementation else {
                 continue;
@@ -194,7 +194,7 @@ fn search_graphs<'a, A: 'static, B: 'static, S: Copy + 'static>(
 ) -> Search<'a, B, ExportError> {
     choices.bind(move |graph| match graph.search::<A, B, S>(goal, &input) {
         Ok(plan) => plan,
-        Err(e) => Search::lift(Err(e)),
+        Err(e) => Search::invalid(e.0),
     })
 }
 
@@ -437,13 +437,7 @@ impl Library {
         )
     }
 
-    fn operation(
-        &self,
-        p: ParseStream,
-        goal: Port,
-        explicit_inputs: bool,
-        scope: &Parameters,
-    ) -> syn::Result<Edge> {
+    fn operation(&self, p: ParseStream, goal: Port, scope: &Parameters) -> syn::Result<Edge> {
         let span = p.span();
         let name = qualified(p)?;
         let Some(Definition::Transform(parse)) = self.0.get(&name) else {
@@ -452,9 +446,7 @@ impl Library {
                 format!("expected a registered transformation, got `{name}`"),
             ));
         };
-        let options = if !explicit_inputs {
-            arguments(p)?
-        } else if p.peek(syn::token::Bracket) {
+        let options = if p.peek(syn::token::Bracket) {
             let inner;
             syn::bracketed!(inner in p);
             inner.parse()?
@@ -465,33 +457,6 @@ impl Library {
             .map_err(|e| syn::Error::new(span, format!("{name}: {e}")))?;
         goal.check(edge.goal, span, &name)?;
         Ok(edge)
-    }
-
-    // A route is the single-live-value fragment of the graph language.
-    fn chain(&self, p: ParseStream) -> syn::Result<Graph> {
-        let body;
-        syn::braced!(body in p);
-        if body.is_empty() {
-            return Err(body.error("empty pass pipeline"));
-        }
-        let mut current = Port::of::<Configuration>();
-        let mut nodes = Vec::new();
-        while !body.is_empty() {
-            let span = body.span();
-            let edge = self.operation(&body, Port::of::<RuleContext>(), false, &[])?;
-            body.parse::<Token![;]>()?;
-            let Inputs::Move(input) = edge.inputs else {
-                return Err(syn::Error::new(span, "branching requires a graph"));
-            };
-            input.check(current, span, "pass input")?;
-            current = edge.output;
-            nodes.push(Node {
-                edge,
-                inputs: [nodes.len(), 0],
-            });
-        }
-        Port::of::<Configuration>().check(current, body.span(), "pipeline output")?;
-        Ok(Graph { nodes })
     }
 
     fn graph<A: 'static, B: 'static, S: 'static>(
@@ -517,7 +482,7 @@ impl Library {
             }
             body.parse::<Token![<]>()?;
             body.parse::<Token![-]>()?;
-            let edge = self.operation(&body, Port::of::<S>(), true, scope)?;
+            let edge = self.operation(&body, Port::of::<S>(), scope)?;
             let args;
             syn::parenthesized!(args in body);
             let mut operand = |expected: Port, borrow: bool| -> syn::Result<usize> {
@@ -585,14 +550,9 @@ impl Library {
     pub(super) fn pass_pipeline(
         &self,
         p: ParseStream,
-        named: bool,
         scope: &Parameters,
     ) -> syn::Result<Statement> {
-        let graph = if named {
-            self.graph::<Configuration, Configuration, RuleContext>(p, scope)?
-        } else {
-            self.chain(p)?
-        };
+        let graph = self.graph::<Configuration, Configuration, RuleContext>(p, scope)?;
         Ok(Statement::elaborate(move |input, ids, facts| {
             let mut routes = Vec::with_capacity(ids.len());
             for &variant in ids.iter() {

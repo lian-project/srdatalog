@@ -1,6 +1,6 @@
 //! Independently linkable vocabularies for the existing planner and targets.
 //! The spelling of a word is not the name of a serialized tuning field.
-use super::super::{ExecutionModel, ExpansionPolicy, HostRates, Recursion};
+use super::super::{ExecutionModel, ExpansionPolicy, HostRates, Price, Recursion};
 pub use super::relations::JoinOrder;
 use super::{Decisions, Domain, Library, Origin, PlanConstraints, Result, Statement};
 use syn::{
@@ -120,6 +120,34 @@ pub fn serial() -> Result<Library> {
     );
     lib.constant("pull", ExecutionModel::Pull)?;
     lib.constant("push", ExecutionModel::Push)?;
+    lib.define("execution_costs", |names, args| {
+        let rates = (|p: ParseStream| {
+            let rate = || -> syn::Result<_> {
+                let model = *names.resolve::<ExecutionModel>(p)?;
+                let values;
+                syn::parenthesized!(values in p);
+                let startup = values.parse::<LitInt>()?.base10_parse()?;
+                values.parse::<Token![,]>()?;
+                let per_work = values.parse::<LitInt>()?.base10_parse()?;
+                if !values.is_empty() {
+                    return Err(values.error("expected startup and per-work costs"));
+                }
+                Ok((model, Price { startup, per_work }))
+            };
+            let a = rate()?;
+            p.parse::<Token![,]>()?;
+            let b = rate()?;
+            match (a, b) {
+                ((ExecutionModel::Pull, pull), (ExecutionModel::Push, push))
+                | ((ExecutionModel::Push, push), (ExecutionModel::Pull, pull)) => {
+                    Ok(HostRates { pull, push })
+                }
+                _ => Err(p.error("expected costs for both execution models")),
+            }
+        })
+        .parse2(args)?;
+        Ok(Statement::global::<ExecutionCosts>((), rates))
+    })?;
     lib.property(
         "execution_model",
         Some(|names, args| {

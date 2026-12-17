@@ -10,6 +10,9 @@ use cq_schedule::{
 };
 use std::fmt::Write;
 
+#[path = "support/outcomes.rs"]
+mod outcomes;
+
 fn visit(lib: &Library, source: &mut String, code: &mut String, n: usize, count: &mut usize) {
     print!(
         "Example graph_{} : answers [{}] {} = [",
@@ -230,4 +233,5 @@ Definition answers code n := map (fun i => accepts Bool.bool_dec code [Some fals
     );
     eprintln!("Generated {count} Rust linker decisions for Rocq.");
     decisions();
+    outcomes::compare();
 }

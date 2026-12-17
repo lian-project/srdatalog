@@ -176,7 +176,7 @@ def verify(work, outputs):
     export('', 'unbound.json')
     (work / 'Edge.csv').write_text(''.join(f'{x},{y}\n' for x, y in EDGES))
     fixture = rustc(outputs, ROOT / 'tools/schedule_evidence.rs',
-                    'cq_cost_model', 'cq_load', 'cq_evidence')
+                    'cq_cost_model', 'cq_load', 'cq_evidence', 'cq_cost', 'serde_json')
     subprocess.run([*fixture, '-o', work / 'evidence'], cwd=ROOT, check=True)
     subprocess.run([work / 'evidence'], cwd=work, check=True)
     facts = (work / 'facts.json').read_text()
@@ -202,7 +202,8 @@ def verify(work, outputs):
         (work / 'tuning.json').write_text(json.dumps({
             'input_hash': ordinary['input_hash'], 'variants': pins,
         }))
-        return formula('--tuning', 'tuning.json')
+        subprocess.run([work / 'evidence', 'tuning.json'], cwd=work, check=True)
+        return json.loads((work / 'report.json').read_text())
 
     source = work / 'replay.rs'
     command = rustc(outputs, source, 'cq_datalog', 'mini_linq', 'cq_storage')
@@ -236,7 +237,7 @@ fn main() {{
     scheduled = expand(formula('--schedule', 'schedule.dl'), 'pull', 'push')
     if reference != scheduled:
         diff = difflib.unified_diff(reference.decode().splitlines(True),
-                                    scheduled.decode().splitlines(True), '--tuning', '--schedule')
+                                    scheduled.decode().splitlines(True), 'Rust API', '--schedule')
         raise SystemExit('Expanded Rust differs:\n' + ''.join(diff))
     # The right pin is not a path prefix. The left alternatives have the
     # same relational work, so stable lexical tie breaking selects iter.
@@ -271,6 +272,7 @@ fn main() {{
         if not result.returncode or (work / 'bad.json').exists() or (work / 'bad.rs').exists():
             raise SystemExit(f'Invalid selection published an artifact: {flags}')
 
+    reject('--tuning', 'tuning.json')
     reject(*named, '--max-plans', '3')
     reject(*named, '--bind', 'reach::left=iter', '--bind', 'reach::left=stream')
     reject(*named, '--save-selection', 'facts.json')

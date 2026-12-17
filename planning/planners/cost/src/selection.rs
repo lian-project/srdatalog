@@ -28,10 +28,7 @@ impl Pins {
         bind(&mut self.0, site.into(), arm.into())
     }
 
-    pub fn validate(&self, schedule: bool, tuning: bool) -> Result<()> {
-        if schedule && tuning {
-            return Err("choose either --schedule or --tuning".into());
-        }
+    pub fn validate(&self, schedule: bool) -> Result<()> {
         if !schedule && !self.0.is_empty() {
             return Err("selection options require --schedule".into());
         }

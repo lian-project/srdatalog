@@ -326,6 +326,56 @@ fn disjoint_domains_share_a_receipt_key_without_leaking_pins() {
 }
 
 #[test]
+fn checked_outcomes_are_restricted_before_ranking() {
+    fn plans() -> Expr<u32> {
+        Expr::choose(
+            "mode".into(),
+            vec![
+                ("a".into(), Expression::generate(|| Err("bad prefix"))),
+                (
+                    "b".into(),
+                    Expr::choose(
+                        "width".into(),
+                        vec![("one".into(), value(1)), ("two".into(), value(2))],
+                    )
+                    .unwrap(),
+                ),
+            ],
+        )
+        .unwrap()
+    }
+    let pins = bindings(&[("width", "two")]);
+    let space = plans().constrain(pins.clone()).unwrap();
+    let expected = space.select(space.candidates(), |n| Ok(*n)).unwrap();
+    assert_eq!(expected.1, 2);
+    let search = || plans().bind(Search::pure);
+    assert_eq!(search().select(&pins, |n| Ok(*n)), Ok(expected.clone()));
+    assert_eq!(search().replay(&expected.0), Ok(2));
+    assert_eq!(
+        search().select(&Bindings::new(), |n| Ok(*n)),
+        Err(Error::Evaluation("bad prefix"))
+    );
+    assert_eq!(
+        search().replay(&bindings(&[("mode", "a")])),
+        Err(Error::Evaluation("bad prefix"))
+    );
+    assert!(matches!(
+        search().replay(&bindings(&[("mode", "a"), ("width", "two")])),
+        Err(Error::Binding(_))
+    ));
+    let never = |_: &u32| -> Result<u32, &'static str> { panic!("ineligible plan priced") };
+    assert_eq!(search().select_where(&pins, |_| Ok(false), never), Ok(None));
+    assert_eq!(
+        search().select_where(&pins, |_| Err("broken constraint"), never),
+        Err(Error::Evaluation("broken constraint"))
+    );
+    assert_eq!(
+        search().select(&pins, |_| Err::<u32, _>("broken price")),
+        Err(Error::Evaluation("broken price"))
+    );
+}
+
+#[test]
 fn checked_failures_are_not_discarded_by_ranking() {
     let plans = layout()
         .then(|n| if n == 2 { Err("unsupported") } else { Ok(n) })

@@ -615,14 +615,12 @@ def main():
                       help='plan via cq-cost using a pinned dataset-bound GPU Round/VO export and evidence')
     mode.add_argument('--planner-source', type=Path, help='write the ordinary GPU stage for checked record capture')
     ap.add_argument('--profile', type=Path, help='JSON cost model profile for --advice')
-    strategy = ap.add_mutually_exclusive_group()
-    strategy.add_argument('--tuning', type=Path, help='input-bound partial planner constraints for --advice')
-    strategy.add_argument('--schedule', type=Path, help='checked execution strategy for --advice')
+    ap.add_argument('--schedule', type=Path, help='checked execution strategy for --advice')
     ap.add_argument('--bind', action='append', metavar='SITE=ARM', help='pin a --schedule choice (repeatable)')
     args = ap.parse_args()
     if not re.fullmatch('[a-z0-9+-]+', args.family):
         ap.error('expected a standalone analysis family name')
-    for flag, path in [('--profile', args.profile), ('--tuning', args.tuning), ('--schedule', args.schedule)]:
+    for flag, path in [('--profile', args.profile), ('--schedule', args.schedule)]:
         if path:
             if not args.advice:
                 ap.error(f'{flag} requires --advice')

@@ -10,6 +10,26 @@ use cq_load::{
 use std::{fs, path::Path};
 
 fn main() {
+    // Independent low-level reference for the schedule expansion check.
+    // It is deliberately not a second planner CLI input language.
+    if let Some(file) = std::env::args_os().nth(1) {
+        let input = record::from_stored(&fs::read_to_string("plans.json").unwrap()).unwrap();
+        let facts = ev::parse_bytes(&fs::read("facts.json").unwrap()).unwrap();
+        let constraints = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+        let plan = cq_cost::cost::formula::plan_constrained(
+            &input,
+            &facts,
+            None,
+            Default::default(),
+            &constraints,
+            |env| env.standard(),
+        )
+        .unwrap();
+        cq_cost::artifacts::publish(Path::new("pipeline.rs"), plan.pipeline.as_bytes()).unwrap();
+        cq_cost::artifacts::publish(Path::new("report.json"), &serde_json::to_vec(&plan).unwrap())
+            .unwrap();
+        return;
+    }
     let plan = record::from_stored(&fs::read_to_string("unbound.json").unwrap()).unwrap();
     let request = DatasetRequest {
         schema: REQUEST_SCHEMA.into(),

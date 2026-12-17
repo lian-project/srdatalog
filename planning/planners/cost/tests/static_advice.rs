@@ -411,6 +411,18 @@ fn unnamed_rules_can_reorder_and_delivery_is_independent_of_an_order_pin() {
     };
     let compile = |t: &PlanConstraints| formula::plan_constrained(&input, &evidence, None, Default::default(), t, |env| env.standard()).unwrap();
     let free = compile(&t);
+    let library = formula::schedule::Library::standard().unwrap();
+    let policy = library.compile(&input, "execution_costs(push(1,1), pull(0,3));").unwrap();
+    let priced = policy.plan(&input, &evidence, None, Default::default()).unwrap();
+    assert_eq!(priced.pipeline, free.pipeline);
+    let edited = formula::native::schedule(&input, &priced).unwrap();
+    let restored = library.compile(&input, &edited).unwrap()
+        .plan(&input, &evidence, None, Default::default()).unwrap();
+    assert_eq!(restored.tuning.host_rates, t.host_rates);
+    for invalid in ["execution_costs(push(1,1),push(0,3));", "execution_costs(pull(1),push(1,1));",
+                    "rule(0) { execution_costs(pull(0,3),push(1,1)); }"] {
+        assert!(library.compile(&input, invalid).is_err(), "{invalid}");
+    }
     assert_eq!(free.report.holes[0].decision, Decision::Changed);
     assert_eq!(free.serial[&0].execution_model, ExecutionModel::Push);
     let replay = |text: &str| {

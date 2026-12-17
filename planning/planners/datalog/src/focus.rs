@@ -207,7 +207,7 @@ pub(super) fn boundary<B: Boundary>(
             };
             let (index, position, input) = match prepare() {
                 Ok(parts) => parts,
-                Err(e) => return Search::lift(Err(e)),
+                Err(e) => return Search::invalid(e.0),
             };
             let source = Rc::clone(&input);
             let compiler = Rc::clone(&compiler);

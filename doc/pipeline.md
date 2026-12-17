@@ -19,7 +19,7 @@ The [typed compiler language](formal/CONFORMANCE.md#9-a-typed-language-for-compo
 
 ## Offline schedules
 
-`cq-cost plan --schedule strategy.dl` reads a program over the exported rule origins. Use it **instead of** `--tuning`, with the same `--plans`, `--evidence`, optional profile and output paths. This is not a block inside `datalog!`. You can reapply a text strategy to a different export: its selectors resolve again. Use `--expected-input-hash` for exact replay of a particular export. A checked Rust policy with constraints or edits binds to the original input hash.
+`cq-cost plan --schedule strategy.dl` reads a program over the exported rule origins. Without `--schedule` the program is empty, leaving all choices open. This is not a block inside `datalog!`. You can reapply a text strategy to a different export: its selectors resolve again. Use `--expected-input-hash` for exact replay of a particular export. A checked Rust policy with constraints or edits binds to the original input hash.
 
 For `Extend: Path(*x, *z) :- Path(x, y), Path(y, z);` on a serial host:
 
@@ -96,8 +96,17 @@ There are three candidates, not four. `--bind extend::execution_model=stream`
 also forces `mode=search`. A contradictory `--bind mode=recorded` fails.
 Use repeated `--bind SITE=ARM` for different sites in any order. Duplicate
 or unknown bindings fail. All arms must parse; only selected operations are
-interpreted. A rejected candidate aborts search rather than being priced
-as a valid plan. Ordinary blocks still compose in source order.
+interpreted. Ordinary blocks compose in source order.
+
+A failed check ends its path with the bindings consumed so far. Only paths
+covering every pin participate. A matching error aborts search, even after
+a cheaper candidate was found. A failed prefix cannot consume a later pin.
+Exact replay requires the complete set of consumed keys, even for failed
+paths. A valid plan that misses an eligibility constraint is skipped, not
+priced. No eligible plan means no winner. Malformed syntax, conflicting
+declarations and failure to link a reached operation or discover its domain
+are errors, not candidate outcomes. A provider reports those with
+`Search::invalid`; `Search::lift` reports a checked result at a known path.
 
 With `cq-cost plan --schedule`:
 
@@ -148,7 +157,7 @@ let result = policy.plan(&input, &evidence, None, Default::default())?;
 ```
 
 `install` consumes a vocabulary. A collision rejects the entire import;
-`match`, `original`, `pipeline`, `backend` and `fn` are reserved. Namespaces are identifiers, not module paths loaded
+`match`, `original`, `backend` and `fn` are reserved. Namespaces are identifiers, not module paths loaded
 from disk. `Program::leaf`, `under` and `sequence` also construct programs
 directly. `Statement::focus` narrows the selected origins.
 
@@ -161,7 +170,6 @@ label. These play different roles. `rule(Extend)` refers to the query;
 the operation resolves `push` to a typed value, `ExecutionModel::Push`.
 The same mechanism binds recursion strategies and expansion pools. Use
 bare or qualified names in schedules, not serialized JSON enum values.
-`--tuning` still reads JSON.
 
 `Library::constant` binds a value, not a textual substitution. A parser
 receives `(names, args)` and can use `names.value::<T>(args)` for a single
@@ -248,7 +256,11 @@ not words built into the stock CLI:
 ```text
 recursive {
     stacked::budget(2,4);
-    pipeline { stacked::enter; emit::leave; }
+    fn(q) {
+        a <- stacked::enter(q);
+        b <- emit::leave(a);
+        return b;
+    }
     stacked::budget(1,2);
 }
 ```
@@ -257,7 +269,7 @@ The result has budget `[2,2]` regardless of the position of the two pins.
 The route is ordered; swapping its operations is a type error.
 
 1. `Library::pass` registers a typed pass factory. The argument parser
-   runs once. A nonempty `pipeline` must start and end at
+   runs once. A rule-level function must start and end at
    `cq_pipeline::Configuration`. Every adjacent output and input must have
    the same Rust type. All arms are checked, even unselected ones. Put
    `match` around complete routes, not between two intermediate ports.
@@ -610,7 +622,7 @@ A host push evaluator consumes `Structures` directly. Requiring it to pass throu
 
 ### Graphs and backend outputs
 
-`pipeline` is the one-owner shorthand. `fn` names intermediate values
+`fn` names intermediate values
 and can share an input between an analysis and an owning transformation.
 The [backend fixture](../planning/planners/cost/tests/static_advice.rs)
 emits a compact, count-prefixed variant index with three linked operations:
@@ -848,7 +860,7 @@ pipeline {
 
 Use `--phased 0` for whole-atom orders, or `--phased N` to allow up to `N` occurrences to be read in phases (default `1`). `--partial-reads rows` charges visits per matching row; `distinct` asserts that the implementation actually visits each distinct retained value once. It does not enable such an implementation.
 
-For [manual tuning](../README.md#tune-one-decision-and-compare), start from `.tuning`, set `input_hash` to `.report.input_hash` and regenerate with `--tuning`. A pin restricts a choice; it cannot make an illegal plan legal. Omit a field to leave it open.
+For [manual tuning](../README.md#tune-one-decision-and-compare), edit `--save-schedule` output and regenerate with `--schedule`. The former `--tuning` JSON input is retired. For serial prices, `execution_costs(pull(0,3), push(1,1));` supplies each model's startup and per-work costs. Both models are required, in either order. A pin restricts a choice; it cannot make an illegal plan legal. The report's `.tuning` fields below describe the resulting constraints, not an input language.
 
 | JSON field | Scope and meaning |
 | --- | --- |

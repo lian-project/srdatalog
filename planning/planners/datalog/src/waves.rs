@@ -116,7 +116,7 @@ fn batch(n: NonZeroUsize) -> Pass<(Program, PhaseOrder), Program, (), ExportErro
 pub fn batches(site: &str, program: Program) -> Search<'static, Program, ExportError> {
     let phases = match order().run(&(), &program) {
         Ok(phases) => phases,
-        Err(e) => return Search::lift(Err(e)),
+        Err(e) => return Search::invalid(e.0),
     };
     let largest = phases.0.iter().flatten().map(Vec::len).max().unwrap_or(0);
     if largest <= 1 {
@@ -128,7 +128,7 @@ pub fn batches(site: &str, program: Program) -> Search<'static, Program, ExportE
         .collect();
     let widths = match Expression::choose(site.to_owned(), cases) {
         Ok(choices) => choices,
-        Err(e) => return Search::lift(Err(ExportError(e))),
+        Err(e) => return Search::invalid(e),
     };
     Search::from(widths.then(move |n| batch(n).run(&(), (program.clone(), phases.clone()))))
 }

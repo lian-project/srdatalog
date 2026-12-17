@@ -449,6 +449,30 @@ paths satisfying the pins are ranked. The laws concern exact resolution,
 not callback side effects, enumeration cost, diagnostics or a proof of
 the Rust interpreter.
 
+**Checked outcomes.** [Outcomes](proofs/calculus/Outcomes.v) instantiates
+the same tree with a sum of artifacts and errors. A failed check ends that
+path with an error and its prefix receipt. Unlike an absent path it can
+invalidate selection. `checked_failure` characterizes exactly which prefix
+and continuation errors survive restriction to partial pins; `checked_replay`
+relates exact consumption to these paths, including errors. A false eligibility
+predicate omits a valid candidate without pricing it. An error in a matching
+leaf, eligibility check or price aborts selection. `collected` excludes any
+such error from a successful collection. `selected_minimal` proves that a
+returned winner is no worse than any eligible candidate in the supplied
+paths under a total transitive ordering of (cost, canonical receipt). It
+does not prove completeness of a producer or accuracy of its prices.
+
+[ScheduleExample](proofs/calculus/ScheduleExample.v) models the maximum
+wave width of a particular recursive program. `make -C doc/formal linker`
+also runs the [parsed Rust schedule](../../planning/planners/datalog/examples/support/outcomes.rs)
+from Datalog source through stratification, incrementalization, storage,
+fork, dependent batching and a width check. It compares exact and selected
+outcomes to Rocq for 25 binding maps, including an invalid prefix,
+a late checked failure, an ineligible result, a tie and non-prefix pins.
+Successful Rust outputs are compared as whole Round programs against
+directly specified schedules. Rocq compares receipts, failures and width,
+not the internal representation of those Round programs.
+
 ### 12. Partial transformations and package boundaries
 
 [Contracts](proofs/calculus/Contracts.v) adds a deterministic partial arrow

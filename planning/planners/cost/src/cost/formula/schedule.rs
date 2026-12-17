@@ -588,7 +588,7 @@ impl Library {
     fn register(&mut self, name: &str, word: Definition) -> Result<()> {
         use std::collections::btree_map::Entry;
         identifier(name)?;
-        if matches!(name, "match" | "pipeline" | "fn" | "backend" | "original") {
+        if matches!(name, "match" | "fn" | "backend" | "original") {
             return Err(error(format!("`{name}` is reserved")));
         }
         match self.0.entry(name.to_owned()) {
@@ -605,7 +605,7 @@ impl Library {
     pub fn install(&mut self, prefix: &str, package: Library) -> Result<()> {
         if !prefix.is_empty() {
             identifier(prefix)?;
-            if matches!(prefix, "match" | "pipeline" | "fn" | "backend" | "original") {
+            if matches!(prefix, "match" | "fn" | "backend" | "original") {
                 return Err(error(format!("`{prefix}` is a reserved namespace")));
             }
         }
@@ -675,8 +675,8 @@ impl Library {
             }
             let span = p.span();
             let name = qualified(p)?;
-            if name == "pipeline" || name == "fn" {
-                let chain = self.pass_pipeline(p, name == "fn", scope)?;
+            if name == "fn" {
+                let chain = self.pass_pipeline(p, scope)?;
                 children.push(Expression::generate(move || {
                     Ok(Derivation::leaf(chain.clone()))
                 }));

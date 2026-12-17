@@ -174,7 +174,7 @@ pub fn library() -> Result<Library> {
         Ok(move |_: &(), source: Realization| {
             let index = match payload_entry(&source, &reader, &rhs) {
                 Ok(index) => index,
-                Err(error) => return Search::lift(Err(error)),
+                Err(error) => return Search::invalid(error.0),
             };
             let arms = Rc::clone(&arms);
             let cases = arms.iter().enumerate().map(|(i, (arm, _))| {
@@ -182,7 +182,7 @@ pub fn library() -> Result<Library> {
             }).collect();
             let choice = match Expression::choose(site.clone(), cases) {
                 Ok(choice) => choice,
-                Err(message) => return Search::lift(Err(ExportError(message))),
+                Err(message) => return Search::invalid(message),
             };
             choice.then(move |i| {
                 let (_, replace) = &arms[i];

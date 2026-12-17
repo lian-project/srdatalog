@@ -5,6 +5,7 @@
 //! trees when later alternatives depend on earlier checked artifacts.
 mod search;
 pub use search::Search;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -304,7 +305,7 @@ impl<T, E> Space<'_, T, E> {
             binding?;
             active += 1;
         }
-        if self.pins.iter().any(|(k, v)| bindings.get(k) != Some(v)) {
+        if !covers(bindings, &self.pins) {
             return Err(Error::Binding("receipt conflicts with pins".into()));
         }
         if active != bindings.len() {
@@ -320,7 +321,7 @@ impl<T, E> Space<'_, T, E> {
     pub fn candidates(&self) -> impl Iterator<Item = Bindings> + '_ {
         self.expr
             .assignments(&self.pins)
-            .filter(|b| self.pins.keys().all(|k| b.contains_key(k)))
+            .filter(|b| covers(b, &self.pins))
     }
 
     /// Rank only checked outputs. Equal prices use the canonical binding
@@ -357,18 +358,36 @@ impl<T, E> Space<'_, T, E> {
     ) -> Result<Option<(Bindings, T)>, Error<E>> {
         let mut winner = None;
         for b in proposals {
-            let Some(artifact) = self.validate(&b, &matches)? else {
-                continue;
-            };
-            let cost = price(&artifact).map_err(Error::Evaluation)?;
-            if improves(&winner, &cost, &b) {
-                winner = Some((cost, b, artifact));
-            }
+            self.validate_receipt(&b)?;
+            let outcome = (self.expr.realize)(&b);
+            rank(&mut winner, Cow::Owned(b), outcome, &matches, &mut price)?;
         }
         Ok(winner.map(|(_, b, t)| (b, t)))
     }
 }
 
-fn improves<C: Ord, T>(winner: &Option<(C, Bindings, T)>, cost: &C, b: &Bindings) -> bool {
-    winner.as_ref().is_none_or(|(c, k, _)| (cost, b) < (c, k))
+fn covers(path: &Bindings, pins: &Bindings) -> bool {
+    pins.iter().all(|(k, v)| path.get(k) == Some(v))
+}
+
+// Both interpreters deliver only matching leaves here. An external
+// proposal transfers its receipt; streaming search lends its path.
+fn rank<C: Ord, T, E>(
+    best: &mut Option<(C, Bindings, T)>,
+    path: Cow<'_, Bindings>,
+    outcome: Result<T, E>,
+    eligible: &impl Fn(&T) -> Result<bool, E>,
+    price: &mut impl FnMut(&T) -> Result<C, E>,
+) -> Result<(), Error<E>> {
+    let value = outcome.map_err(Error::Evaluation)?;
+    if eligible(&value).map_err(Error::Evaluation)? {
+        let cost = price(&value).map_err(Error::Evaluation)?;
+        if best
+            .as_ref()
+            .is_none_or(|(c, k, _)| (&cost, path.as_ref()) < (c, k))
+        {
+            *best = Some((cost, path.into_owned(), value));
+        }
+    }
+    Ok(())
 }

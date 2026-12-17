@@ -1,4 +1,5 @@
-use super::{Bindings, Error, Expression, improves};
+use super::{Bindings, Error, Expression, covers, rank};
+use std::borrow::Cow;
 
 #[derive(Clone, Copy)]
 enum Request<'a> {
@@ -7,7 +8,9 @@ enum Request<'a> {
 }
 
 type Outcome<E> = Result<(), Error<E>>;
-type Yield<'b, T, E> = dyn FnMut(&mut Bindings, T) -> Outcome<E> + 'b;
+// A failed check is a terminal outcome at its own receipt. It cannot run
+// a continuation or be priced. Binding errors are structural, not leaves.
+type Yield<'b, T, E> = dyn FnMut(&mut Bindings, Result<T, E>) -> Outcome<E> + 'b;
 type Run<'a, T, E> =
     dyn FnOnce(Request<'_>, &mut Bindings, &mut Yield<'_, T, E>) -> Outcome<E> + 'a;
 
@@ -23,18 +26,26 @@ impl<'a, T: 'a, E: 'a> Search<'a, T, E> {
         Self::lift(Ok(value))
     }
 
+    /// Linking a reached fragment failed before its domain could be
+    /// determined. No leaf exists to filter or score. Keep the diagnostic
+    /// even if the request mentions names that fragment would introduce.
+    pub fn invalid(message: impl Into<String>) -> Self {
+        let message = message.into();
+        Self(Box::new(move |_, _, _| Err(Error::Binding(message))))
+    }
+
+    /// A checked result at the current path, unlike a linking error.
     pub fn lift(value: Result<T, E>) -> Self {
-        Self(Box::new(move |_, path, emit| {
-            emit(path, value.map_err(Error::Evaluation)?)
-        }))
+        Self(Box::new(move |_, path, emit| emit(path, value)))
     }
 
     /// Run a prefix once per assignment, then explore its continuation
     /// before advancing the prefix. No intermediate collection or ranking.
     pub fn bind<U: 'a>(self, next: impl Fn(T) -> Search<'a, U, E> + 'a) -> Search<'a, U, E> {
         Search(Box::new(move |request, path, emit| {
-            (self.0)(request, path, &mut |path, value| {
-                (next(value).0)(request, path, emit)
+            (self.0)(request, path, &mut |path, value| match value {
+                Ok(x) => (next(x).0)(request, path, emit),
+                Err(e) => emit(path, Err(e)),
             })
         }))
     }
@@ -50,41 +61,48 @@ impl<'a, T: 'a, E: 'a> Search<'a, T, E> {
             Request::Replay(receipt),
             &mut Bindings::new(),
             &mut |path, value| {
-                if path.len() != receipt.len() {
+                if path != receipt {
                     return Err(Error::Binding(
                         "unknown or inactive choice in replay".into(),
                     ));
                 }
-                output = Some(value);
+                output = Some(value.map_err(Error::Evaluation)?);
                 Ok(())
             },
         )?;
         output.ok_or_else(|| Error::Binding("no matching plan".into()))
     }
 
-    /// Pins restrict complete paths. A site may only exist under some
-    /// prefixes. Incompatible prefixes are not errors; broken checks are.
+    /// Pins restrict complete paths, including failed paths.
     pub fn select<C: Ord>(
         self,
         pins: &Bindings,
-        mut price: impl FnMut(&T) -> Result<C, E>,
+        price: impl FnMut(&T) -> Result<C, E>,
     ) -> Result<(Bindings, T), Error<E>> {
+        self.select_where(pins, |_| Ok(true), price)?
+            .ok_or_else(|| Error::Binding("no plan satisfies the bindings".into()))
+    }
+
+    /// Only successful matching leaves can be tested for eligibility.
+    /// An ineligible plan is not a failed check and is never priced.
+    pub fn select_where<C: Ord>(
+        self,
+        pins: &Bindings,
+        eligible: impl Fn(&T) -> Result<bool, E>,
+        mut price: impl FnMut(&T) -> Result<C, E>,
+    ) -> Result<Option<(Bindings, T)>, Error<E>> {
         let mut best = None;
         (self.0)(
             Request::Explore(pins),
             &mut Bindings::new(),
             &mut |path, value| {
-                if pins.iter().all(|(k, v)| path.get(k) == Some(v)) {
-                    let cost = price(&value).map_err(Error::Evaluation)?;
-                    if improves(&best, &cost, path) {
-                        best = Some((cost, path.clone(), value));
-                    }
+                if covers(path, pins) {
+                    rank(&mut best, Cow::Borrowed(path), value, &eligible, &mut price)?;
                 }
                 Ok(())
             },
         )?;
-        best.map(|(_, path, value)| (path, value))
-            .ok_or_else(|| Error::Binding("no plan satisfies the bindings".into()))
+        Ok(best.map(|(_, path, value)| (path, value)))
     }
 }
 
@@ -92,7 +110,8 @@ impl<'a, T: 'a, E: 'a> From<Expression<'a, T, E>> for Search<'a, T, E> {
     fn from(expr: Expression<'a, T, E>) -> Self {
         Self(Box::new(move |request, path, emit| {
             if expr.sites.is_empty() {
-                return emit(path, (expr.realize)(path).map_err(Error::Evaluation)?);
+                let outcome = (expr.realize)(path);
+                return emit(path, outcome);
             }
             // Validate the newly discovered fragment independently of the
             // request. Malformed declarations must never count as pruning.
@@ -120,8 +139,8 @@ impl<'a, T: 'a, E: 'a> From<Expression<'a, T, E>> for Search<'a, T, E> {
                     }
                     path.insert(name, arm);
                 }
-                let value = (expr.realize)(path).map_err(Error::Evaluation)?;
-                emit(path, value)?;
+                let outcome = (expr.realize)(path);
+                emit(path, outcome)?;
                 // Pop children before their guards, keeping the caller's
                 // bindings intact even when a dormant arm has the same key.
                 for site in expr.sites.iter().rev() {

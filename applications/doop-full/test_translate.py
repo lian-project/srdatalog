@@ -28,9 +28,9 @@ class PlanningOptions(unittest.TestCase):
                             '--bind', 'left=stream', '--bind', 'right=pull')
         self.assertIn('require --gpu', error)
 
-    def test_strategy_options_do_not_mix(self):
-        advice = ['--gpu', '--advice', 'plans', 'facts', 'hash', '--tuning', 'constraints.json']
-        self.assertIn('not allowed with argument --tuning', self.reject(*advice, '--schedule', 's.dl'))
+    def test_only_schedules_accept_bindings(self):
+        advice = ['--gpu', '--advice', 'plans', 'facts', 'hash']
+        self.assertIn('unrecognized arguments: --tuning', self.reject(*advice, '--tuning', 'constraints.json'))
         self.assertIn('--bind requires --schedule', self.reject(*advice, '--bind', 'left=stream'))
 
     def test_profile_does_not_bypass_gpu_requirement(self):

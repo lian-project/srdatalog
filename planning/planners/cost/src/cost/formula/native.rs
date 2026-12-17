@@ -695,6 +695,10 @@ pub fn schedule(input: &super::PlannerInput, plan: &PhysicalPlan) -> Result<Stri
     }
     let relations = super::schedule::Relations::new(input)?;
     let mut out = String::new();
+    if let Some(rates) = plan.tuning.host_rates {
+        writeln!(out, "execution_costs(pull({}, {}), push({}, {}));",
+            rates.pull.startup, rates.pull.per_work, rates.push.startup, rates.push.per_work).unwrap();
+    }
     if let Some(sweep) = plan.tuning.sweep {
         writeln!(
             out,

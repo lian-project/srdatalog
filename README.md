@@ -173,30 +173,27 @@ Build your application with `CQ_DATALOG_FORMULAS="$PWD/formulas" cargo run`. The
 
 ### Tune one decision and compare
 
-Use the schedule above for source-level tuning. The lower-level `--tuning` JSON interface uses the existing serialized field names and numeric version IDs. For example, force push execution for CPU version `1` while leaving join order to the planner:
+Use `--schedule`, not the old numeric `--tuning` JSON input. For the transitive closure example, force push on just the left delta, leaving join order open:
 
 ```sh
-jq '.report.holes[].origin | select(.kind == "rule") |
-    {variant, source_rule, source_label, seed, original_delta}' formulas/reach.json
-jq '.report.input_hash as $hash | .tuning |
-    .input_hash = $hash | .variants["1"].delivery = "push"' \
-    formulas/reach.json > tuning.json
-
+printf '%s\n' 'rule(Transitive) { delta(Reach@0) { execution_model(push); } }' > tuned.dl
 mkdir -p tuned
 "$cost" plan --plans plans.json --evidence evidence.json \
-  --tuning tuning.json --out tuned/reach.json --pipeline tuned.rs
-jq '.serial["1"]' tuned/reach.json
+  --expected-input-hash "$(jq -r .report.input_hash formulas/reach.json)" \
+  --schedule tuned.dl --out tuned/reach.json --pipeline tuned.rs
+jq '.serial' tuned/reach.json
 ```
 
-Use the `variant` from the first command, not a rule number or array index. If the baseline used `--profile profile.json`, pass it again. The planner checks `input_hash` and rejects unknown variants or settings for the wrong target. `basis: "pinned"` confirms the override. Run the same application with `CQ_DATALOG_FORMULAS="$PWD/tuned" cargo run`.
+Keep the same `--profile` if one was used. `basis: "pinned"` confirms the override. Run the same application with `CQ_DATALOG_FORMULAS="$PWD/tuned" cargo run`.
 
-| Setting in `variants["1"]` | Effect |
+| Schedule statement | Effect |
 | --- | --- |
-| `"delivery": "pull"` or `"push"` | Select how a serial CPU rule delivers rows |
-| `"grain": 64`, `"inline_below": 128` | Set parallel CPU scan grain and inline threshold |
-| `"spread": true`, `"reserve_previous": false` | Control GPU root distribution and reservation from the previous publication |
+| `execution_model(push);` | Select serial CPU delivery for a rule version |
+| `execution_costs(pull(0,3), push(1,1));` | Set serial startup and per-work prices at program scope |
+| `grain_size(64); sequential_threshold(128);` | Set parallel CPU scan grain and inline threshold |
+| `distribute_roots(true); reserve_previous_output(false);` | Control GPU root distribution and reservation |
 
-Orders are separate from `variants`: `join_orders["1"]` lists zero-based source clause positions; `valuations["1"]` requires the recorded valuation hash. Remove a pin to let the planner decide again. See the [tuning schema](planning/planners/cost/src/cost/formula/tuning.rs) for all settings.
+`join_order` uses source relation names. `original(valuation);` retains the recorded valuation. Delete a constraint to reopen that decision.
 
 To compare both builds, use identical inputs and execution conditions, verify their answers and record timings in a [campaign](planning/planners/cost/src/cost/formula/feedback.rs). Hash the exact bytes of each candidate file, including any final newline. `compare` reads those measurements; it does not benchmark the candidates. Pass the baseline first:
 

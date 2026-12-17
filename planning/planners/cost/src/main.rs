@@ -20,7 +20,7 @@ fn run() -> Result<()> {
         println!("{USAGE}\n\ncq-cost check --plans plans.json\ncq-cost advise --plans plans.json --evidence evidence.json --target cpu|cpu-par|gpu --out costs.json --advice orders.dl\n  [--partial-reads rows|distinct]                      (default rows: a sub-atom read visits one frame per row;\n                                                         distinct declares that the adopting target enumerates each key once)\n  [--phased N]                                         (default 1: the most occurrences a candidate reads in phases;\n                                                         0 searches atom orders only)\ncq-cost bound --plans plans.json --evidence evidence.json --out bounds.json\n  Structural upper bounds of every derived Datalog relation from exact input facts; a worst case, not an estimate.");
         println!("cq-cost profile --plans plans.json --evidence evidence.json [--observed observed.json] [--calibrated facts.json] --out profile.json [--into profile0.json]\n  Add one example to a profile: what a completed run produced, beside the structural bounds of the same dataset.\n  --calibrated: the degree facts that run measured (the facts a calibrated run writes); advise --profile carries\n  them to a dataset it holds none of and plans its variable orders from them.\ncq-cost advise ... --profile profile.json\n  Read derived relations the evidence does not bind through estimates: this dataset's structural bound times the\n  profile's median observed/bound ratio. Decisions that rest on an estimate are marked predicted.");
         println!("cq-cost orders --plans plans.json --evidence facts.json [--advice orders.dl] [--requests requests.json]\n  Plan every rule as a variable order from the evidence's degree facts and print the directives production accepts;\n  --requests lists the degree facts planning this program asks for (a calibrated run collects them).");
-        println!("cq-cost plan --plans plans.json --evidence evidence.json [--profile history.json] [--schedule strategy.dl | --tuning restrictions.json] [--save-schedule selected.dl] --out decisions.json --pipeline pipeline.rs\n  --save-schedule writes editable rule execution plans for --schedule.\n  Replay pipeline.rs with the authored Source.\n  Example schedule: rule(Transitive) {{ delta(Reach@1) {{ execution_model(push); }} }}");
+        println!("cq-cost plan --plans plans.json --evidence evidence.json [--profile history.json] [--schedule strategy.dl] [--save-schedule selected.dl] --out decisions.json --pipeline pipeline.rs\n  --save-schedule writes editable rule execution plans for --schedule.\n  Replay pipeline.rs with the authored Source.\n  Example schedule: rule(Transitive) {{ delta(Reach@1) {{ execution_model(push); }} }}");
         println!("  With --schedule: [--bind SITE=ARM ...] [--max-plans N] [--save-selection FILE] [--replay-selection FILE]\n  extend::execution_model <- {{stream, pull}}; match extend::execution_model {{ stream => {{ execution_model(push); }} pull => {{ execution_model(pull); }} }}\n  Exhaustive search is limited to 64 plans by default. Exact replay checks input and pipeline identities.");
         return Ok(());
     }
@@ -173,7 +173,7 @@ fn advise(mut args: impl Iterator<Item = String>, emit_plan: bool) -> Result<()>
             continue;
         }
         if !matches!(flag.as_str(), "--plans" | "--evidence" | "--out" | "--expected-input-hash" | "--partial-reads" | "--phased" | "--profile")
-            && !(if emit_plan { matches!(flag.as_str(), "--pipeline" | "--tuning" | "--schedule" | "--save-schedule" | "--save-selection" | "--replay-selection" | "--max-plans") } else { matches!(flag.as_str(), "--advice" | "--target") }) {
+            && !(if emit_plan { matches!(flag.as_str(), "--pipeline" | "--schedule" | "--save-schedule" | "--save-selection" | "--replay-selection" | "--max-plans") } else { matches!(flag.as_str(), "--advice" | "--target") }) {
             return Err(format!("unknown planning option {flag}").into());
         }
         let value = args.next().ok_or_else(|| format!("missing value for {flag}"))?;
@@ -182,7 +182,7 @@ fn advise(mut args: impl Iterator<Item = String>, emit_plan: bool) -> Result<()>
     let required = |flag: &str| -> Result<&str> {
         flags.get(flag).map(String::as_str).ok_or_else(|| format!("missing {flag}").into())
     };
-    pins.validate(flags.contains_key("--schedule"), flags.contains_key("--tuning"))?;
+    pins.validate(flags.contains_key("--schedule"))?;
     if !flags.contains_key("--schedule")
         && ["--save-selection", "--replay-selection", "--max-plans"].iter().any(|k| flags.contains_key(*k)) {
         return Err("selection options require --schedule".into());
@@ -211,7 +211,7 @@ fn advise(mut args: impl Iterator<Item = String>, emit_plan: bool) -> Result<()>
         if outputs.contains(&path) { return Err(format!("{flag} needs a distinct output path").into()); }
         outputs.push(path);
     }
-    for flag in ["--plans", "--evidence", "--profile", "--tuning", "--schedule", "--replay-selection"] {
+    for flag in ["--plans", "--evidence", "--profile", "--schedule", "--replay-selection"] {
         if flags.contains_key(flag) && outputs.contains(&Path::new(required(flag)?).canonicalize()?) {
             return Err("advice output would overwrite an input".into());
         }
@@ -225,29 +225,20 @@ fn advise(mut args: impl Iterator<Item = String>, emit_plan: bool) -> Result<()>
         Ok(serde_json::from_slice(&std::fs::read(path)?)?)
     }).transpose()?;
     if emit_plan {
-        let result = match (flags.get("--schedule"), flags.get("--tuning")) {
-            (Some(path), _) => {
-                let source = std::fs::read_to_string(path)?;
-                let mode = match flags.get("--replay-selection") {
-                    Some(path) => Mode::Replay(serde_json::from_slice(&std::fs::read(path)?)?),
-                    None => Mode::Search {
-                        limit: flags.get("--max-plans").map_or(Ok(DEFAULT_MAX_PLANS), |n| n.parse())?,
-                    },
-                };
-                let (result, receipt) = selection::plan(
-                    &input, &evidence, profile.as_ref(), space, &source, pins, mode,
-                )?;
-                if let Some(path) = flags.get("--save-selection") {
-                    publish(Path::new(path), &serde_json::to_vec_pretty(&receipt)?)?;
-                }
-                result
-            }
-            (None, Some(path)) => {
-                let tuning = serde_json::from_slice(&std::fs::read(path)?)?;
-                cost::formula::plan_constrained(&input, &evidence, profile.as_ref(), space, &tuning, |env| env.standard())?
-            }
-            (None, None) => cost::formula::plan(&input, &evidence, profile.as_ref(), space)?,
+        let source = flags.get("--schedule").map(std::fs::read_to_string)
+            .transpose()?.unwrap_or_default();
+        let mode = match flags.get("--replay-selection") {
+            Some(path) => Mode::Replay(serde_json::from_slice(&std::fs::read(path)?)?),
+            None => Mode::Search {
+                limit: flags.get("--max-plans").map_or(Ok(DEFAULT_MAX_PLANS), |n| n.parse())?,
+            },
         };
+        let (result, receipt) = selection::plan(
+            &input, &evidence, profile.as_ref(), space, &source, pins, mode,
+        )?;
+        if let Some(path) = flags.get("--save-selection") {
+            publish(Path::new(path), &serde_json::to_vec_pretty(&receipt)?)?;
+        }
         if let Some(path) = flags.get("--save-schedule") {
             let source = cost::formula::native::schedule(&input, &result)?;
             publish(Path::new(path), source.as_bytes())?;

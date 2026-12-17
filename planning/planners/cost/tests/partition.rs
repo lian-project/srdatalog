@@ -268,7 +268,7 @@ fn gpu_formula_replays_per_variant_ownership_and_seed_history() {
     let (entry, exit) = stacked_ir().unwrap();
     library.install("stacked", entry).unwrap();
     library.install("emit", exit).unwrap();
-    let chain = "pipeline { stacked::enter; emit::leave; }";
+    let chain = "fn(q) { a <- stacked::enter(q); b <- emit::leave(a); return b; }";
     let program = format!("size_ratio(R, 4); recursive {{ frontier_passes(3); split_levels(true); {chain} stacked::budget(2,4); stacked::budget(1,2); }}");
     let manual = library.compile(&input, &program).unwrap();
     let scheduled = manual.plan(&input, &evidence, None, Default::default()).unwrap();
@@ -282,10 +282,12 @@ fn gpu_formula_replays_per_variant_ownership_and_seed_history() {
     assert!(library.compile(&input, &repeated).unwrap()
         .plan(&input, &evidence, None, Default::default()).err().unwrap().0.contains("already lowered"));
     for invalid in [
-        "pipeline {}", "stacked::enter;", "pipeline { split_levels(true); }",
-        "pipeline { emit::leave; }", "pipeline { stacked::enter; }",
-        "pipeline { stacked::enter; stacked::enter; emit::leave; }",
-        "x <- {good, bad}; match x { good => {} bad => { pipeline { stacked::enter; } } }",
+        "pipeline { stacked::enter; emit::leave; }", "stacked::enter;",
+        "fn(q) { y <- split_levels[true](q); return y; }",
+        "fn(q) { y <- emit::leave(q); return y; }",
+        "fn(q) { y <- stacked::enter(q); return y; }",
+        "fn(q) { y <- stacked::enter(q); z <- stacked::enter(y); b <- emit::leave(z); return b; }",
+        "x <- {good, bad}; match x { good => {} bad => { fn(q) { y <- stacked::enter(q); return y; } } }",
     ] {
         assert!(library.strategy(invalid).is_err(), "{invalid}");
     }
