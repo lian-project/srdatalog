@@ -39,10 +39,20 @@ pub fn compile(source: &incremental::Program) -> syn::Result<Program> {
 /// depend on the layouts' column orders, so binding them is a fixed point;
 /// CK-DL-LookupDemand rechecks the final holes.
 pub fn compile_with(source: &incremental::Program, args: TokenStream) -> syn::Result<Program> {
+    compile_using(source, args, &cq_datalog_fork::demands::plan_prefix)
+}
+
+/// Use the same lookup analysis here and in `cq_datalog_fork::compile_using`.
+/// A layout-dependent plan must still pass the final coverage check.
+pub fn compile_using(
+    source: &incremental::Program,
+    args: TokenStream,
+    analyze: &cq_datalog_fork::demands::Analysis<'_>,
+) -> syn::Result<Program> {
     let analysis = incremental::contract::check(source)?;
     let written = storage(source, &analysis, &BTreeMap::new())?;
     let mut demands: BTreeMap<_, Vec<Vec<usize>>> = BTreeMap::new();
-    for demand in cq_datalog_fork::lookups(&written, args)? {
+    for demand in cq_datalog_fork::lookups_using(&written, args, analyze)? {
         demands
             .entry((demand.variant, demand.position))
             .or_default()

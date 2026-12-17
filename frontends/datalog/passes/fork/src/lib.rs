@@ -1,6 +1,7 @@
 //! Record complete CQ holes, immutable round contexts, and their invocation queues.
 use cq_datalog_support::{Fresh, columns, ensure, equalities, filters};
 use cq_lang_datalog_round::cq::BodyItem;
+pub use cq_lang_datalog_round::demands;
 use cq_lang_datalog_round::{self as round, *};
 use cq_lang_datalog_storage as storage;
 use cq_syntax::symbol_name;
@@ -197,18 +198,44 @@ impl syn::parse::Parse for Arguments {
 /// `routes = [3 => pipeline { ... }, ...];` replaces the queue of each named
 /// Incremental variant. Omitted variants, key and view holes use `cq`.
 pub fn compile_with(source: &storage::Program, args: TokenStream) -> syn::Result<Program> {
+    compile_using(source, args, &demands::plan_prefix)
+}
+
+/// Re-observe the selected compiler on the final, possibly rebound holes.
+pub fn compile_using(
+    source: &storage::Program,
+    args: TokenStream,
+    analyze: &demands::Analysis<'_>,
+) -> syn::Result<Program> {
     let target = build(source, syn::parse2(args)?)?;
-    check(source, &target)?;
+    check_using(source, &target, analyze)?;
     Ok(target)
 }
 /// The lookup demands (DL-LookupDemand) of the holes Fork builds from
 /// `source` with the argument packet `args`, before Storage binds them.
 pub fn lookups(source: &storage::Program, args: TokenStream) -> syn::Result<Vec<storage::Demand>> {
-    let program = build(source, syn::parse2(args)?)?;
-    round::demands::derive(&program)
+    lookups_using(source, args, &demands::plan_prefix)
 }
-/// Formal rule CK-DL-Fork: independently check storage embedding and every hole.
+
+pub fn lookups_using(
+    source: &storage::Program,
+    args: TokenStream,
+    analyze: &demands::Analysis<'_>,
+) -> syn::Result<Vec<storage::Demand>> {
+    let program = build(source, syn::parse2(args)?)?;
+    demands::derive_with(&program, analyze)
+}
+
 pub fn check(source: &storage::Program, target: &Program) -> syn::Result<()> {
+    check_using(source, target, &demands::plan_prefix)
+}
+
+/// Formal rule CK-DL-Fork: independently check storage embedding and every hole.
+pub fn check_using(
+    source: &storage::Program,
+    target: &Program,
+    analyze: &demands::Analysis<'_>,
+) -> syn::Result<()> {
     round::contract::check(target)?;
     ensure(
         source == &target.storage,
@@ -220,7 +247,7 @@ pub fn check(source: &storage::Program, target: &Program) -> syn::Result<()> {
         target,
         "fork must not introduce execution certificates",
     )?;
-    round::demands::check(target)
+    demands::check_with(target, analyze)
 }
 
 fn negation(atom: &cq_syntax::Atom, key: &KeySet) -> BodyItem {

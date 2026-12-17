@@ -679,6 +679,38 @@ fn subtree_view_layouts_require_their_base_ordered_by_the_fixed_prefix() {
     }
 }
 
+#[test]
+fn selected_requirements_are_checked_in_source_coordinates() {
+    use cq_datalog_fork::demands::{Lookup, Requirements};
+    let source = cq_datalog_stratify::compile(&syn::parse_quote! {
+        struct Read;
+        relation Pair(a:i32,b:i32) = (pairs);
+        relation Out(a:i32,b:i32);
+        output Out;
+        Out(*a,*b) :- Pair(a,b);
+    }).unwrap();
+    let inc = cq_datalog_incremental::compile(&source).unwrap();
+    let bind = |occurrences, occurrence, keys: &[&[&str]]| {
+        cq_datalog_storage::compile_using(&inc, quote::quote!(), &|_| {
+            Ok(Some(Requirements {
+                occurrences,
+                lookups: keys.iter().map(|columns| Lookup {
+                    occurrence,
+                    columns: columns.iter().map(|s| syn::parse_str(s).unwrap()).collect(),
+                }).collect(),
+            }))
+        })
+    };
+    let result = bind(1, 0, &[&["b"], &["b", "a"], &["b"]]).unwrap();
+    assert_eq!(result.demands.len(), 2);
+    assert_eq!(result.reads[0].columns, [1, 0]);
+    assert!(bind(2, 0, &[&["a"]]).is_err());
+    assert!(bind(1, 1, &[&["a"]]).is_err());
+    assert!(bind(1, 0, &[&["not_a_column"]]).is_err());
+    assert!(bind(1, 0, &[&[]]).is_err());
+    assert!(bind(1, 0, &[&["a"], &["b"]]).unwrap_err().to_string().contains("nested"));
+}
+
 /// DL-LookupDemand / CK-DL-LookupDemand: every planned lookup is recorded,
 /// bound like its read, in the read's lifetime, and leads its layout.
 #[test]

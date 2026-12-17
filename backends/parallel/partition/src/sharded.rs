@@ -164,138 +164,20 @@ impl syn::parse::Parse for Arguments {
 /// Select bulk providers for IDB layouts. Each IDB canonical layout is an
 /// ordinary keyed layout: by default only canonical layouts become sharded;
 /// `layouts(sharded)` and `layouts(runs)` (exclusive) select every keyed IDB
-/// layout, canonical included. EDB and unit-key layouts remain native.
+/// layout, canonical included. A map can instead select by relation or by
+/// full physical address. EDB and unit-key layouts remain native.
 pub fn compile_storage(source: &storage::Program) -> syn::Result<storage::Program> {
     compile_storage_with(source, TokenStream::new())
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum LayoutChoice {
-    Native,
-    Sharded,
-    Runs,
-}
-
-struct StorageArguments {
-    layouts: LayoutChoice,
-}
-
-impl syn::parse::Parse for StorageArguments {
-    fn parse(input: syn::parse::ParseStream<'_>) -> syn::Result<Self> {
-        let mut layouts = None;
-        while !input.is_empty() {
-            let name: Ident = input.parse()?;
-            let content;
-            syn::parenthesized!(content in input);
-            let provider: Ident = content.parse()?;
-            ensure(
-                content.is_empty(),
-                &provider,
-                "unexpected provider arguments",
-            )?;
-            if name == "layouts" {
-                ensure(
-                    layouts.is_none(),
-                    &name,
-                    "layout selections are mutually exclusive",
-                )?;
-                layouts = Some(if provider == "sharded" {
-                    LayoutChoice::Sharded
-                } else if provider == "runs" {
-                    LayoutChoice::Runs
-                } else {
-                    return Err(syn::Error::new_spanned(
-                        provider,
-                        "expected sharded or runs",
-                    ));
-                });
-            } else {
-                return Err(syn::Error::new_spanned(name, "expected layouts"));
-            }
-            if !input.is_empty() {
-                input.parse::<syn::Token![,]>()?;
-            }
-        }
-        Ok(Self {
-            layouts: layouts.unwrap_or(LayoutChoice::Native),
-        })
-    }
-}
+mod layouts;
+pub use layouts::{StorageReplay, storage_replay};
 
 pub fn compile_storage_with(
     source: &storage::Program,
     arguments: TokenStream,
 ) -> syn::Result<storage::Program> {
-    let arguments: StorageArguments = syn::parse2(arguments)?;
-    storage::contract::check(source)?;
-    let mut target = source.clone();
-    let idb = |declaration: &round::cq::RelationDecl| {
-        storage::incremental::has_delta(&source.incremental.strata.source, declaration)
-    };
-    // A view has no canonical layout; its layouts change only by `layouts(..)`.
-    let canonical: Vec<_> = source
-        .providers
-        .iter()
-        .zip(&source.incremental.strata.source.declarations)
-        .filter(|(_, declaration)| declaration.value.is_none())
-        .filter_map(|(provider, _)| provider.canonical)
-        .collect();
-    let native = arguments.layouts == LayoutChoice::Native;
-    let full = target
-        .layouts
-        .iter_mut()
-        .enumerate()
-        .map(|(i, l)| (Some(i), l));
-    let delta = target.delta_layouts.iter_mut().map(|l| (None, l));
-    for (index, layout) in full.chain(delta) {
-        if native && !index.is_some_and(|index| canonical.contains(&index)) {
-            continue;
-        }
-        if layout.key > 0
-            && source
-                .incremental
-                .strata
-                .source
-                .declarations
-                .iter()
-                .any(|declaration| declaration.name == layout.relation && idb(declaration))
-        {
-            if ![storage::provider::HASH_SET, storage::provider::HASH_MAP]
-                .iter()
-                .any(|token| layout.provider.token == token)
-            {
-                continue;
-            }
-            let (token, hasher) = if arguments.layouts == LayoutChoice::Runs {
-                ensure(
-                    layout.hasher == storage::Hasher::Fx,
-                    &layout.provider.token,
-                    "layouts(runs) requires the default storage hasher BuildHasherDefault<FxHasher>",
-                )?;
-                (run_layout(), storage::Hasher::None)
-            } else {
-                (sharded_layout(), layout.hasher)
-            };
-            let declaration = source
-                .incremental
-                .strata
-                .source
-                .declarations
-                .iter()
-                .find(|declaration| declaration.name == layout.relation)
-                .expect("checked IDB layout relation");
-            let (key, payload) = storage::layout_schema(declaration, &layout.columns, layout.key);
-            layout.provider = storage::Provider {
-                ty: storage::provider::spell(&token, &key, &payload, hasher)?,
-                token: token.token.clone(),
-            };
-            layout.hasher = hasher;
-            layout.protocol = storage::LayoutProtocol::Bulk;
-            storage::provider::declare(&mut target.tokens, token);
-        }
-    }
-    check_storage(source, &target)?;
-    Ok(target)
+    layouts::rewrite(source, arguments)
 }
 
 /// Formal rule CK-DL-ShardStorage: reverse eligible layout substitutions; every

@@ -325,6 +325,117 @@ fn eligible(source: &storage::Program, layout: &storage::Layout) -> bool {
 }
 
 #[test]
+fn layout_replay_keeps_uniform_recipes_and_checks_relation_coverage() {
+    let source = authored_storage();
+    for args in [quote!(), quote!(layouts(sharded)), quote!(layouts(runs))] {
+        let recorded = compile_storage_with(&source, args.clone()).unwrap();
+        let policy = cq_datalog_partition::storage_replay(&recorded, &source).unwrap();
+        let passes = policy.rewrites();
+        assert_eq!(passes.len(), 1);
+        assert_eq!(passes[0].arguments.to_string(), args.to_string());
+        assert_eq!(compile_storage_with(&source, passes[0].arguments.clone()).unwrap(), recorded);
+    }
+    for args in [
+        quote!(layouts([Reach => sharded])),
+        quote!(layouts([Reach => runs, Answer => sharded, Edge => runs])),
+        quote!(layouts([Reach => runs, Answer => sharded, Reach => runs])),
+        quote!(layouts([Reach => native, Answer => runs])),
+        quote!(layouts([Reach => runs, Answer.full(2, [0, 1]) => sharded])),
+    ] {
+        assert!(compile_storage_with(&source, args).is_err());
+    }
+    let recorded = compile_storage_with(&source, quote!(layouts([Reach => runs, Answer => sharded]))).unwrap();
+    let policy = cq_datalog_partition::storage_replay(&recorded, &source).unwrap();
+    assert_eq!(policy.layouts, "mixed");
+    let restored = compile_storage_with(&source, policy.rewrites().pop().unwrap().arguments).unwrap();
+    assert_eq!(recorded, restored);
+    for layout in restored.layouts.iter().chain(&restored.delta_layouts).filter(|l| eligible(&source, l)) {
+        assert_eq!(layout.provider, converted(&source, layout, layout.relation == "Reach"));
+    }
+    let other = lower_storage(quote! {
+        struct Fewer;
+        relation Edge(x:i32,y:i32) = (edges);
+        relation Reach(x:i32,y:i32);
+        relation Answer(x:i32,y:i32);
+        output Answer;
+        Reach(*x,*y) :- Edge(x,y);
+        Answer(*x,*y) :- Reach(x,y);
+    });
+    assert!(cq_datalog_partition::storage_replay(&recorded, &other).is_err());
+}
+
+#[test]
+fn layout_replay_matches_exact_address_model() {
+    use std::fmt::Write;
+    let source = authored_storage();
+    let mut entries = Vec::new();
+    let mut addresses = Vec::new();
+    for (delta, layouts) in [(false, &source.layouts), (true, &source.delta_layouts)] {
+        for (index, l) in layouts.iter().enumerate().filter(|(_, l)| eligible(&source, l)) {
+            let id = if l.relation == "Reach" { 2 } else { 3 };
+            let canonical = !delta && source.providers[id].canonical == Some(index);
+            let (choice, code) = if delta {
+                ("runs", 2)
+            } else if canonical {
+                ("sharded", 1)
+            } else {
+                ("native", 0)
+            };
+            let version = if delta { "delta" } else { "full" };
+            let columns = format!("{:?}", l.columns).replace(',', ";");
+            let address = format!("({id},{delta},{},{columns})", l.key);
+            let arg = format!("{}.{version}({}, {:?}) => {choice}", l.relation, l.key, l.columns);
+            entries.push((arg, format!("({address},{code})"), code));
+            addresses.push(address);
+        }
+    }
+    let mut proof = String::from(
+        "From Stdlib Require Import List.\nFrom Calculus Require LayoutReplay.\nImport ListNotations.\n",
+    );
+    let mut compare = |name: &str, saved: &[(String, String, usize)], accepted: bool| {
+        let args = saved.iter().map(|(a, _, _)| a.as_str()).collect::<Vec<_>>().join(",");
+        let map = saved.iter().map(|(_, a, _)| a.as_str()).collect::<Vec<_>>().join(";");
+        let result = compile_storage_with(&source, format!("layouts([{args}])").parse().unwrap());
+        assert_eq!(result.is_ok(), accepted, "{name}: {:?}", result.as_ref().err());
+        let observed = match result {
+            Err(_) => "None".to_string(),
+            Ok(target) => {
+                let labels: Vec<_> = target.layouts.iter().chain(&target.delta_layouts)
+                    .filter(|l| eligible(&source, l)).map(|l| match l.provider.token.to_string().as_str() {
+                        cq_datalog_partition::RUN_LAYOUT => 2,
+                        cq_datalog_partition::SHARDED_LAYOUT => 1,
+                        _ => 0,
+                    }).collect();
+                assert_eq!(labels, entries.iter().map(|e| e.2).collect::<Vec<_>>());
+                let replay = cq_datalog_partition::storage_replay(&target, &source).unwrap();
+                assert_eq!(compile_storage_with(&source, replay.rewrites().pop().unwrap().arguments).unwrap(), target);
+                format!("Some {labels:?}").replace(',', ";")
+            }
+        };
+        writeln!(proof, "Example {name} : LayoutReplay.replay [{map}] [{}] = {observed}. Proof. reflexivity. Qed.", addresses.join(";")).unwrap();
+    };
+    compare("original", &entries, true);
+    let mut changed = entries.clone();
+    changed.reverse();
+    compare("permuted", &changed, true);
+    compare("missing", &entries[1..], false);
+    changed.push(entries[0].clone());
+    compare("duplicate", &changed, false);
+    changed.pop();
+    changed[0] = changed[1].clone();
+    compare("duplicate_same_length", &changed, false);
+    let extra = ("Answer.delta(1, [1, 0]) => runs".into(), "((3,true,1,[1;0]),2)".into(), 2);
+    let mut surplus = entries.clone();
+    surplus.push(extra);
+    compare("surplus", &surplus, false);
+    surplus.remove(0);
+    compare("stale", &surplus, false);
+    if let Some(path) = std::env::var_os("CQ_ROCQ_LAYOUT_REPLAY") {
+        std::fs::write(path, proof).unwrap();
+    }
+}
+
+#[test]
 fn sharded_layouts_rewrite_and_erase_exactly() {
     let source = authored_storage();
     let target = compile_storage_with(&source, quote!(layouts(sharded))).unwrap();

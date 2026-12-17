@@ -90,6 +90,37 @@ fn recursive_keyed_joins_match_round_on_2000_node_sparse_graph() {
 }
 
 #[test]
+fn mixed_runs_and_sharded_admission_in_recursive_join() {
+    let edges = vec![(0, 1), (0, 2), (1, 3), (2, 3), (3, 4)];
+    // Both paths through the diamond propose (0, 3), then (0, 4).
+    let expected = BTreeSet::from([
+        (0, 1), (0, 2), (0, 3), (0, 4), (1, 3), (1, 4), (2, 3), (2, 4), (3, 4),
+    ]);
+    for threads in [1, 4] {
+        rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap().install(|| {
+            let (reach, answer) = cq_datalog::datalog! {
+                pipeline {
+                    fork = cq_datalog::passes::fork(timing = none;);
+                    storage_rewrites = [cq_datalog_parallel::shard_storage(layouts([Reach => runs, Answer => sharded]))];
+                    round = [cq_datalog_schedule::schedule(whole), cq_datalog_parallel::partition(threshold = 0, grain = 1)];
+                    print = cq_datalog_parallel::print_rounds;
+                }
+                struct Mixed;
+                relation Edge(x:i32, y:i32) = (&edges);
+                relation Reach(x:i32, y:i32);
+                relation Answer(x:i32, y:i32);
+                output Reach, Answer;
+                Reach(*x, *y) :- Edge(x, y);
+                Reach(*x, *z) :- Reach(x, y), Answer(y, z);
+                Answer(*x, *y) :- Reach(x, y);
+            };
+            assert_exact(reach, &expected, threads, "Reach/runs");
+            assert_exact(answer, &expected, threads, "Answer/sharded");
+        });
+    }
+}
+
+#[test]
 fn keyed_three_member_scc_matches_round() {
     let edges = sparse_graph();
     macro_rules! run {

@@ -305,6 +305,189 @@ fn view(text: proc_macro2::TokenStream) -> cq_lang_datalog_strata::source::View 
 }
 
 #[test]
+fn selected_occurrences_share_views_without_changing_other_reads() {
+    use specialize::{Site, check_selected, compile_selected, eligible};
+    let before = stratify::compile(&source()).unwrap();
+    let all = eligible(&before).unwrap();
+    assert_eq!(compile_selected(&before, &all).unwrap(), specialize::compile(&before).unwrap());
+    let first = Site { rule: 0, clause: 0, filter: specialize::Filter::Pattern };
+    let second = Site { rule: 3, ..first };
+    let chosen = [first].into();
+    let partial = compile_selected(&before, &chosen).unwrap();
+    assert_eq!(partial.source.views.len(), 1);
+    assert_eq!(atom(&partial, 3, 0), atom(&before, 3, 0));
+    assert!(check_selected(&before, &partial, &[second].into()).is_err());
+    assert!(specialize::check(&before, &partial).is_err());
+    let shared = compile_selected(&before, &[first, second].into()).unwrap();
+    assert_eq!(shared.source.views.len(), 1);
+    assert_eq!(atom(&shared, 0, 0).relation, atom(&shared, 3, 0).relation);
+    assert!(check_selected(&before, &shared, &chosen).is_err());
+    for (rule, clause) in [(0, 9), (4, 0), (5, 1), (90, 0)] {
+        let bad = [first, Site { rule, clause, ..first }].into();
+        assert!(compile_selected(&before, &bad).is_err());
+        assert!(check_selected(&before, &partial, &bad).is_err());
+    }
+}
+
+#[test]
+fn selected_targets_discharge_only_their_own_predicates_in_source_coordinates() {
+    use specialize::{Site, check_selected, compile_selected, eligible};
+    let before = stratify::compile(&syn::parse_quote! {
+        struct Partial;
+        relation E(x:u32,y:u32) = (edges);
+        relation R(x:u32,y:u32);
+        output R;
+        R(*x,*y) :- E(x,y);
+        R(*x,*z) :- R(x,y), where x <= x, R(y,z), where y > 3u32, where x != 7u32;
+    }).unwrap();
+    use specialize::Filter::Predicate;
+    let left = Site { rule: 1, clause: 0, filter: Predicate(3) };
+    let right = Site { clause: 2, ..left };
+    let other_test = Site { filter: Predicate(4), ..left };
+    assert_eq!(eligible(&before).unwrap(), [left, right, other_test].into());
+    let inline = compile_selected(&before, &Default::default()).unwrap();
+    assert!(inline.source.views.is_empty());
+    assert_eq!(inline.source.rules[1], syn::parse_quote!(
+        R(*x,*z) :- R(x,y), R(y,z), where y > 3u32, where x != 7u32;
+    ));
+    let selection = [right].into();
+    let after = compile_selected(&before, &selection).unwrap();
+    assert_eq!(after.source.rules[1], syn::parse_quote!(
+        R(*x,*z) :- R(x,y), __cq_view_R_0(y,z), where x != 7u32;
+    ));
+    assert_eq!(after.source.views[0], view(quote::quote!(view __cq_view_R_0 = R(x,y) where x > 3u32;)));
+    let parsed = syn::parse2(after.to_token_stream()).unwrap();
+    check_selected(&before, &parsed, &selection).unwrap();
+    assert_eq!(cq_lang_datalog_strata::views::erase(&parsed).unwrap(), before);
+    cq_datalog_incremental::compile(&parsed).unwrap();
+    let mut forged = after;
+    forged.source.rules[1].body.pop();
+    // Even an exact erasure can hide an uncovered predicate.
+    assert_eq!(cq_lang_datalog_strata::views::erase(&forged).unwrap(), before);
+    assert!(check_selected(&before, &forged, &selection).is_err());
+    assert!(specialize::recover_selection(&before, &forged).is_err());
+    let one = compile_selected(&before, &[left].into()).unwrap();
+    assert_eq!(one.source.rules[1], syn::parse_quote!(
+        R(*x,*z) :- __cq_view_R_0(x,y), R(y,z), where x != 7u32;
+    ));
+    let invalid = [right, Site { filter: Predicate(4), ..right }].into();
+    assert!(compile_selected(&before, &invalid).is_err());
+    assert!(check_selected(&before, &parsed, &invalid).is_err());
+    let other = compile_selected(&before, &[left, other_test].into()).unwrap();
+    assert_eq!(other.source.views[0].predicates.len(), 2);
+    assert_eq!(other.source.rules[1].body.len(), 2);
+}
+
+#[test]
+fn recovery_preserves_repeated_predicates_and_their_residual_order() {
+    use specialize::{Filter::Predicate, Site, compile_selected, recover_selection};
+    let before = stratify::compile(&syn::parse_quote! {
+        struct Repeated;
+        relation E(a:u32,b:u32) = (edges);
+        relation R(x:u32);
+        output R;
+        R(*x) :- E(x,1u32), E(2u32,x), where x > 3u32, where x < 9u32, where x > 3u32;
+    }).unwrap();
+    let at = |clause, position| Site { rule: 0, clause, filter: Predicate(position) };
+    for chosen in [
+        // Both copies in one read, with another read sharing either copy.
+        vec![at(0, 2), at(0, 4), at(1, 4)],
+        // The second read's order forces the first read to take the later copy.
+        vec![at(0, 4), at(1, 2), at(1, 3)],
+        // The residual order distinguishes two placements of the same test.
+        vec![at(0, 4), at(1, 4)],
+        vec![at(0, 2), at(1, 2)],
+    ] {
+        let recorded = compile_selected(&before, &chosen.into_iter().collect()).unwrap();
+        let parsed = syn::parse2(recorded.to_token_stream()).unwrap();
+        let sites = recover_selection(&before, &parsed).unwrap();
+        assert_eq!(compile_selected(&before, &sites).unwrap(), recorded);
+    }
+}
+
+#[test]
+fn recovery_requires_the_exact_record_not_just_legal_view_reads() {
+    let (before, mut recorded) = specialized();
+    recorded.source.views.swap(0, 1);
+    // The same names and references still satisfy the placement checker,
+    // but changing the view load order would change the planned holes.
+    specialize::check(&before, &recorded).unwrap();
+    assert!(specialize::recover_selection(&before, &recorded).is_err());
+}
+
+/// Observe emitted atoms and remaining tests, not the compiler's Derivation.
+#[test]
+fn filter_assignment_correspondence() {
+    use specialize::{Filter::*, Site};
+    use std::fmt::Write;
+    let before = stratify::compile(&syn::parse_quote! {
+        struct Overlap;
+        relation E(k:u32,y:u32) = (edges);
+        relation R(x:u32,y:u32);
+        output R;
+        R(*x,*z) :- R(x,y), R(y,z), E(1u32,y), where y > 3u32, where x != 7u32;
+    }).unwrap();
+    let choices = [(0, Predicate(3)), (1, Predicate(3)), (2, Predicate(3)),
+                   (0, Predicate(4)), (2, Pattern)]
+        .map(|(clause, filter)| Site { rule: 0, clause, filter });
+    assert_eq!(specialize::eligible(&before).unwrap(), choices.into());
+    let mut proof = String::from(r#"
+From Stdlib Require Import List Bool PeanoNat.
+From Calculus Require Import SelectiveViews.
+Import ListNotations.
+Definition targets p i := match p with
+  | 3 => Nat.leb i 2 | 4 => Nat.eqb i 0 | _ => false end.
+Definition pick n p i := Nat.testbit n (if Nat.eqb p 3 then i else 3).
+Definition slotsChosen n i := Nat.eqb i 2 && Nat.testbit n 4.
+"#);
+    let list = |xs: &[usize]| format!("{xs:?}").replace(',', ";");
+    for mask in 0..32usize {
+        let selection = choices.iter().enumerate()
+            .filter_map(|(bit, site)| (mask & (1 << bit) != 0).then_some(*site)).collect();
+        let after = specialize::compile_selected(&before, &selection).unwrap();
+        assert_eq!(cq_lang_datalog_strata::views::erase(&after).unwrap(), before);
+        assert_eq!(specialize::recover_selection(&before, &after).unwrap(), selection);
+        let mut checks = Vec::new();
+        for i in 0..3 {
+            let read = atom(&after, 0, i);
+            let actual = after.source.view(&read.relation);
+            let mut assigned = Vec::new();
+            if let Some(v) = actual {
+                let first = if i == 1 {
+                    view(quote::quote!(view V = R(x,y) where x > 3u32;))
+                } else {
+                    view(quote::quote!(view V = R(x,y) where y > 3u32;))
+                };
+                let second = view(quote::quote!(view V = R(x,y) where x != 7u32;));
+                for p in &v.predicates {
+                    if *p == first.predicates[0] {
+                        assigned.push(3);
+                    } else {
+                        assert_eq!(*p, second.predicates[0]);
+                        assigned.push(4);
+                    }
+                }
+            }
+            if i == 2 && mask & 16 != 0 {
+                assert_eq!(read.args, syn::parse_quote!(y));
+            } else {
+                assert_eq!(read.args, atom(&before, 0, i).args);
+            }
+            checks.push(format!("materialized [3;4] targets (pick {mask}) (slotsChosen {mask}) {i} = {}", actual.is_some()));
+            checks.push(format!("assigned [3;4] targets (pick {mask}) {i} = {}", list(&assigned)));
+        }
+        let remaining: Vec<_> = after.source.rules[0].body.iter().skip(3)
+            .map(|item| before.source.rules[0].body.iter().position(|p| p == item).unwrap()).collect();
+        checks.push(format!("residual [0;1;2] [3;4] targets (pick {mask}) = {}", list(&remaining)));
+        writeln!(proof, "Example placement_{mask} : {}. Proof. repeat split; reflexivity. Qed.",
+            checks.join(" /\\ ")).unwrap();
+    }
+    if let Some(file) = std::env::var_os("CQ_ROCQ_VIEWS") {
+        std::fs::write(file, proof).unwrap();
+    }
+}
+
+#[test]
 fn recursive_rules_hoist_their_local_predicates_into_shared_views() {
     let before = stratify::compile(&hoisting()).unwrap();
     let after = specialize::compile(&before).unwrap();

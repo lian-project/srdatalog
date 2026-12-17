@@ -20,7 +20,9 @@
 //! round's NEW canonical version from the survivors.
 //! Select sorted-run keyed IDB layouts, canonical included, with
 //! `shard_storage(layouts(runs))`; `layouts(sharded)` and `layouts(runs)` are
-//! mutually exclusive. Run layouts require ordered keys and payloads.
+//! mutually exclusive. Use `layouts([Reach => runs, Answer => sharded])`
+//! to assign all keyed derived relations individually. Run layouts require
+//! ordered keys and payloads.
 //! Run layouts accept only the default source layout hasher
 //! `BuildHasherDefault<cq_datalog::rustc_hash::FxHasher>`; custom/keyed layout
 //! hashers are rejected rather than silently erased. Unit-key and EDB layouts

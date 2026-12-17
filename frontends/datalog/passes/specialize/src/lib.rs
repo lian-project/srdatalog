@@ -1,26 +1,16 @@
 //! Formal rules DL-Specialize and DL-Reflexive.
 //!
-//! A positive top-level body atom `R(a₁…aₙ)` reads the derived view `R_P`,
+//! A selected positive top-level body atom `R(a₁…aₙ)` reads the derived view `R_P`,
 //! defined by the explicit `view R_P = R(a₁…aₙ) where p…;`, at the atom's
 //! column positions (wildcards stay columns), when its pattern filters: a
 //! closed constant, an atom-local repeated variable, or a hoisted predicate.
 //!
-//! Predicates are hoisted only in rules with step variants (the rule reads a
-//! member of its head's component), the only rules evaluated per round; a
-//! rule with seed variants only runs once and keeps its predicates. A
-//! predicate is hoisted only when each of its target atoms is read as a
-//! non-delta occurrence by some step variant (the rule has a changing
-//! occurrence other than the target): a target that is the rule's only
-//! changing occurrence is always the delta scan of the step version, where the
-//! predicate is a per-row test on fresh rows and a view would only add
-//! maintenance. In such a rule, DL-Reflexive first drops `x <= x`,
-//! `x >= x` and `x == x`; then every written H-Local predicate
-//! ([`cq_lang_cq::hypergraph::local_predicates`], the single source of truth
-//! with CQ planning) with nonempty targets and closed parameters joins the
-//! pattern of each of its target atoms, renamed to the view's argument names,
-//! and its `where` clause leaves the rule. A rule changed by either step
-//! records its unspecialized rule as a specialization. Constant and repeat
-//! specialization applies to every rule.
+//! Pattern projection and each H-Local predicate assignment are independent.
+//! A predicate can move to any covering positive atom, including a seed or a
+//! delta scan. It leaves the rule iff a selected view enforces it. The stock
+//! policy projects every pattern, but only moves a predicate if every target
+//! has a non-delta use in a step variant. This is not a legality condition.
+//! DL-Reflexive still runs on step rules, independently of the selection.
 //!
 //! Identical (base, slots, predicates) patterns share one view, named
 //! `__cq_view_<R>_<n>` fresh in the source. Negated atoms, heads and atoms of
@@ -38,64 +28,106 @@ use source::{BodyItem, Query};
 use std::collections::{BTreeMap, BTreeSet};
 use syn::{Expr, Ident};
 
-/// The specialization facts of one source rule (both directions share them).
-struct Derivation {
-    /// The body after DL-Reflexive.
-    body: cq_syntax::CommaList<BodyItem>,
-    /// Hoisted predicates: (clause in `body`, predicate, target clauses).
+/// One conjunction of slot tests, or one incident edge of H-Local.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum Filter {
+    Pattern,
+    Predicate(usize),
+}
+
+/// Zero-based positions in the input Strata, before even reflexive drops.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct Site {
+    pub rule: usize,
+    pub clause: usize,
+    pub filter: Filter,
+}
+
+pub type Selection = BTreeSet<Site>;
+
+// Keep original clause indices throughout. A reflexive comparison binds no
+// name and is not an atom, so dropping it changes no other H-Local edge.
+fn local_predicates<'a>(
+    rule: &'a Query,
+    variables: &BTreeSet<String>,
+    recursive: bool,
+) -> impl Iterator<Item = (usize, Constraint, BTreeSet<usize>)> + 'a {
+    views::hoisted(&rule.body, variables)
+        .into_iter()
+        .filter(move |p| !recursive || !views::reflexive(&rule.body[p.clause]))
+        .map(|p| (p.clause, p.predicate, p.targets))
+}
+
+/// Stock cost heuristic: avoid a view solely for a one-shot or delta scan.
+/// This supplies a proposal, never a premise for admitting a placement.
+fn default_placement(changing: &[usize], targets: &BTreeSet<usize>) -> bool {
+    match changing {
+        [] => false,
+        [only] => !targets.contains(only),
+        _ => true,
+    }
+}
+
+struct Derivation<'a> {
+    index: usize,
+    recursive: bool,
+    selection: Option<&'a Selection>,
+    /// Selected predicate edges grouped by source conjunct, in body order.
     hoisted: Vec<(usize, Constraint, BTreeSet<usize>)>,
     rule_variables: BTreeSet<String>,
 }
 
-impl Derivation {
-    /// `changing`: the rule's changing body positions (`Analysis::changing_positions`).
-    fn of(rule: &Query, changing: &[usize]) -> Self {
+impl<'a> Derivation<'a> {
+    fn of(rule: &Query, changing: &[usize], index: usize, selection: Option<&'a Selection>) -> Self {
         let recursive = !changing.is_empty();
         let rule_variables = views::rule_variables(rule);
-        // Changing positions renumbered past the clauses DL-Reflexive drops.
-        let mut kept_changing = BTreeSet::new();
-        let mut body = cq_syntax::CommaList::new();
-        for (position, item) in rule.body.iter().enumerate() {
-            if recursive && views::reflexive(item) {
-                continue;
-            }
-            if changing.contains(&position) {
-                kept_changing.insert(body.len());
-            }
-            body.push(item.clone());
-        }
-        // A target is read through a lookup by some step version iff another
-        // occurrence of the rule is changing (that version's delta).
-        let looked_up = |target: &usize| kept_changing.iter().any(|delta| delta != target);
-        let hoisted = if recursive {
-            views::hoisted(&body, &rule_variables)
-                .into_iter()
-                .filter(|local| local.targets.iter().all(looked_up))
-                .map(|local| (local.clause, local.predicate, local.targets))
+        let hoisted = if recursive || selection.is_some() {
+            local_predicates(rule, &rule_variables, recursive)
+                .filter_map(|(predicate, test, mut targets)| {
+                    // SelectiveViews.v: intersect with the checked incidence
+                    // relation before using an assignment as a witness.
+                    if let Some(sites) = selection {
+                        targets.retain(|&clause| sites.contains(&Site {
+                            rule: index, clause, filter: Filter::Predicate(predicate),
+                        }));
+                    } else if !default_placement(changing, &targets) {
+                        return None;
+                    }
+                    (!targets.is_empty()).then_some((predicate, test, targets))
+                })
                 .collect()
         } else {
             Vec::new()
         };
-        Self {
-            body,
-            hoisted,
-            rule_variables,
-        }
+        Self { index, recursive, selection, hoisted, rule_variables }
     }
-    /// Whether the rule changes beyond its view reads.
+
     fn changed(&self, rule: &Query) -> bool {
-        self.body.len() != rule.body.len() || !self.hoisted.is_empty()
+        !self.hoisted.is_empty() || (self.recursive && rule.body.iter().any(views::reflexive))
     }
-    /// The hoisted predicates targeting clause `clause`, in body order.
+
     fn predicates(&self, clause: usize) -> Vec<&Constraint> {
-        self.hoisted
-            .iter()
+        self.hoisted.iter()
             .filter(|(_, _, targets)| targets.contains(&clause))
             .map(|(_, predicate, _)| predicate)
             .collect()
     }
-    fn removed(&self, clause: usize) -> bool {
-        self.hoisted.iter().any(|(hoisted, _, _)| *hoisted == clause)
+
+    fn removed(&self, clause: usize, item: &BodyItem) -> bool {
+        (self.recursive && views::reflexive(item))
+            || self.hoisted.iter().any(|(hoisted, _, _)| *hoisted == clause)
+    }
+
+    /// A predicate-only view retains the full tuple. Its consumer still
+    /// applies constants and repeated-variable equalities at the read.
+    fn slots(&self, clause: usize, atom: &cq_syntax::Atom, has_predicates: bool) -> Option<Vec<Slot>> {
+        if self.selection.is_some_and(|sites| !sites.contains(&Site {
+            rule: self.index, clause, filter: Filter::Pattern,
+        })) {
+            return has_predicates.then(|| vec![Slot::Column; atom.args.len()]);
+        }
+        let slots = views::pattern(atom, &self.rule_variables);
+        (has_predicates || views::filters(&slots)).then_some(slots)
     }
 }
 
@@ -120,34 +152,202 @@ fn rename_to(atom: &cq_syntax::Atom, view_args: &cq_syntax::CommaList<Expr>, pre
     views::rename(predicate, &names)
 }
 
-pub fn compile(source: &Program) -> syn::Result<Program> {
-    let analysis = contract::check(source)?;
+fn analyze(source: &Program) -> syn::Result<Analysis> {
     ensure(
         !source.source.specialized(),
         source,
         "DL-Specialize runs once, on unspecialized strata",
     )?;
+    contract::check(source)
+}
+
+/// Enumerate the complete domain and annotate (never filter) it with the
+/// stock proposal. The proposal and an explicit selection use the same IDs.
+pub fn visit_filters(source: &Program, mut visit: impl FnMut(Site, bool)) -> syn::Result<()> {
+    let analysis = analyze(source)?;
+    for (index, rule) in source.source.rules.iter().enumerate() {
+        let variables = views::rule_variables(rule);
+        for (clause, item) in rule.body.iter().enumerate() {
+            if let BodyItem::Positive { atom } = item
+                && views::filters(&views::pattern(atom, &variables))
+            {
+                visit(Site { rule: index, clause, filter: Filter::Pattern }, true);
+            }
+        }
+        let changes = changing(&analysis, index);
+        for (predicate, _, targets) in local_predicates(rule, &variables, !changes.is_empty()) {
+            let proposed = default_placement(changes, &targets);
+            for clause in targets {
+                visit(Site { rule: index, clause, filter: Filter::Predicate(predicate) }, proposed);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Discover legal assignments without constructing any view or layout.
+pub fn eligible(source: &Program) -> syn::Result<Selection> {
+    let mut sites = Selection::new();
+    visit_filters(source, |site, _| { sites.insert(site); })?;
+    Ok(sites)
+}
+
+/// Stock policy: all filtering patterns and the default predicate placements.
+pub fn compile(source: &Program) -> syn::Result<Program> {
+    materialize(source, None)
+}
+
+/// An explicit empty set leaves every filter inline. DL-Reflexive is independent.
+pub fn compile_selected(source: &Program, sites: &Selection) -> syn::Result<Program> {
+    materialize(source, Some(sites))
+}
+
+/// Recover a witness from a recorded result, not merely from its erasure.
+/// Equal written predicates can have indistinguishable witnesses. Choose one
+/// in source order and require the producer to reproduce the entire record.
+pub fn recover_selection(source: &Program, target: &Program) -> syn::Result<Selection> {
+    let analysis = analyze(source)?;
+    let mut sites = Selection::new();
+    for (rule, (before, after)) in source.source.rules.iter().zip(&target.source.rules).enumerate() {
+        let positives = after.body.iter().filter_map(|item| match item {
+            BodyItem::Positive { atom } => Some(atom),
+            _ => None,
+        });
+        let atoms = before.body.iter().enumerate().filter_map(|(clause, item)| match item {
+            BodyItem::Positive { atom } => Some((clause, atom)),
+            _ => None,
+        });
+        // Positive atoms never disappear or change order. A predicate-only
+        // read retains ALL columns, even if its base atom has a pattern.
+        let recursive = !changing(&analysis, rule).is_empty();
+        let mut locals = None;
+        let mut reads = Vec::new();
+        for ((clause, atom), read) in atoms.zip(positives) {
+            let Some(view) = target.source.view(&read.relation) else { continue };
+            if views::filters(&view.slots()) {
+                sites.insert(Site { rule, clause, filter: Filter::Pattern });
+            }
+            if view.predicates.is_empty() { continue; }
+            let locals = locals.get_or_insert_with(|| {
+                local_predicates(before, &views::rule_variables(before), recursive).collect::<Vec<_>>()
+            });
+            let incident: Vec<_> = locals.iter()
+                .filter(|(_, _, targets)| targets.contains(&clause))
+                .filter_map(|(position, test, _)| Some((*position, rename_to(atom, &view.args, test)?)))
+                .collect();
+            // A match must leave room for the entire remaining subsequence.
+            // This also forces n copies of the same test in n source slots.
+            let start = reads.len();
+            let mut end = incident.len();
+            for recorded in view.predicates.iter().rev() {
+                let positions: Vec<_> = incident[..end].iter()
+                    .filter_map(|(position, test)| (test == recorded).then_some(*position))
+                    .collect();
+                let Some(&last) = positions.last() else {
+                    return Err(syn::Error::new_spanned(read, "recorded view predicate has no matching source clause"));
+                };
+                end = incident[..end].partition_point(|(position, _)| *position < last);
+                reads.push((clause, positions));
+            }
+            reads[start..].reverse();
+        }
+        if reads.iter().all(|(_, positions)| positions.len() == 1) {
+            sites.extend(reads.into_iter().map(|(clause, positions)| Site {
+                rule, clause, filter: Filter::Predicate(positions[0]),
+            }));
+        } else {
+            let mut alignment = Alignment {
+                rule, before, after,
+                removed: before.body.iter().map(|item| recursive && views::reflexive(item)).collect(),
+            };
+            let remaining = alignment.removed.iter().filter(|&&removed| !removed).count();
+            ensure(
+                remaining.checked_sub(after.body.len()).is_some_and(|missing|
+                    alignment.assign(&reads, 0, missing, &mut sites)),
+                after,
+                "recorded view predicates do not cover exactly the removed clauses",
+            )?;
+        }
+    }
+    ensure(
+        materialize_analyzed(source, &analysis, Some(&sites))? == *target,
+        target,
+        "recovered DL-Specialize assignments do not reproduce the recorded strata",
+    )?;
+    Ok(sites)
+}
+
+// Align the ordered predicates of each recorded read, not subsets of eligible
+// edges. Only repeated equal tests have a choice of source positions. Different
+// reads may share a position, but the residual must omit their union exactly.
+struct Alignment<'a> {
+    rule: usize,
+    before: &'a Query,
+    after: &'a Query,
+    removed: Vec<bool>,
+}
+
+impl Alignment<'_> {
+    fn retains_residual(&self) -> bool {
+        let mut available = self.before.body.iter().zip(&self.removed)
+            .filter_map(|(item, removed)| (!removed).then_some(item));
+        self.after.body.iter().all(|kept| available.any(|item| match kept {
+            BodyItem::Positive { .. } => matches!(item, BodyItem::Positive { .. }),
+            _ => item == kept,
+        }))
+    }
+
+    fn assign(&mut self, reads: &[(usize, Vec<usize>)], first: usize, missing: usize, sites: &mut Selection) -> bool {
+        if missing > reads.len() { return false; }
+        let Some(((clause, positions), rest)) = reads.split_first() else {
+            return self.retains_residual();
+        };
+        // Prefer covering another occurrence before reusing an earlier one.
+        for reuse in [false, true] {
+            for &position in positions {
+                if position < first || self.removed[position] != reuse || (!reuse && missing == 0) {
+                    continue;
+                }
+                self.removed[position] = true;
+                let next = if rest.first().is_some_and(|(next, _)| next == clause) { position + 1 } else { 0 };
+                if (reuse || positions.len() == 1 || self.retains_residual())
+                    && self.assign(rest, next, missing - usize::from(!reuse), sites)
+                {
+                    sites.insert(Site { rule: self.rule, clause: *clause, filter: Filter::Predicate(position) });
+                    return true;
+                }
+                self.removed[position] = reuse;
+            }
+        }
+        false
+    }
+}
+
+fn materialize(source: &Program, selection: Option<&Selection>) -> syn::Result<Program> {
+    materialize_analyzed(source, &analyze(source)?, selection)
+}
+
+fn materialize_analyzed(source: &Program, analysis: &Analysis, selection: Option<&Selection>) -> syn::Result<Program> {
     let mut target = source.clone();
     let mut fresh = Fresh::new(source);
     let mut counters = BTreeMap::new();
     let mut created: Vec<(View, &RelationDecl)> = Vec::new();
     for (index, rule) in target.source.rules.iter_mut().enumerate() {
-        let derivation = Derivation::of(rule, changing(&analysis, index));
+        let derivation = Derivation::of(rule, changing(analysis, index), index, selection);
         let mut body = cq_syntax::CommaList::new();
-        for (clause, item) in derivation.body.iter().enumerate() {
-            if derivation.removed(clause) {
+        for (clause, item) in rule.body.iter().enumerate() {
+            if derivation.removed(clause, item) {
                 continue;
             }
             let BodyItem::Positive { atom } = item else {
                 body.push(item.clone());
                 continue;
             };
-            let slots = views::pattern(atom, &derivation.rule_variables);
             let predicates = derivation.predicates(clause);
-            if !views::filters(&slots) && predicates.is_empty() {
+            let Some(slots) = derivation.slots(clause, atom, !predicates.is_empty()) else {
                 body.push(item.clone());
                 continue;
-            }
+            };
             let base = symbol_name(&atom.relation);
             let declaration = source
                 .source
@@ -212,7 +412,7 @@ pub fn compile(source: &Program) -> syn::Result<Program> {
             .insert(symbol_name(&view.name), syn::parse_quote!(set));
     }
     target.source.views = created.into_iter().map(|(view, _)| view).collect();
-    check(source, &target)?;
+    verify(source, &target, analysis, selection)?;
     Ok(target)
 }
 
@@ -272,25 +472,18 @@ fn view_arguments(
         .collect()
 }
 
-/// Independent DL-Specialize and DL-Reflexive check: erasing the
-/// specialization restores the source exactly, and every source rule is
-/// re-derived. In a rule with step variants the reflexive clauses are
-/// gone and every hoisted H-Local predicate has left the body; the remaining
-/// clauses keep their order, non-atoms unchanged. A positive atom whose slots
-/// filter or which is a hoisted predicate's target reads a view of its base
-/// with its slots and exactly those predicates (in body order, renamed to the
-/// view's arguments) through exactly its column arguments; any other atom is
-/// unchanged. A specialization is recorded exactly for each changed rule.
-/// Views are fresh, shared per (base, pattern), all used, and take their
-/// base's component.
+/// Verify exactly the requested filter assignments, not just any erasable program.
+pub fn check_selected(source: &Program, target: &Program, sites: &Selection) -> syn::Result<()> {
+    verify(source, target, &analyze(source)?, Some(sites))
+}
+
+/// Check the default policy, including which predicates remain inline.
 pub fn check(source: &Program, target: &Program) -> syn::Result<()> {
-    let analysis = contract::check(source)?;
+    verify(source, target, &analyze(source)?, None)
+}
+
+fn verify(source: &Program, target: &Program, analysis: &Analysis, selection: Option<&Selection>) -> syn::Result<()> {
     let target_analysis = contract::check(target)?;
-    ensure(
-        !source.source.specialized(),
-        source,
-        "DL-Specialize starts from unspecialized strata",
-    )?;
     ensure(
         cq_lang_datalog_strata::views::erase(target)? == *source,
         target,
@@ -320,9 +513,10 @@ pub fn check(source: &Program, target: &Program) -> syn::Result<()> {
         )?;
     }
     let mut used = BTreeSet::new();
+    let mut assignments = 0;
     let mut specializations = target.source.specializations.iter().peekable();
     for (index, (before, after)) in source.source.rules.iter().zip(&target.source.rules).enumerate() {
-        let derivation = Derivation::of(before, changing(&analysis, index));
+        let derivation = Derivation::of(before, changing(analysis, index), index, selection);
         let recorded = specializations.next_if(|entry| entry.rule == index);
         ensure(
             match recorded {
@@ -332,18 +526,14 @@ pub fn check(source: &Program, target: &Program) -> syn::Result<()> {
             after,
             "a specialization records exactly each rule changed beyond its view reads, with its source",
         )?;
-        let kept: Vec<_> = derivation
-            .body
-            .iter()
-            .enumerate()
-            .filter(|(clause, _)| !derivation.removed(*clause))
-            .collect();
-        ensure(
-            kept.len() == after.body.len(),
-            after,
-            "DL-Specialize must remove exactly the reflexive and hoisted clauses",
-        )?;
-        for ((clause, original), item) in kept.into_iter().zip(after.body.iter()) {
+        let mut remaining = after.body.iter();
+        for (clause, original) in before.body.iter().enumerate() {
+            if derivation.removed(clause, original) {
+                continue;
+            }
+            let item = remaining.next().ok_or_else(|| syn::Error::new_spanned(
+                after, "DL-Specialize dropped an uncovered clause",
+            ))?;
             let BodyItem::Positive { atom } = original else {
                 ensure(
                     item == original,
@@ -355,19 +545,14 @@ pub fn check(source: &Program, target: &Program) -> syn::Result<()> {
             let BodyItem::Positive { atom: read } = item else {
                 return Err(syn::Error::new_spanned(item, "DL-Specialize changed a positive atom's kind"));
             };
-            let slots = views::pattern(atom, &derivation.rule_variables);
             let predicates = derivation.predicates(clause);
-            let filtering = views::filters(&slots) || !predicates.is_empty();
-            match target.source.view(&read.relation) {
-                None => ensure(
-                    !filtering && read == atom,
-                    read,
-                    "DL-Specialize left a filtering atom unspecialized",
-                )?,
-                Some(view) => {
+            match derivation.slots(clause, atom, !predicates.is_empty()) {
+                None => ensure(read == atom, read, "DL-Specialize changed an inline atom")?,
+                Some(slots) => {
+                    let view = target.source.view(&read.relation).ok_or_else(||
+                        syn::Error::new_spanned(read, "DL-Specialize missing selected view"))?;
                     ensure(
-                        filtering
-                            && symbol_name(&view.base) == symbol_name(&atom.relation)
+                        symbol_name(&view.base) == symbol_name(&atom.relation)
                             && view.slots() == slots
                             && view.predicates.len() == predicates.len()
                             && view
@@ -384,10 +569,20 @@ pub fn check(source: &Program, target: &Program) -> syn::Result<()> {
                         "view read must pass exactly the atom's column arguments",
                     )?;
                     used.insert(symbol_name(&view.name));
+                    assignments += usize::from(views::filters(&slots)) + predicates.len();
                 }
             }
         }
+        ensure(remaining.next().is_none(), after, "DL-Specialize kept an extra clause")?;
     }
+    // Each counted assignment is a distinct selected edge or pattern.
+    // Cardinality equality rejects stale or non-covering requests even if
+    // the same atom also has valid filters.
+    ensure(
+        selection.is_none_or(|sites| sites.len() == assignments),
+        target,
+        "selection names an unknown or ineligible filter occurrence",
+    )?;
     ensure(
         specializations.next().is_none(),
         target,
