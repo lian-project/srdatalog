@@ -56,12 +56,10 @@ variables:
 	    test -s "$$dir/$$f.v"; \
 	    $${COQC:-coqc} -Q proofs/routes Routes -Q proofs/calculus Calculus "$$dir/$$f.v"; \
 	done
-# Run the guide's external optimizer through the production CPU solver. This
-# intentionally links the sibling model, not the older pinned library.
+# Run the guide's external optimizer with the pinned production CPU solver.
 valuation:
 	@set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
-	model=$$(cd "$(MINI_LINQ)/planning/planners/model" && pwd); \
-	(cd ../.. && cargo --config "paths=['$$model']" build --locked -p cq-cost -p cq-datalog \
+	(cd ../.. && cargo build --locked -p cq-cost -p cq-datalog \
 	    -p cq-datalog-schedules --bin cq-cost --bin cq-compile --example reach \
 	    --message-format=json-render-diagnostics > "$$dir/build.jsonl" && \
 	    CQ_ROCQ_VALUATION="$$dir/CompareValuation.v" $${PYTHON:-python3} tools/check_schedule_expansion.py \

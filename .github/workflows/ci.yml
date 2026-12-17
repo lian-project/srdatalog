@@ -39,7 +39,7 @@ jobs:
       - name: Compare fully expanded Rust for identical implementations
         run: |
           cargo build --locked -p cq-cost -p cq-datalog -p cq-datalog-schedules --bin cq-cost --bin cq-compile --example reach --message-format=json > "$RUNNER_TEMP/build.jsonl"
-          python3 tools/check_schedule_expansion.py "$RUNNER_TEMP/build.jsonl" --application "$RUNNER_TEMP"
+          python3 tools/check_schedule_expansion.py "$RUNNER_TEMP/build.jsonl" --application "$RUNNER_TEMP" --order-policy
       - name: Run sequential and parallel programs
         run: |
           cargo run --locked -p cq-datalog --example reach

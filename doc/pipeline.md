@@ -347,11 +347,11 @@ operator needs a compiler implementation and a legality contract; a new
 price or search policy for existing operators needs neither a parser edit
 nor a compiler pass. See the [formal scope and guards](formal/CONFORMANCE.md#29-valuation-policies).
 
-These examples need the **sibling** MiniLinq, not the current Cargo Git pin.
+These examples use the pinned MiniLinq model.
 From `srdatalog` with Python 3.11 or later:
 
 ```sh
-cargo --config "paths=['$PWD/../mini-linq/planning/planners/model']" build --locked \\
+cargo build --locked \\
   -p cq-cost -p cq-datalog -p cq-datalog-schedules --bin cq-cost --bin cq-compile \\
   --example reach --message-format=json > /tmp/srd-policy.jsonl
 python3 tools/check_schedule_expansion.py --order-policy /tmp/srd-policy.jsonl
@@ -465,11 +465,11 @@ by hand: the planner charges for new indexes in rule planning order, not
 by minimizing the cost of the whole program.
 
 For `R(x), S(x)` the only variable order is `x`, but either relation can
-be scanned first. The local MiniLinq sibling can now enumerate
+be scanned first. MiniLinq can enumerate
 [full-read implementations](formal/CONFORMANCE.md#26-full-read-implementations-of-a-variable-order)
 with `variables::Planner::new(input, evidence)?.with_read_orders(variables::ReadOrders::All)`.
-This is an opt-in Rust API, not a schedule keyword or a change to the
-current Git pin. `Planner::lowerings` visits the alternatives for a hand
+This is an opt-in Rust API, not a schedule keyword.
+`Planner::lowerings` visits the alternatives for a hand
 order; `Planner::decide` compares costs under the search budget.
 
 For [positive full reads](formal/CONFORMANCE.md#27-from-introducing-reads-to-a-legal-full-order),
@@ -1706,8 +1706,8 @@ Use a variant from `.parallel.variants`. `PlanConstraints::restrict` intersects 
 
 There are three separate evaluations. A cost is not a query result, and executing a compiler pass is not executing a rule.
 
-1. **Selection.** In the [typed route API](https://github.com/lian-project/mini-linq/blob/dca33858af7714fb18bd94e07051361a1a2ee2a7/compiler/cq-stage/src/route.rs), `Route<A,B,O>` describes a path from language `A` to `B` preserving observation `O` (what the caller can distinguish). `id` is empty. `then` requires a matching intermediate language and the same observation. `Choice::or` takes the challenger only if both prices are known and the challenger is strictly cheaper. A tie or unknown keeps the first. For independent routes `Choice::then` adds prices; missing prices or overflow give an unknown price. Shared index builds must be priced jointly. This is not a global runtime optimality guarantee.
-2. **Compilation.** Resolve the named fields against defaults to obtain an ordered queue. For a pass `f` with arguments `a`, compilation of `f(a); rest` on program `x` first checks and transforms `x` to `y`, then compiles `rest` on `y`. Rejection stops that path. A rewrite additionally checks correspondence in the same language. A terminal emits Rust instead of continuing. Fork records nested queues, so the outer printer can expand each hole under its own context. See [ST-Entry and ST-Next](https://github.com/lian-project/mini-linq/blob/dca33858af7714fb18bd94e07051361a1a2ee2a7/doc/formal/composition.tex).
+1. **Selection.** In the [typed route API](https://github.com/lian-project/mini-linq/blob/d15b7f76d9809c448a9367f0784f6d5693520349/compiler/cq-stage/src/route.rs), `Route<A,B,O>` describes a path from language `A` to `B` preserving observation `O` (what the caller can distinguish). `id` is empty. `then` requires a matching intermediate language and the same observation. `Choice::or` takes the challenger only if both prices are known and the challenger is strictly cheaper. A tie or unknown keeps the first. For independent routes `Choice::then` adds prices; missing prices or overflow give an unknown price. Shared index builds must be priced jointly. This is not a global runtime optimality guarantee.
+2. **Compilation.** Resolve the named fields against defaults to obtain an ordered queue. For a pass `f` with arguments `a`, compilation of `f(a); rest` on program `x` first checks and transforms `x` to `y`, then compiles `rest` on `y`. Rejection stops that path. A rewrite additionally checks correspondence in the same language. A terminal emits Rust instead of continuing. Fork records nested queues, so the outer printer can expand each hole under its own context. See [ST-Entry and ST-Next](https://github.com/lian-project/mini-linq/blob/d15b7f76d9809c448a9367f0784f6d5693520349/doc/formal/composition.tex).
 3. **Execution.** In synchronous rounds, all evaluations read the committed snapshot. For each head, the next delta is the **set** of produced rows minus rows already committed. Publication adds the delta to the committed set. Waves may change overlap, not what a reader sees. Stop when all deltas are empty. For example, finding `(1,4)` through both `(1,2)` and `(1,3)` still admits it once. This permits duplicates before set admission, not at a consumer that counts them. See [DL-WaveCommute and the relational progress rules](formal/datalog.tex).
 
 **Trust boundary.** The named syntax is not a statically typed language of arbitrary optimizers. A pass path is a Rust macro name and its arguments are opaque until that pass reads them. Typed routes check declared endpoints, not the truth of a macro's semantic claims. Preservation by composition assumes each accepted pass preserves the required observation, providers obey their contracts and embedded Rust is pure and total. Compilation can reject a route, and unbounded recursive value generation can diverge. Neither a successful parse nor a low estimated cost proves otherwise.

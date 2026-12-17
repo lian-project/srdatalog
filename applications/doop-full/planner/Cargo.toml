@@ -8,8 +8,8 @@ publish = false
 
 [dependencies]
 cq-cost = { path = "../../../planning/planners/cost" }
-cq-cost-model = { git = "https://github.com/lian-project/mini-linq.git", rev = "dca33858af7714fb18bd94e07051361a1a2ee2a7" }
-cq-evidence = { git = "https://github.com/lian-project/mini-linq.git", rev = "dca33858af7714fb18bd94e07051361a1a2ee2a7" }
+cq-cost-model = { git = "https://github.com/lian-project/mini-linq.git", rev = "d15b7f76d9809c448a9367f0784f6d5693520349" }
+cq-evidence = { git = "https://github.com/lian-project/mini-linq.git", rev = "d15b7f76d9809c448a9367f0784f6d5693520349" }
 cq-lang-datalog-round = { path = "../../../frontends/datalog/languages/dl-round" }
 serde_json = "1"
 syn = "2"
