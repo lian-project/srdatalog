@@ -2,7 +2,8 @@ r"""Check a mixed push/pull schedule against the original numeric tuning API.
 
 From the workspace root (Python 3.11+, the pinned Rust toolchain):
 
-    cargo build --locked -p cq-cost -p cq-datalog --bin cq-cost --example reach \
+    cargo build --locked -p cq-cost -p cq-datalog -p cq-datalog-schedules \
+        --bin cq-cost --bin cq-compile --example reach \
         --message-format=json > /tmp/srd-build.jsonl
     python3 tools/check_schedule_expansion.py /tmp/srd-build.jsonl
 
@@ -55,7 +56,7 @@ def artifacts(messages):
             if event['reason'] != 'compiler-artifact':
                 continue
             name = event['target']['name']
-            if name == 'cq-cost' and event['executable']:
+            if name in ('cq-cost', 'cq-compile') and event['executable']:
                 outputs[name] = Path(event['executable'])
             if event['profile']['opt_level'] == '0':
                 for path in event['filenames']:
@@ -73,6 +74,81 @@ def rustc(outputs, source, *crates):
         path, = paths
         command.extend(['--extern', f'{crate}={path}'])
     return command + ['-L', f'dependency={outputs["cq-cost"].parent / "deps"}']
+
+
+def nested(work, outputs, expected):
+    """Check both erasure and a changed, independently authored MiniLinq route."""
+    (work / 'closure.dl').write_text(SOURCE.format(binding=''))
+    source = work / 'nested.rs'
+    source.write_text(f'''#![recursion_limit = "512"]
+fn main() {{
+    let edges: [(i32, i32); {len(EDGES)}] = {EDGES};
+    let mut rows: Vec<_> = include!("nested.expr").collect();
+    rows.sort_unstable();
+    assert_eq!(rows, {expected});
+}}
+''')
+    command = [*rustc(outputs, source, 'cq_datalog', 'mini_linq', 'cq_storage'), '--error-format=short']
+
+    def compile_graph(body, *pins):
+        (work / 'graph.dl').write_text('''graph(tokens) {
+            let src = surface_if_let(tokens);
+            let s = stratify(src);
+            let v = specialize(s);
+            let i = incremental[driver(delta_first);](v);
+            let l = storage(i);
+        ''' + body + ' let program = emit_cpu(r); return program; }')
+        (work / 'nested.expr').unlink(missing_ok=True)
+        subprocess.run([outputs['cq-compile'], '--source', 'closure.dl', '--graph', 'graph.dl',
+                        '--emit', 'rust', '--out', 'nested.expr', *pins], cwd=work, check=True)
+        return subprocess.check_output([*command, '-Zunpretty=expanded'], cwd=ROOT,
+                                       env={**os.environ, 'RUSTC_BOOTSTRAP': '1'})
+
+    graph = '''let parent = fork(l);
+        let r = rule::structures[Transitive, delta(Reach@0), choose(read) {
+            scalar { graph(x) { return x; } }
+            chunked { graph(x) { let y = cq::lookahead[batch(32)](x); return y; } }
+        }](parent);'''
+    plain = compile_graph('let r = fork(l);')
+    if compile_graph(graph, '--bind', 'read=scalar') != plain:
+        raise SystemExit('Identity subgraph changed the expanded CPU program')
+    direct = compile_graph('''let r = fork[routes = [
+        1 => pipeline { stage = ::mini_linq::passes::stage(batch(32)); }
+    ];](l);''')
+    if compile_graph(graph, '--bind', 'read=chunked') != direct:
+        raise SystemExit('Nested staging differs from the direct stage pass')
+    # The pull backend can erase lookahead. Materialization plus a provider
+    # change must reach the final expansion, not just the intermediate IR.
+    retained = '''let p = fork(l);
+        let local = rule::physical[Transitive, delta(Reach@0), graph(x) {
+            let y = cq::materialize(x); return y;
+        }](p);'''
+    def execute():
+        subprocess.run([*command, '-o', work / 'nested'], cwd=ROOT, check=True)
+        subprocess.run([work / 'nested'], cwd=work, check=True)
+
+    default = compile_graph(retained + ' let r = rule::structures[Transitive, delta(Reach@0), graph(x) { return x; }](local);')
+    execute()
+    providers = retained + '''let r = rule::structures[Transitive, delta(Reach@0), choose(index) {
+        indexed { graph(x) { let y = cq::probe_index[hash](x); return y; } }
+        runs { graph(x) { let y = cq::probe_index[sorted_run](x); return y; } }
+    }](local);'''
+    # This version has just one payload probe. Explicit retyping is not the
+    # default: it also replaces the provider's optional support annotations.
+    by_reader = retained + '''let r = rule::structures[Transitive, delta(Reach@0), graph(x) {
+        let y = cq::probe_provider[index, r3, r2, indexed=hash, runs=sorted_run](x); return y;
+    }](local);'''
+    expansions = {}
+    for arm in ('indexed', 'runs'):
+        pin = ('--bind', f'index={arm}')
+        expansions[arm] = compile_graph(providers, *pin)
+        if compile_graph(by_reader, *pin) != expansions[arm]:
+            raise SystemExit(f'Individual and whole-rule probe schedules disagree: {arm}')
+        execute()
+    if default == plain or len({plain, *expansions.values()}) != 3:
+        raise SystemExit('Expected distinct native, materialized hash and sorted probes')
+    print('Nested identity and staging match direct routes; individual and whole-rule '
+          'hash/sorted expansions agree; all three local plans returned the expected closure.')
 
 
 def verify(work, outputs):
@@ -217,6 +293,7 @@ fn main() {{
     # Pretty-printing alone doesn't type-check, link or execute the macro output.
     subprocess.run([*command, '-o', work / 'replay'], cwd=ROOT, check=True)
     subprocess.run([work / 'replay'], cwd=work, check=True)
+    nested(work, outputs, expected)
     print(f'Identical numeric, direct, symbolic, editable and replayed expansions ({len(reference)} bytes); swapped plan differs; '
           f'CPU closure returned {len(expected)} expected rows.')
 

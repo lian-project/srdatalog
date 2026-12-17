@@ -172,6 +172,30 @@ impl Executable {
     }
 }
 
+/// A package can link a child in the enclosing library without knowing any
+/// child transformation names. Its generator supplies one owner per branch.
+/// Bind, rather than replay or rank, so decisions belong to the whole graph.
+impl Names<'_> {
+    pub fn subgraph<A: 'static, B: 'static, S: Copy + 'static>(
+        self,
+        p: ParseStream,
+    ) -> syn::Result<impl Fn(S, Box<dyn Fn() -> Result<A>>) -> Alternatives<B> + use<A, B, S>> {
+        let create = self.library.alternatives::<A, B, S>(p, 0, true)?.reusable();
+        Ok(move |goal, input| search_graphs(create(), goal, input))
+    }
+}
+
+fn search_graphs<'a, A: 'static, B: 'static, S: Copy + 'static>(
+    choices: Expression<'a, Rc<Graph>, ExportError>,
+    goal: S,
+    input: impl Fn() -> Result<A> + 'a,
+) -> Search<'a, B, ExportError> {
+    choices.bind(move |graph| match graph.search::<A, B, S>(goal, &input) {
+        Ok(plan) => plan,
+        Err(e) => Search::lift(Err(e)),
+    })
+}
+
 /// Goals for whole-program graphs are distinct from variant goals.
 #[derive(Clone, Copy)]
 pub struct TargetContext {
@@ -638,12 +662,7 @@ impl Library {
     ) -> Result<Search<'a, B, ExportError>> {
         let choices =
             (|p: ParseStream| self.alternatives::<A, B, S>(p, 0, true)).parse_str(source)?;
-        Ok(
-            choices.bind(move |graph| match graph.search::<A, B, S>(goal, &input) {
-                Ok(plan) => plan,
-                Err(e) => Search::lift(Err(e)),
-            }),
-        )
+        Ok(search_graphs(choices, goal, input))
     }
 
     /// Bind a complete program (manual or selected) before optimizing.

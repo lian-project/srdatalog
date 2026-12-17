@@ -27,12 +27,12 @@ jobs:
           cargo test --locked -p cq-datalog-print --test realization
           cargo test --locked -p cq-datalog-partition --test correspondence
           cargo test --locked -p cq-schedule
-          cargo test --locked -p cq-datalog-schedules --lib --test waves --test providers
+          cargo test --locked -p cq-datalog-schedules --lib --test waves --test providers --test nested
           cargo test --locked -p cq-cost --test export --test partition --test parallel_formula
           cargo test --locked -p cq-cost --test static_advice schedule
       - name: Compare fully expanded Rust for identical implementations
         run: |
-          cargo build --locked -p cq-cost -p cq-datalog --bin cq-cost --example reach --message-format=json > "$RUNNER_TEMP/build.jsonl"
+          cargo build --locked -p cq-cost -p cq-datalog -p cq-datalog-schedules --bin cq-cost --bin cq-compile --example reach --message-format=json > "$RUNNER_TEMP/build.jsonl"
           python3 tools/check_schedule_expansion.py "$RUNNER_TEMP/build.jsonl"
       - name: Run sequential and parallel programs
         run: |

@@ -98,6 +98,51 @@ Section SearchGraph.
   Qed.
 End SearchGraph.
 
+(* The outer goal need not even have the same TYPE as the inner goal.
+   Extraction determines the local specification and frame. Plugging
+   discharges the obligations of that particular frame, not of all frames. *)
+Section Nested.
+  Context {K V S T : Type} {P : Stage S} {C : Stage T}.
+  Variable project : artifact P -> option (T * artifact C).
+  Variable plug : artifact P -> artifact C -> option (artifact P).
+  Hypothesis extract_law : forall s p t x, realizes P s p ->
+    project p = Some (t,x) -> realizes C t x.
+  Hypothesis plug_law : forall s p t x y q, realizes P s p ->
+    project p = Some (t,x) -> realizes C t y -> plug p y = Some q -> realizes P s q.
+
+  Definition nested (child : @Optimization K V T C C) : @Optimization K V S P P.
+  Proof.
+    refine {| propose := fun _ p =>
+      match project p with
+      | None => Symbolic.generate None
+      | Some (t,x) => Symbolic.thenDo (@propose K V T _ _ child t x) (plug p)
+      end |}.
+    intros s p H. destruct (project p) as [[t x]|] eqn:E.
+    - eapply Symbolic.composition.
+      + exact (@valid K V T _ _ child t x (extract_law s p t x H E)).
+      + intros y q Y R. exact (plug_law s p t x y q H E Y R).
+    - intros b q ks R. discriminate.
+  Defined.
+
+  (* No parent decision is created by opening/closing a focus. The exact
+     child receipt suffices; failed reassembly is still rejection. *)
+  Theorem nested_exact (child : @Optimization K V T C C) s p t x b q :
+    project p = Some (t,x) ->
+    (Symbolic.exact (@propose K V S _ _ (nested child) s p) b q <->
+      exists y, Symbolic.exact (@propose K V T _ _ child t x) b y /\
+                plug p y = Some q).
+  Proof.
+    intro E. cbn [nested propose]. rewrite E. unfold Symbolic.exact.
+    cbn [Symbolic.thenDo Symbolic.resolve]. split.
+    - intros [N [ks [R M]]].
+      destruct (Symbolic.resolve _ (@propose K V T _ _ child t x) b) as [[y js]|] eqn:D; [|discriminate].
+      destruct (plug p y) as [z|] eqn:F; [|discriminate].
+      inversion R; subst. exists y. split; [split; [exact N|eexists; eauto]|exact F].
+    - intros [y [[N [ks [R M]]] F]]. split; [exact N|].
+      exists ks. rewrite R,F. auto.
+  Qed.
+End Nested.
+
 (* Names are fresh slot numbers. `spent` tracks exactly the moved slots;
    a successful return consumes the last remaining owner. *)
 Section Slots.
@@ -138,3 +183,5 @@ Print Assumptions closed_graph.
 Print Assumptions sequence.
 Print Assumptions deterministic.
 Print Assumptions segment_sound.
+Print Assumptions nested.
+Print Assumptions nested_exact.

@@ -166,6 +166,59 @@ pub fn shared_filter_hash(program: &source::Program) -> String {
     token_hash(program.to_token_stream())
 }
 
+type Physical = cq_lang_structures::physical::Program;
+pub type Realization = cq_stage::Structures<Physical, cq_lang_structures::Program>;
+
+/// The Round printer lambda-lifts storage hosts into codegen parameters.
+/// A residual owns the operators and types but never a host expression.
+pub fn physical_schema(input: &Physical) -> Physical {
+    let mut schema = input.clone();
+    for decl in &mut schema.program.declarations {
+        decl.value = None;
+    }
+    schema
+}
+
+pub fn structures_hash(input: &Realization) -> String {
+    let physical = physical_schema(&input.physical);
+    let structures = &input.structures;
+    token_hash(quote::quote!(#physical #structures))
+}
+
+pub fn restore_physical(source: &Physical, arguments: TokenStream) -> syn::Result<Physical> {
+    use quote::ToTokens;
+    use syn::parse::Parser;
+    (|p: ParseStream| {
+        let guard = p.parse::<syn::LitStr>()?;
+        p.parse::<Token![;]>()?;
+        let schema = physical_schema(source);
+        if guard.value() != token_hash(schema.to_token_stream()) {
+            return Err(syn::Error::new(guard.span(), "Physical input changed since scheduling"));
+        }
+        let mut selected = p.parse::<Physical>()?;
+        if selected.program.declarations != schema.program.declarations {
+            return Err(p.error("physical schedule cannot replace host declarations"));
+        }
+        selected.program.declarations.clone_from(&source.program.declarations);
+        Ok(selected)
+    }).parse2(arguments)
+}
+
+/// A residual carries only the new annotation. Parse it against the live
+/// Physical program, not a second copy supplied by the schedule.
+pub fn restore_structures(source: &Realization, arguments: TokenStream) -> syn::Result<Realization> {
+    use syn::parse::Parser;
+    let structures = (|p: ParseStream| {
+        let guard = p.parse::<syn::LitStr>()?;
+        p.parse::<Token![;]>()?;
+        if guard.value() != structures_hash(source) {
+            return Err(syn::Error::new(guard.span(), "Structures input changed since scheduling"));
+        }
+        cq_lang_structures::Program::parse(p, &source.physical)
+    }).parse2(arguments)?;
+    Ok(Realization::new(source.physical.clone(), structures))
+}
+
 /// Fingerprint the source and slot arguments without depending on spans.
 pub fn token_hash(stream: TokenStream) -> String {
     use sha2::{Digest, Sha256};

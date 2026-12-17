@@ -386,6 +386,72 @@ rule(L1003_reg_def_use_def_used) {
 
 Change `pull` to `push` here to change only the version driven by `r_reg_def_use_def_used`. Delete `join_order(...)` to reopen that choice. Regenerating with `--schedule selected.dl` still runs the planner. Keep the same export, evidence, profile and search settings for comparison. Use `--replay-selection` to verify the result of symbolic search, or the generated `pipeline.rs` to avoid planning entirely.
 
+### Scheduling MiniLinq inside a rule
+
+For DDisasm, a policy for the version of `L1003` driven by new definitions
+can build a local index rather than relying on a native lookup. The other delta
+versions, shared recursive storage and admission logic stay untouched.
+Save this as `lookup.dl` and use the Datalog source containing that rule:
+
+```text
+graph(tokens) {
+    let src = surface_if_let(tokens);
+    let s = stratify(src);
+    let v = specialize(s);
+    let i = incremental[driver(delta_first);](v);
+    let storage_plan = storage(i);
+    let rounds = fork(storage_plan);
+    let local = rule::physical[L1003_reg_def_use_def_used, delta(r_reg_def_use_def_used),
+        graph(p) { let built = cq::materialize(p); return built; }
+    ](rounds);
+    let scheduled = rule::structures[L1003_reg_def_use_def_used, delta(r_reg_def_use_def_used),
+        choose(index) {
+            default { graph(x) { return x; } }
+            runs { graph(x) { let y = cq::probe_index[sorted_run](x); return y; } }
+        }
+    ](local);
+    let expr = emit_cpu(scheduled);
+    return expr;
+}
+```
+
+```sh
+cargo run --locked -p cq-datalog-schedules --bin cq-compile -- \
+  --source query.dl --graph lookup.dl --bind index=runs --emit rust --out query.expr
+```
+
+`query.expr` is a Rust expression, not an executable. Use `include!("query.expr")`
+where the input bindings and macro dependencies of the original `datalog!`
+call are in scope. Use `--bind index=default` to keep the default provider
+after materialization. For the native baseline omit both `rule::` applications
+and call `emit_cpu(rounds)`. To return a
+Round instead, end the graph with `return scheduled;` and omit `--emit rust`.
+
+Both operations take a source label and `seed` or `delta(Relation@clause)`.
+`@clause` is optional for an unambiguous occurrence. `rule::physical`
+operates after lowering. `cq::materialize` retains eligible host renames
+for keyed reads **inside this invocation**. Rebuilding an index can cost
+more than sharing one across rounds. `rule::structures` operates after
+selection; it can change eligible providers, not the Physical query or
+shared recursive layouts. `cq::probe_index` applies to all replaceable
+payload probes in that version. For one reader use `cq::probe_provider`.
+Missing eligible indexes are errors. `cq::lookahead[batch(32)]` is another
+Structures rewrite; a backend may produce identical code for different
+lookahead policies. Apply Physical edits before scheduling Structures.
+Custom lowering prefixes and device queues need their own boundary.
+
+For automatic selection, pass the same graph to `Library::search` and call
+`select` with a cost function on the **complete** parent result. Child
+choices share the parent's binding map. There is no inner ranking step.
+`Names::subgraph` links every alternative against typed input/output ports
+before any input runs. The compiler checks the child rewrite, tests that
+its result round-trips, and rechecks the parent. At expansion the compiler
+checks the input fingerprint again. It includes schemas and operators but
+not relation binding expressions: the CPU printer can move those into
+closure parameters. Replay always uses the live bindings. Unchanged
+results emit no pass. These are compiler graphs, not `cq-cost plan`
+constraints.
+
 ### Scheduling compiler passes
 
 A query strategy restricts plans for **an already exported program**. To change the program that gets exported (e.g. specialize a view before choosing indexes), use a compiler graph. The [offline package](../planning/planners/datalog/src/lib.rs) links compiler functions, not procedure names loaded from text. For example, save this as `build.dl`:
@@ -411,12 +477,13 @@ cargo run --locked -p cq-datalog-schedules --bin cq-compile -- \
   --source query.dl --graph build.dl --out checked.round
 ```
 
-With `--source` the result is **Round IR**, not Rust, a pipeline snippet or an executable. For `cq-cost export --round` supply the corresponding normalized CQ and checked VO of every hole too. Use the source alone for normal CPU planning. The CLI replays exactly one graph; give one `--bind site=arm` per active choice. It does not invent a ranking for intermediate representations.
+With `--source` the default result is **Round IR**. For `cq-cost export --round` supply the corresponding normalized CQ and checked VO of every hole too. Use the source alone for normal CPU planning. The CLI replays exactly one graph; give one `--bind site=arm` per active choice. It does not invent a ranking for intermediate representations.
 
 | Compiler package | What can be scheduled | Where the checks live |
 | --- | --- | --- |
 | [Datalog](../planning/planners/datalog/src/datalog.rs) | Surface `if let`, stratification including shared filters, invariant hoisting, specialization, incremental drivers, per-version orders, smallest inputs, admission, factored roots, fan-back, invariant bridges, Storage and Fork | The pass parses `[...]` using the production grammar. Storage and Fork must agree on routes. |
 | [Execution](../planning/planners/datalog/src/execution.rs) | Canonical layout, hash provider, sharded storage, waves, progress, scan policy, partition, device storage and binding | These are the same checked functions used by the macros. Partition returns a sharded program, not Round. Choose that endpoint in Rust. |
+| [Rule focus](../planning/planners/datalog/src/focus.rs) | Open one host rule version, run a [MiniLinq subgraph](#scheduling-minilinq-inside-a-rule), reassemble the checked Round | The child must preserve Physical and its consumer obligations. |
 | [Wave grouping](../planning/planners/datalog/src/waves.rs) | Observe phase order, regroup synchronous work, check the result against a width bound | The private order records each component's seed and step visits separately. Regrouping preserves those lists and recalculates publication. Width counts rule holes, **not** workers. |
 | [Query constraints](../planning/planners/cost/src/cost/formula/schedule/packages.rs) | The per-rule, per-version and relation settings in the table above | The stock target checks applicability and consumes the constraints before lowering. |
 

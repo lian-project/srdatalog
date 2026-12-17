@@ -11,6 +11,10 @@ pub fn library() -> Result<Library> {
     lib.rewrite("canonical", optimizations::canonical)?;
     lib.rewrite("hasher", optimizations::hasher)?;
     lib.rewrite("schedule", optimizations::schedule)?;
+    lib.translation("emit_cpu", |program, args| {
+        cq_datalog_configuration::passes::no_arguments(args)?;
+        cq_datalog_print_rounds::compile(program)
+    })?;
     lib.rewrite("shard_storage", partition::compile_storage_with)?;
     lib.rewrite("scan_policy", partition::compile_scan_policy_with)?;
     lib.translation("partition", partition::compile_sharded_with)?;

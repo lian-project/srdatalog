@@ -516,6 +516,15 @@ At a branching boundary the graph checker requires a single live owner.
 The extension must justify its output law for each admitted input; Rust
 checks the ports and ownership discipline, not that semantic law.
 
+`nested` lifts a child optimization at a different specification type.
+Projection must establish the child goal and plugging a realization of that
+goal into the same parent must preserve its specification. `nested_exact`
+characterizes replay by **the same receipt** and a successful plug, not an
+independent local selection. [Rule focus](../../planning/planners/datalog/src/focus.rs)
+uses the Round and MiniLinq rewrite contracts and checks the serialized
+annotation against its original input. These runtime checks are not a
+machine proof of the two compiler-specific hypotheses.
+
 The ownership judgment numbers the input and fresh outputs in definition
 order. A borrow requires a live slot and a move spends it. A join checks
 the second slot after spending the first. `at_most_once` excludes double

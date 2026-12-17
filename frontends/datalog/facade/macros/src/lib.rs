@@ -288,6 +288,18 @@ pub fn fork(input: TokenStream) -> TokenStream {
     fork_tokens(input.into()).into()
 }
 
+/// Rebind the selected operators to the printer's live host expressions.
+#[proc_macro]
+pub fn restore_physical(input: TokenStream) -> TokenStream {
+    cq_stage::rewrite::<cq_lang_physical::Program>(input.into(), passes::restore_physical).into()
+}
+
+/// Check a scheduled MiniLinq annotation at its original Structures boundary.
+#[proc_macro]
+pub fn restore_structures(input: TokenStream) -> TokenStream {
+    cq_stage::rewrite::<passes::Realization>(input.into(), passes::restore_structures).into()
+}
+
 /// Checked Round → sequential Rust expression, expanding holes afterwards.
 #[proc_macro]
 pub fn print_rounds(input: TokenStream) -> TokenStream {

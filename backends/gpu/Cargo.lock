@@ -330,6 +330,7 @@ dependencies = [
  "cq-lang-datalog-source",
  "cq-lang-datalog-storage",
  "cq-lang-datalog-strata",
+ "cq-lang-structures",
  "cq-pipeline",
  "cq-stage",
  "proc-macro2",

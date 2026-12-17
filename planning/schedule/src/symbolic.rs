@@ -26,6 +26,7 @@ impl<E: fmt::Display> fmt::Display for Error<E> {
 }
 impl<E: std::error::Error> std::error::Error for Error<E> {}
 
+#[derive(Clone)]
 struct Site {
     name: String,
     arms: Vec<String>,
@@ -50,6 +51,20 @@ pub struct Expression<'a, T, E> {
 }
 
 impl<'a, T: 'a, E: 'a> Expression<'a, T, E> {
+    /// Re-enter a linked fragment under different parents. Share the generator,
+    /// not a candidate, its bindings or the result of a previous evaluation.
+    pub fn reusable(self) -> impl Fn() -> Self + 'a {
+        let realize = std::rc::Rc::from(self.realize);
+        move || {
+            let realize: std::rc::Rc<dyn Fn(&Bindings) -> Result<T, E> + 'a> =
+                std::rc::Rc::clone(&realize);
+            Self {
+                sites: self.sites.clone(),
+                realize: Box::new(move |bindings| realize(bindings)),
+            }
+        }
+    }
+
     pub fn generate(f: impl Fn() -> Result<T, E> + 'a) -> Self {
         Self {
             sites: Vec::new(),
