@@ -18,10 +18,11 @@
 
 /// Instantiate `fn $name(facts: Facts, bodies: Bodies) -> Results` for one
 /// program variant (`guarded`, `ordered` or `linear`) and compiler pipeline.
+/// `name => target` also accepts a `polonius.name` formula for that target.
 #[macro_export]
 macro_rules! polonius_engine {
-    ($name:ident, guarded, pipeline { $($pipeline:tt)* }) => {
-        $crate::__polonius_datalog! { $name, facts, bodies, pipeline { $($pipeline)* },
+    ($name:ident $(=> $target:ident)?, guarded, pipeline { $($pipeline:tt)* }) => {
+        $crate::__polonius_datalog! { $name $(=> $target)?, facts, bodies, pipeline { $($pipeline)* },
             relations {}
             rules {
                 I15: var_maybe_partly_initialized_on_exit(v,p) :- path_maybe_initialized_on_exit(x,p), path_begins_with_var(x,v);
@@ -37,8 +38,8 @@ macro_rules! polonius_engine {
             }
         }
     };
-    ($name:ident, ordered, pipeline { $($pipeline:tt)* }) => {
-        $crate::__polonius_datalog! { $name, facts, bodies, pipeline { $($pipeline)* },
+    ($name:ident $(=> $target:ident)?, ordered, pipeline { $($pipeline:tt)* }) => {
+        $crate::__polonius_datalog! { $name $(=> $target)?, facts, bodies, pipeline { $($pipeline)* },
             relations {}
             rules {
                 I15: var_maybe_partly_initialized_on_exit(v,p) :- path_begins_with_var(x,v), path_maybe_initialized_on_exit(x,p);
@@ -54,8 +55,8 @@ macro_rules! polonius_engine {
             }
         }
     };
-    ($name:ident, linear, pipeline { $($pipeline:tt)* }) => {
-        $crate::__polonius_datalog! { $name, facts, bodies, pipeline { $($pipeline)* },
+    ($name:ident $(=> $target:ident)?, linear, pipeline { $($pipeline:tt)* }) => {
+        $crate::__polonius_datalog! { $name $(=> $target)?, facts, bodies, pipeline { $($pipeline)* },
             relations {
                 relation subset_step(a: u32, b: u32, p: u32);
             }
@@ -88,12 +89,12 @@ macro_rules! polonius_engine {
 #[macro_export]
 macro_rules! __polonius_datalog {
     (
-        $name:ident, $facts:ident, $bodies:ident, pipeline { $($pipeline:tt)* },
+        $name:ident $(=> $target:ident)?, $facts:ident, $bodies:ident, pipeline { $($pipeline:tt)* },
         relations { $($relations:tt)* }
         rules { $($rules:tt)* }
     ) => {
 $crate::__polonius_emit! {
-    $name, $facts, $bodies, pipeline { $($pipeline)* },
+    $name $(=> $target)?, $facts, $bodies, pipeline { $($pipeline)* },
     body {
         struct Polonius;
         relation cfg_edge(p: u32, q: u32) = ($facts.cfg_edge);
@@ -190,7 +191,13 @@ $crate::__polonius_emit! {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __polonius_emit {
-    ($name:ident, $facts:ident, $bodies:ident, pipeline { $($pipeline:tt)* }, body { $($body:tt)* }) => {
+    (@query $name:ident => $target:ident, $($query:tt)*) => {
+        cq_datalog::with_plan! { $target, polonius.$name; cq_datalog::datalog() $($query)* }
+    };
+    (@query $name:ident, $($query:tt)*) => {
+        cq_datalog::datalog! { $($query)* }
+    };
+    ($name:ident $(=> $target:ident)?, $facts:ident, $bodies:ident, pipeline { $($pipeline:tt)* }, body { $($body:tt)* }) => {
 pub mod $name {
     /// The `datalog!` program body this function evaluates, without its pipeline.
     pub const SOURCE: &str = stringify!($($body)*);
@@ -220,7 +227,7 @@ pub fn $name($facts: $crate::Facts, $bodies: $crate::Bodies) -> $crate::Results 
         loan_live_at,
         errors,
         subset_error,
-    ) = cq_datalog::datalog! {
+    ) = $crate::__polonius_emit! { @query $name $(=> $target)?,
         pipeline { $($pipeline)* }
         $($body)*
     };

@@ -12,7 +12,7 @@
 macro_rules! instantiate {
     ($($name:ident: $variant:ident, $driver:literal, ($($incremental:tt)*), $tag:ident;)+) => {
         $(
-            polonius_shared::polonius_engine!($name, $variant, pipeline {
+            polonius_shared::polonius_engine!($name => cpu, $variant, pipeline {
                 incremental = ::cq_datalog::passes::incremental($($incremental)*);
                 round = [::polonius_plans::record($tag)];
             });

@@ -65,6 +65,8 @@ Input declarations bind Rust collections of tuples. The first rule seeds `Reach`
 
 **Optimize for a dataset:** use `cq-cost` offline. It generates a pipeline for the whole program, not every possible executable. It does not load raw tuples, run the query or automatically replan when the inputs change. A *seed run* here means a completed example run of the same program, not the `Seed` relation.
 
+**Find the fastest correct build:** [work through Polonius](#tuning-a-program-analysis-polonius). Collect input statistics, print the plan, change one recursive join, then compare release builds against all 22 output relations. The lowest estimated cost is a starting point, not a measured win.
+
 **Control compilation directly:** the planner emits the same `pipeline { ... }` language you can write before `struct` in `datalog!`. For example, to prioritize the changing input in recursive rules and stream results into admission, insert this block before `struct Reachability;`:
 
 ```rust
@@ -202,6 +204,170 @@ To compare both builds, use identical inputs and execution conditions, verify th
 "$cost" compare --plans plans.json --runs campaign.json \
   --candidate pipeline.rs --candidate tuned.rs --out chosen.json
 ```
+
+### Tuning a program analysis: Polonius
+
+Polonius propagates borrow constraints over a control-flow graph. This example uses
+the [guarded serial CPU program](applications/polonius/shared/src/mini_engine.rs).
+No compiler passes or Rust edits are needed. Run the Bash blocks in one shell
+from the repository root with `jq` installed. Set `DATA` to one body with
+18 comma- or tab-separated **integer** `.facts` files (not raw rustc names)
+or a [batched `.u32le` directory](applications/polonius/shared/src/loader.rs).
+
+<details>
+<summary>No dataset yet? Create a small input to check the workflow, not the speedup.</summary>
+
+```bash
+DATA=$(mktemp -d)
+touch "$DATA"/{loan_killed_at,known_placeholder_subset,var_defined_at,var_dropped_at}.facts
+touch "$DATA"/{use_of_var_derefs_origin,drop_of_var_derefs_origin,child_path}.facts
+touch "$DATA"/{path_moved_at_base,path_accessed_at_base}.facts
+printf '0,1\n1,2\n2,3\n2,4\n4,1\n' > "$DATA/cfg_edge.facts"
+printf '1\n2\n3\n' > "$DATA/universal_region.facts"
+printf '1,2,0\n2,3,1\n' > "$DATA/subset_base.facts"
+printf '1,1,0\n' > "$DATA/loan_issued_at.facts"
+printf '1,1\n2,2\n3,3\n' > "$DATA/placeholder.facts"
+printf '2,1\n' > "$DATA/loan_invalidated_at.facts"
+printf '1,0\n2,1\n' > "$DATA/path_assigned_at_base.facts"
+printf '1,2\n2,3\n' > "$DATA/path_is_var.facts"
+printf '2,1\n3,0\n' > "$DATA/var_used_at.facts"
+```
+
+</details>
+
+**1. Capture the input and a reference answer.** Start with the built-in
+delta-first driver. Supply an independent reference digest file if available;
+otherwise the first run below checks subsequent builds for regressions against
+the incumbent, not for independent correctness.
+
+```bash
+set -eo pipefail
+: "${DATA:?set DATA to the Polonius fact directory}"
+unset CQ_DATALOG_FORMULAS
+mkdir -p target
+run=$(mktemp -d "$PWD/target/polonius.XXXXXXXX")
+cost=target/debug/cq-cost
+slot=polonius.run_guarded_delta_first
+cargo build --locked -p cq-cost --bin cq-cost
+cargo build --locked -p polonius-mini --features calibration --bin polonius-calibrate
+cargo build --locked --release -p polonius-mini --bin polonius-mini
+cp target/release/polonius-mini "$run/stock.bin"
+"$run/stock.bin" "$DATA" --write-digests "$run/reference.tsv"
+target/debug/polonius-calibrate "$DATA" "$run/input" baseline \
+  --digests "$run/reference.tsv"
+```
+
+The collector exports the loaded sets and their statistics, then executes the
+program with instrumentation. Its declared CPU row costs (`h = m = 1`) are
+not elapsed times. For repeated runs, [build a profile](#plan-from-a-seed-run)
+from a representative completed run and add `--profile profile.json` to
+`args` below. Keep the **current** input's plans and evidence. Do not time
+the collector.
+
+**2. Generate and print the whole plan.** The `.dl` is for editing, the JSON
+report is for `with_plan!`, and the `.rs` is the generated macro configuration.
+
+```bash
+args=(--plans "$run/input/plans.json" --evidence "$run/input/evidence.json")
+mkdir "$run/auto" "$run/tuned"
+"$cost" plan "${args[@]}" --out "$run/auto/$slot.json" \
+  --save-schedule "$run/auto.dl" --pipeline "$run/auto.rs"
+cat "$run/auto.dl"
+sed -n '/^rule(N3) {/,/^}/p' "$run/auto.dl"
+jq '.report.holes[].origin | select(.source_label == "N3")' "$run/auto/$slot.json"
+```
+
+**3. Change one decision using facts about the relations.** Read `N3` as:
+
+```text
+subset(a,b,q) :- subset(a,b,p), cfg_edge(p,q),
+                 origin_live_on_entry(a,q), origin_live_on_entry(b,q).
+```
+
+When only a few new `subset` tuples arrive per round and most points have
+one successor, start from that delta and look up successors by `p`. Starting
+from all `cfg_edge` rows instead can be cheaper if many new pairs share each
+point and the graph is small. The two liveness tests use different origins:
+`@2` tests `a`, `@3` tests `b` (zero-based body positions). Test the one
+that rejects more pairs first. Neither changing the first read nor swapping
+the tests changes which atom supplies new tuples.
+
+On the small input, the generated schedule starts from `subset`. Here is the
+entire edit. It tries scanning edges first, not a different delta or delivery
+mode. Do not append a second, conflicting order.
+
+```diff
+ rule(N3) {
+     delta(subset) {
+-        join_order(subset, cfg_edge, origin_live_on_entry@2, origin_live_on_entry@3);
++        join_order(cfg_edge, subset, origin_live_on_entry@2, origin_live_on_entry@3);
+         execution_model(pull);
+     }
+ }
+```
+
+Apply that change (or the reverse if the planner started with `cfg_edge`).
+If neither prefix matches, edit `tuned.dl` by hand before replanning.
+
+```bash
+sed '/^rule(N3) {/,/^}/ {
+  s/join_order(subset, cfg_edge,/join_order(cfg_edge, subset,/
+  t
+  s/join_order(cfg_edge, subset,/join_order(subset, cfg_edge,/
+}' "$run/auto.dl" > "$run/tuned.dl"
+if diff -u "$run/auto.dl" "$run/tuned.dl"; then
+  echo 'No change: edit the N3 block in tuned.dl first.' >&2
+  exit 1
+else
+  test "$?" = 1
+fi
+"$cost" plan "${args[@]}" --schedule "$run/tuned.dl" \
+  --out "$run/tuned/$slot.json" --pipeline "$run/tuned.rs"
+```
+
+If the saved version has `original(valuation);` instead, **replace it**
+with the desired `join_order(...);`. A valuation can also encode partial
+reads; this is then a different experiment. For a new dataset, a short file
+containing just `rule(N3) { delta(subset) { join_order(subset, cfg_edge,
+origin_live_on_entry@2, origin_live_on_entry@3); } }` lets the planner
+reconsider everything else. For a fixed experiment, keep the complete file.
+
+**4. Measure the builds, not the planner.** Compile without calibration.
+The default `guarded` / `delta-first` runner reads the slot above at build
+time. Copy each executable before Cargo replaces it. Check the 22 digests on
+every run. Keep hardware, compiler, input and worker count fixed.
+
+```bash
+for name in auto tuned; do
+  test -s "$run/$name/$slot.json"
+  CQ_DATALOG_FORMULAS="$run/$name" cargo build --locked --release \
+    -p polonius-mini --bin polonius-mini
+  cp target/release/polonius-mini "$run/$name.bin"
+done
+sample() {
+  "$run/$1.bin" "$DATA" --digests "$run/reference.tsv" |
+    awk -v name="$1" '$1 == "mini_evaluation_seconds" {print name, $2; seen=1}
+                      END {if (!seen) exit 1}'
+}
+for name in stock auto tuned; do sample "$name"; done  # warm-up, not recorded
+for i in {1..7}; do
+  if (( i % 2 )); then order=(stock auto tuned); else order=(tuned auto stock); fi
+  for name in "${order[@]}"; do sample "$name"; done
+done > "$run/seconds"
+for name in stock auto tuned; do
+  awk -v n="$name" '$1 == n {print $2}' "$run/seconds" |
+    sort -n | awk -v n="$name" 'NR == 4 {print n, $1, "s median"}'
+done
+```
+
+`mini_evaluation_seconds` includes input binding, the fixed point and output
+collection; it excludes parsing, compilation and digest checks. Keep the
+lowest **repeatable** median within your memory budget (the runner also
+prints `vm_hwm_kib`). Keep the incumbent if the difference is within run-to-run
+noise. Confirm on a second representative input before adopting a general
+policy. Preserve the winning binary, report, schedule, input identity, profile
+and samples together. To reuse the binary, run it directly on compatible
+facts; setting `CQ_DATALOG_FORMULAS` at runtime does not change it.
 
 ## Where planning happens
 
