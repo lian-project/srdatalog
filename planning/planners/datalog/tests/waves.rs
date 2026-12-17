@@ -5,7 +5,7 @@ use quote::ToTokens;
 
 fn fixture() -> Program {
     let run = datalog::library().unwrap().compile_graph::<round::incremental::source::Program, Program, _>((),
-        "graph(x) { let s = stratify(x); let i = incremental(s); let t = storage(i); let r = fork(t); return r; }").unwrap();
+        "fn(x) { s <- stratify(x); i <- incremental(s); t <- storage(i); r <- fork(t); return r; }").unwrap();
     run(syn::parse_quote! {
         struct Mutual;
         relation E(x:i32) = (rows);
@@ -29,13 +29,13 @@ fn independent_package_can_change_representation_without_changing_the_consumer()
         .implementations::<_, Program, _>(
             (),
             "
-        choose(grouping) {
-            whole { graph(r) { return r; } }
-            single { graph(r) { let y = schedule[per_hole](r); return y; } }
-            paired { graph(r) {
-                let tasks = lab::order(&r);
-                let y = lab::batch[2](r, tasks);
-                let z = lab::max_width[2](y);
+        grouping <- {whole, single, paired}; match grouping {
+            whole => { fn(r) { return r; } }
+            single => { fn(r) { y <- schedule[per_hole](r); return y; } }
+            paired => { fn(r) {
+                tasks <- lab::order(&r);
+                y <- lab::batch[2](r, tasks);
+                z <- lab::max_width[2](y);
                 return z;
             } }
         }",
@@ -87,10 +87,10 @@ fn search_derives_the_width_domain_from_the_checked_round() {
     let plan = || {
         lib.search::<_, Program, _>(
             (),
-            "graph(x) {
-                let r = schedule[per_hole](x);
-                let grouped = waves::batches[width](r);
-                let checked = waves::max_width[3](grouped);
+            "fn(x) {
+                r <- schedule[per_hole](x);
+                grouped <- waves::batches[width](r);
+                checked <- waves::max_width[3](grouped);
                 return checked;
             }",
             || Ok(input.clone()),
@@ -110,7 +110,7 @@ fn search_derives_the_width_domain_from_the_checked_round() {
     assert_eq!(receipt, Bindings::from([("width".into(), "2".into())]));
     assert_eq!(plan().replay(&receipt).unwrap(), selected);
     let manual = lib.compile_graph::<Program, Program, _>((),
-        "graph(x) { let order = waves::order(&x); let y = waves::batch[2](x, order); return y; }"
+        "fn(x) { order <- waves::order(&x); y <- waves::batch[2](x, order); return y; }"
     ).unwrap();
     assert_eq!(selected, manual(input.clone()).unwrap());
     assert!(
@@ -120,7 +120,7 @@ fn search_derives_the_width_domain_from_the_checked_round() {
     );
 
     let single = lib.compile_graph::<round::incremental::source::Program, Program, _>((),
-        "graph(x) { let s = stratify(x); let i = incremental(s); let t = storage(i); let r = fork(t); return r; }"
+        "fn(x) { s <- stratify(x); i <- incremental(s); t <- storage(i); r <- fork(t); return r; }"
     ).unwrap()(syn::parse_quote! {
         struct Single;
         relation E(x:i32) = (rows);
@@ -142,10 +142,10 @@ fn search_derives_the_width_domain_from_the_checked_round() {
 fn dependent_graphs_do_not_copy_live_owners_or_lose_observations() {
     let lib = cq_datalog_schedules::library().unwrap();
     let input = fixture();
-    let invalid = "graph(r) {
-        let order = waves::order(&r);
-        let y = waves::batches[first](r);
-        let z = waves::batch[1](y, order);
+    let invalid = "fn(r) {
+        order <- waves::order(&r);
+        y <- waves::batches[first](r);
+        z <- waves::batch[1](y, order);
         return z;
     }";
     let failure = lib
@@ -153,14 +153,14 @@ fn dependent_graphs_do_not_copy_live_owners_or_lose_observations() {
         .err()
         .unwrap();
     assert!(failure.to_string().contains("only live value"));
-    let source = "choose(strategy) {
-        unchanged { graph(x) { return x; } }
-        regroup { graph(x) {
-            let a = waves::batches[first](x);
-            let order = waves::order(&a);
-            let b = waves::batch[1](a, order);
-            let c = waves::batches[second](b);
-            let d = waves::max_width[3](c);
+    let source = "strategy <- {unchanged, regroup}; match strategy {
+        unchanged => { fn(x) { return x; } }
+        regroup => { fn(x) {
+            a <- waves::batches[first](x);
+            order <- waves::order(&a);
+            b <- waves::batch[1](a, order);
+            c <- waves::batches[second](b);
+            d <- waves::max_width[3](c);
             return d;
         } }
     }";
@@ -193,9 +193,9 @@ fn dependent_graphs_do_not_copy_live_owners_or_lose_observations() {
             .unwrap(),
         input
     );
-    let reject = "graph(r) {
-        let a = waves::batches[width](r);
-        let b = waves::max_width[1](a);
+    let reject = "fn(r) {
+        a <- waves::batches[width](r);
+        b <- waves::max_width[1](a);
         return b;
     }";
     let err = lib
@@ -210,7 +210,7 @@ fn dependent_graphs_do_not_copy_live_owners_or_lose_observations() {
 fn width_is_a_result_constraint_and_the_private_port_cannot_escape() {
     let lib = cq_datalog_schedules::library().unwrap();
     let compile = |s: &str| lib.compile_graph::<Program, Program, _>((), s);
-    let guard = compile("graph(r) { let y = waves::max_width[2](r); return y; }").unwrap();
+    let guard = compile("fn(r) { y <- waves::max_width[2](r); return y; }").unwrap();
     assert!(
         guard(fixture())
             .unwrap_err()
@@ -218,10 +218,10 @@ fn width_is_a_result_constraint_and_the_private_port_cannot_escape() {
             .contains("exceeds width")
     );
     assert!(
-        compile("graph(r) { let p = waves::order(&r); let y = waves::batch[0](r, p); return y; }")
+        compile("fn(r) { p <- waves::order(&r); y <- waves::batch[0](r, p); return y; }")
             .is_err()
     );
-    let relational = compile("graph(r) { let x = schedule[relational](r); let p = waves::order(&x); let y = waves::batch[2](x, p); return y; }").unwrap();
+    let relational = compile("fn(r) { x <- schedule[relational](r); p <- waves::order(&x); y <- waves::batch[2](x, p); return y; }").unwrap();
     assert!(
         relational(fixture())
             .unwrap_err()
@@ -231,9 +231,9 @@ fn width_is_a_result_constraint_and_the_private_port_cannot_escape() {
     assert!(
         lib.implementations::<Program, Program, _>(
             (),
-            "choose(site) {
-        ok { graph(r) { return r; } }
-        bad { graph(r) { let p = waves::order(&r); return p; } }
+            "site <- {ok, bad}; match site {
+        ok => { fn(r) { return r; } }
+        bad => { fn(r) { p <- waves::order(&r); return p; } }
     }",
             || panic!("ill-typed arms must reject before execution")
         )

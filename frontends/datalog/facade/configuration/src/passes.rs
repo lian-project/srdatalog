@@ -166,6 +166,26 @@ pub fn shared_filter_hash(program: &source::Program) -> String {
     token_hash(program.to_token_stream())
 }
 
+/// Expose the intermediate ordering without changing the correspondence
+/// or the side tables of MiniLinq's fused CQ → RA planner.
+pub type Ordering = cq_stage::Valuation<cq_lang_vo::cq::Program, cq_lang_vo::Program>;
+
+pub fn lower_valuation(
+    input: &Ordering,
+    arguments: TokenStream,
+    planning: &mut Option<cq_stage::planning::Planning>,
+) -> syn::Result<cq_lang_ix::ra::Program> {
+    no_arguments(arguments)?;
+    let (cq, vo) = (&input.cq, &input.valuation);
+    let (target, steps) = cq_relational_lowering::compile(cq, vo)?;
+    cq_relational_lowering::check(cq, vo, &target, &steps)?;
+    *planning = Some(cq_stage::planning::Planning {
+        reads: cq_planning::first_reads(cq, vo),
+        steps: steps.0,
+    });
+    Ok(target)
+}
+
 type Physical = cq_lang_structures::physical::Program;
 pub type Realization = cq_stage::Structures<Physical, cq_lang_structures::Program>;
 

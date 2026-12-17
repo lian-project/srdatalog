@@ -32,13 +32,13 @@ fn semantic_binding_not_spelling_selects_the_physical_provider() {
         .implementations::<_, Realization, _>(
             (),
             "
-        choose(layout) {
-            indexed { graph(x) {
-                let y = cq::probe_index[hash](x);
-                let z = cq::distinct_rows[result, sort](y);
+        layout <- {indexed, runs}; match layout {
+            indexed => { fn(x) {
+                y <- cq::probe_index[hash](x);
+                z <- cq::distinct_rows[result, sort](y);
                 return z;
             } }
-            runs { graph(x) { let y = cq::probe_index[sorted_run](x); return y; } }
+            runs => { fn(x) { y <- cq::probe_index[sorted_run](x); return y; } }
         }",
             || Ok(fixture()),
         )
@@ -51,9 +51,9 @@ fn semantic_binding_not_spelling_selects_the_physical_provider() {
     let run = lib
         .compile_graph::<Realization, Realization, _>(
             (),
-            "graph(x) {
-        let y = cq::probe_index[other::sort](x);
-        let z = cq::distinct_rows[result, other::hash](y);
+            "fn(x) {
+        y <- cq::probe_index[other::sort](x);
+        z <- cq::distinct_rows[result, other::hash](y);
         return z;
     }",
         )
@@ -107,9 +107,9 @@ fn repeated(mode: proc_macro2::TokenStream, column: syn::Ident) -> Realization {
 fn provider_search_targets_one_reader_and_replays_qualified_aliases() {
     let mut lib = Library::default();
     lib.install("cq", relational::library().unwrap()).unwrap();
-    let graph = "graph(x) {
-        let a = cq::probe_provider[first, p, r, indexed=hash, runs=sorted_run](x);
-        let b = cq::probe_provider[second, joined, r, indexed=hash, runs=ordered_alias::hash](a);
+    let graph = "fn(x) {
+        a <- cq::probe_provider[first, p, r, indexed=hash, runs=sorted_run](x);
+        b <- cq::probe_provider[second, joined, r, indexed=hash, runs=ordered_alias::hash](a);
         return b;
     }";
     let mut alias = Library::default();
@@ -136,8 +136,8 @@ fn provider_search_targets_one_reader_and_replays_qualified_aliases() {
 #[test]
 fn host_lookup_preserves_siblings_and_rejects_shared_keys() {
     let lib = relational::library().unwrap();
-    let graph = "graph(x) {
-        let a = probe_provider[layout, p, r, runs=sorted_run](x);
+    let graph = "fn(x) {
+        a <- probe_provider[layout, p, r, runs=sorted_run](x);
         return a;
     }";
     let receipt = [("layout".into(), "runs".into())].into();
@@ -172,16 +172,16 @@ fn provider_search_checks_the_actual_probe_and_all_static_arms() {
         ("site, joined, r, a=hash, a=sorted_run", "repeated arm"),
         ("site, joined, r, a=hash, b=sort", "Exact"),
     ] {
-        let graph = format!("choose(outer) {{
-            ok {{ graph(x) {{ return x; }} }}
-            bad {{ graph(x) {{ let y = probe_provider[{args}](x); return y; }} }}
+        let graph = format!("outer <- {{ok, bad}}; match outer {{
+            ok => {{ fn(x) {{ return x; }} }}
+            bad => {{ fn(x) {{ y <- probe_provider[{args}](x); return y; }} }}
         }}");
         let error = lib.search::<Realization, Realization, _>((), &graph, || panic!("not linked"))
             .err().unwrap();
         assert!(error.to_string().contains(message), "{error}");
     }
     for args in ["site, joined, l, a=hash", "site, result, r, a=hash"] {
-        let graph = format!("graph(x) {{ let y = probe_provider[{args}](x); return y; }}");
+        let graph = format!("fn(x) {{ y <- probe_provider[{args}](x); return y; }}");
         let error = lib.search::<Realization, Realization, _>((), &graph, || Ok(fixture()))
             .unwrap().replay(&[("site".into(), "a".into())].into()).err().unwrap();
         assert!(error.to_string().contains("no replaceable payload probe"), "{error}");
@@ -200,7 +200,7 @@ fn wrong_sort_missing_capability_and_wrong_site_are_distinct_failures() {
         ("probe_index[probe_index]", "not a constant"),
     ] {
         let text = format!(
-            "choose(x) {{ ok {{ graph(x) {{ return x; }} }} bad {{ graph(x) {{ let y = {operation}(x); return y; }} }} }}"
+            "x <- {{ok, bad}}; match x {{ ok => {{ fn(x) {{ return x; }} }} bad => {{ fn(x) {{ y <- {operation}(x); return y; }} }} }}"
         );
         let error = lib
             .implementations::<Realization, Realization, _>((), &text, || panic!("not linked"))
@@ -211,7 +211,7 @@ fn wrong_sort_missing_capability_and_wrong_site_are_distinct_failures() {
     let wrong = lib
         .compile_graph::<Realization, Realization, _>(
             (),
-            "graph(x) { let y = distinct_rows[r, sort](x); return y; }",
+            "fn(x) { y <- distinct_rows[r, sort](x); return y; }",
         )
         .unwrap();
     assert!(

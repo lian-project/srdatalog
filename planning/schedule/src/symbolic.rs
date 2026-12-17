@@ -30,14 +30,14 @@ impl<E: std::error::Error> std::error::Error for Error<E> {}
 struct Site {
     name: String,
     arms: Vec<String>,
-    parent: Option<(String, String)>,
+    guards: Vec<(String, String)>,
 }
 
 impl Site {
     fn active(&self, bindings: &Bindings) -> bool {
-        self.parent
-            .as_ref()
-            .is_none_or(|(site, arm)| bindings.get(site) == Some(arm))
+        self.guards
+            .iter()
+            .all(|(site, arm)| bindings.get(site) == Some(arm))
     }
 }
 
@@ -100,35 +100,66 @@ impl<'a, T: 'a, E: 'a> Expression<'a, T, E> {
         }
     }
 
-    pub fn choose(name: String, cases: Vec<(String, Self)>) -> Result<Self, String> {
-        if name.is_empty() || cases.is_empty() {
-            return Err("a choice requires a name and at least one arm".into());
+    /// Introduce one finite parameter. The operation creates a receipt entry;
+    /// case analysis below is a pure use and creates no further entry.
+    pub fn parameter(name: String, mut arms: Vec<String>) -> Result<Expression<'a, (), E>, String> {
+        arms.sort();
+        if name.is_empty()
+            || arms.is_empty()
+            || arms[0].is_empty()
+            || arms.windows(2).any(|pair| pair[0] == pair[1])
+        {
+            return Err(format!(
+                "expected a nonempty domain of distinct labels at `{name}`"
+            ));
         }
-        let mut children = Vec::new();
+        Ok(Expression {
+            sites: vec![Site {
+                name,
+                arms,
+                guards: Vec::new(),
+            }],
+            realize: Box::new(|_| Ok(())),
+        })
+    }
+
+    /// The linker checks exhaustiveness against the lexical declaration.
+    /// A child declaration may depend on several enclosing case analyses.
+    pub fn cases(
+        name: String,
+        cases: BTreeMap<String, Self>,
+        unbound: impl Fn() -> E + 'a,
+    ) -> Self {
+        let mut sites = Vec::new();
         let mut arms = BTreeMap::new();
         for (arm, case) in cases {
-            if arm.is_empty() || arms.contains_key(&arm) {
-                return Err(format!("empty or repeated arm `{arm}` at `{name}`"));
-            }
             for mut site in case.sites {
-                if site.parent.is_none() {
-                    site.parent = Some((name.clone(), arm.clone()));
-                }
-                children.push(site);
+                site.guards.push((name.clone(), arm.clone()));
+                sites.push(site);
             }
             arms.insert(arm, case.realize);
         }
-        let mut sites = Vec::with_capacity(1 + children.len());
-        sites.push(Site {
-            name: name.clone(),
-            arms: arms.keys().cloned().collect(),
-            parent: None,
-        });
-        sites.extend(children);
-        Ok(Self {
+        Self {
             sites,
-            realize: Box::new(move |b| arms[&b[&name]](b)),
-        })
+            realize: Box::new(move |b| {
+                let run = b
+                    .get(&name)
+                    .and_then(|a| arms.get(a))
+                    .ok_or_else(&unbound)?;
+                run(b)
+            }),
+        }
+    }
+
+    /// A producer that computes its domain from a live input can bind and
+    /// consume a fresh parameter atomically.
+    pub fn choose(name: String, cases: Vec<(String, Self)>) -> Result<Self, String> {
+        let declaration =
+            Self::parameter(name.clone(), cases.iter().map(|(a, _)| a.clone()).collect())?;
+        let body = Self::cases(name, cases.into_iter().collect(), || {
+            unreachable!("bound parameter")
+        });
+        Ok(declaration.pair(body).then(|(_, value)| Ok(value)))
     }
 
     /// Unlike `then`, the continuation can introduce new choice sites.
@@ -160,7 +191,7 @@ impl<'a, T: 'a, E: 'a> Expression<'a, T, E> {
             if site.arms.binary_search(arm).is_err() {
                 return Err(format!("unknown arm `{arm}` at `{}`", site.name));
             }
-            if let Some((parent, required)) = &site.parent {
+            for (parent, required) in &site.guards {
                 if pins
                     .entry(parent.clone())
                     .or_insert_with(|| required.clone())
@@ -183,6 +214,11 @@ pub struct Space<'a, T, E> {
 
 impl<T, E> Space<'_, T, E> {
     pub fn replay(&self, bindings: &Bindings) -> Result<T, Error<E>> {
+        self.validate_receipt(bindings)?;
+        (self.expr.realize)(bindings).map_err(Error::Evaluation)
+    }
+
+    fn validate_receipt(&self, bindings: &Bindings) -> Result<(), Error<E>> {
         let mut active = 0;
         for site in &self.expr.sites {
             if !site.active(bindings) {
@@ -206,7 +242,7 @@ impl<T, E> Space<'_, T, E> {
                 "unknown or inactive choice in replay".into(),
             ));
         }
-        (self.expr.realize)(bindings).map_err(Error::Evaluation)
+        Ok(())
     }
 
     /// Lazy depth-first Cartesian product. Advance the last active free

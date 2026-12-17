@@ -400,6 +400,109 @@ fn qualified(p: ParseStream) -> syn::Result<String> {
 pub struct Names<'a> {
     library: &'a Library,
     namespace: &'a str,
+    parameters: &'a Parameters,
+}
+
+pub(super) struct Parameter {
+    name: String,
+    labels: Vec<String>,
+    used: std::cell::Cell<bool>,
+}
+type Parameters = [Rc<Parameter>];
+
+/// `k <- {a,b}; t` binds one finite response in t. A case can read it
+/// many times, including in a nested compiler function. No arm is run
+/// during elaboration and independent domains are never multiplied here.
+fn parameters<T: 'static>(
+    p: ParseStream,
+    outer: &Parameters,
+    body: impl FnOnce(&Parameters) -> syn::Result<Expression<'static, T, ExportError>>,
+) -> syn::Result<Expression<'static, T, ExportError>> {
+    let mut scope = std::borrow::Cow::Borrowed(outer);
+    let mut declarations = Vec::new();
+    while !p.is_empty() {
+        let ahead = p.fork();
+        let name = qualified(&ahead)?;
+        if !ahead.peek(Token![<]) {
+            break;
+        }
+        if scope.iter().any(|v| v.name == name) {
+            return Err(p.error(format!("duplicate parameter `{name}`")));
+        }
+        qualified(p)?;
+        p.parse::<Token![<]>()?;
+        p.parse::<Token![-]>()?;
+        let domain;
+        syn::braced!(domain in p);
+        let labels: Vec<_> = domain
+            .parse_terminated(Ident::parse_any, Token![,])?
+            .into_iter()
+            .map(|id| id.to_string())
+            .collect();
+        p.parse::<Token![;]>()?;
+        declarations.push(
+            Expression::<(), ExportError>::parameter(name.clone(), labels.clone())
+                .map_err(|e| domain.error(e))?,
+        );
+        scope.to_mut().push(Rc::new(Parameter {
+            name,
+            labels,
+            used: false.into(),
+        }));
+    }
+    let result = body(&scope)?;
+    if declarations.is_empty() {
+        return Ok(result);
+    }
+    if let Some(v) = scope[outer.len()..].iter().find(|v| !v.used.get()) {
+        return Err(p.error(format!("unused parameter `{}`", v.name)));
+    }
+    Ok(Expression::sequence(declarations)
+        .pair(result)
+        .then(|(_, x)| Ok(x)))
+}
+
+fn cases<T: 'static>(
+    p: ParseStream,
+    scope: &Parameters,
+    arm: impl Fn(ParseStream) -> syn::Result<Expression<'static, T, ExportError>>,
+) -> syn::Result<Expression<'static, T, ExportError>> {
+    p.parse::<Token![match]>()?;
+    let name = qualified(p)?;
+    let parameter = scope
+        .iter()
+        .find(|v| v.name == name)
+        .ok_or_else(|| p.error(format!("unbound parameter `{name}`")))?;
+    let arms;
+    syn::braced!(arms in p);
+    let mut branches = BTreeMap::new();
+    while !arms.is_empty() {
+        let label = arms.call(Ident::parse_any)?.to_string();
+        arms.parse::<Token![=>]>()?;
+        let body;
+        syn::braced!(body in arms);
+        if branches.insert(label.clone(), arm(&body)?).is_some() {
+            return Err(body.error(format!("repeated arm `{label}`")));
+        }
+        if !body.is_empty() {
+            return Err(body.error("unexpected tokens after match arm"));
+        }
+        if arms.peek(Token![,]) {
+            arms.parse::<Token![,]>()?;
+        }
+    }
+    if branches.len() != parameter.labels.len()
+        || !parameter.labels.iter().all(|v| branches.contains_key(v))
+    {
+        return Err(arms.error(format!(
+            "match `{name}` requires exactly {:?}",
+            parameter.labels
+        )));
+    }
+    parameter.used.set(true);
+    Ok(Expression::cases(name.clone(), branches, move || {
+        error(format!("unbound parameter `{name}`"))
+    }))
 }
 
 impl<'a> Names<'a> {
@@ -437,9 +540,10 @@ impl<'a> Names<'a> {
 pub struct Library(BTreeMap<String, Definition>);
 
 impl Library {
-    fn names<'a>(&'a self, operation: &'a str) -> Names<'a> {
+    fn names<'a>(&'a self, operation: &'a str, parameters: &'a Parameters) -> Names<'a> {
         Names {
             library: self,
+            parameters,
             namespace: operation.rsplit_once("::").map_or("", |(prefix, _)| prefix),
         }
     }
@@ -484,10 +588,7 @@ impl Library {
     fn register(&mut self, name: &str, word: Definition) -> Result<()> {
         use std::collections::btree_map::Entry;
         identifier(name)?;
-        if matches!(
-            name,
-            "choose" | "pipeline" | "graph" | "backend" | "original"
-        ) {
+        if matches!(name, "match" | "pipeline" | "fn" | "backend" | "original") {
             return Err(error(format!("`{name}` is reserved")));
         }
         match self.0.entry(name.to_owned()) {
@@ -504,10 +605,7 @@ impl Library {
     pub fn install(&mut self, prefix: &str, package: Library) -> Result<()> {
         if !prefix.is_empty() {
             identifier(prefix)?;
-            if matches!(
-                prefix,
-                "choose" | "pipeline" | "graph" | "backend" | "original"
-            ) {
+            if matches!(prefix, "match" | "pipeline" | "fn" | "backend" | "original") {
                 return Err(error(format!("`{prefix}` is a reserved namespace")));
             }
         }
@@ -546,51 +644,39 @@ impl Library {
     /// Parse once. Each proposal must still pass `check` and the target's
     /// materialization checks. A name alone never licenses a compiler pass.
     pub fn strategy(&self, source: &str) -> Result<Strategy> {
-        (|p: ParseStream| self.block(p, 0))
+        (|p: ParseStream| self.block(p, 0, &[]))
             .parse_str(source)
             .map_err(Into::into)
     }
 
-    fn choice<T: 'static>(
+    pub(super) fn block(
+        &self,
         p: ParseStream,
         depth: usize,
-        arm: impl Fn(ParseStream, usize) -> syn::Result<Expression<'static, T, ExportError>>,
-    ) -> syn::Result<Expression<'static, T, ExportError>> {
-        let key;
-        syn::parenthesized!(key in p);
-        let name = qualified(&key)?;
-        if !key.is_empty() {
-            return Err(key.error("expected a qualified choice name"));
-        }
-        let arms;
-        syn::braced!(arms in p);
-        let mut cases = Vec::new();
-        while !arms.is_empty() {
-            let label = arms.call(Ident::parse_any)?;
-            let body;
-            syn::braced!(body in arms);
-            cases.push((label.to_string(), arm(&body, depth + 1)?));
-            if !body.is_empty() {
-                return Err(body.error("unexpected tokens after choice arm"));
-            }
-        }
-        Expression::choose(name, cases).map_err(|e| arms.error(e))
-    }
-
-    pub(super) fn block(&self, p: ParseStream, depth: usize) -> syn::Result<Strategy> {
+        outer: &Parameters,
+    ) -> syn::Result<Strategy> {
         if depth > 64 {
             return Err(p.error("schedule nesting exceeds 64"));
         }
+        parameters(p, outer, |scope| self.statements(p, depth, scope))
+    }
+
+    fn statements(
+        &self,
+        p: ParseStream,
+        depth: usize,
+        scope: &Parameters,
+    ) -> syn::Result<Strategy> {
         let mut children = Vec::new();
         while !p.is_empty() {
-            let span = p.span();
-            let name = qualified(p)?;
-            if name == "choose" {
-                children.push(Self::choice(p, depth, |body, d| self.block(body, d))?);
+            if p.peek(Token![match]) {
+                children.push(cases(p, scope, |body| self.block(body, depth + 1, scope))?);
                 continue;
             }
-            if name == "pipeline" || name == "graph" {
-                let chain = self.pass_pipeline(p, name == "graph")?;
+            let span = p.span();
+            let name = qualified(p)?;
+            if name == "pipeline" || name == "fn" {
+                let chain = self.pass_pipeline(p, name == "fn", scope)?;
                 children.push(Expression::generate(move || {
                     Ok(Derivation::leaf(chain.clone()))
                 }));
@@ -628,7 +714,7 @@ impl Library {
                 Some(Definition::Transform(_)) => {
                     return Err(syn::Error::new(
                         span,
-                        format!("`{name}` requires a pipeline or graph block"),
+                        format!("`{name}` requires a pipeline or function"),
                     ));
                 }
                 None => {
@@ -638,7 +724,7 @@ impl Library {
                     ));
                 }
             };
-            let op = make(self.names(&name), arguments(p)?)
+            let op = make(self.names(&name, scope), arguments(p)?)
                 .map_err(|e| syn::Error::new(span, format!("{name}: {e}")))?;
             children.push(if p.peek(syn::token::Brace) {
                 let inner;
@@ -646,7 +732,7 @@ impl Library {
                 if inner.is_empty() {
                     return Err(inner.error("empty schedule scope"));
                 }
-                self.block(&inner, depth + 1)?
+                self.block(&inner, depth + 1, scope)?
                     .then(move |body| Ok(body.under(op.clone())))
             } else {
                 p.parse::<Token![;]>()?;

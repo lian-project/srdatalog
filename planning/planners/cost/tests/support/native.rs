@@ -46,7 +46,7 @@ fn a_custom_graph_must_implement_the_selected_delivery() {
     }).unwrap();
     let (compiler, _) = parse_with(
         Target::Cpu,
-        "backend(selected) { let packet = stream(selected); return packet; }",
+        "backend(selected) { packet <- stream(selected); return packet; }",
         &Library::standard().unwrap(),
         &lib,
     ).unwrap();

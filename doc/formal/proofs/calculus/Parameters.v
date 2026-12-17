@@ -1,0 +1,156 @@
+From Stdlib Require Import List Sorting.Permutation.
+From Calculus Require Import Symbolic.
+Import ListNotations.
+Unset Implicit Arguments.
+Set Universe Polymorphism.
+
+(* A finite signature instance is a name and a finite response type.
+   The response is bound ONCE. Its continuation is an ordinary function:
+   it can use that response repeatedly, and subsequent domains can depend
+   on it. Neither prices nor an ambient environment occur in the syntax. *)
+Section Parameters.
+  Context {K V : Type} (keyEq : forall a b : K, {a=b}+{a<>b})
+    (armEq : forall a b : V, {a=b}+{a<>b}).
+  Local Notation Env := (list (K * V)).
+  Inductive Tree (X : Type) : Type :=
+  | result (x : X)
+  | failure
+  | parameter (k : K) (domain : list V) (body : V -> Tree X).
+  Arguments result {X} _.
+  Arguments failure {X}.
+  Arguments parameter {X} _ _ _.
+
+  Fixpoint valid {X} (t : Tree X) : Prop :=
+    match t with
+    | parameter _ vs f => vs <> [] /\ NoDup vs /\ forall a, In a vs -> valid (f a)
+    | _ => True
+    end.
+
+  Fixpoint subst {X Y} (t : Tree X) (f : X -> Tree Y) : Tree Y :=
+    match t with
+    | failure => failure
+    | result x => f x
+    | parameter k vs g => parameter k vs (fun a => subst (g a) f)
+    end.
+
+  Theorem valid_subst {X Y} (t : Tree X) (f : X -> Tree Y) :
+    valid t -> (forall x, valid (f x)) -> valid (subst t f).
+  Proof.
+    induction t as [x| |k vs g IH]; cbn; auto.
+    intros [N [U D]] H. repeat split; auto.
+  Qed.
+
+  (* List enumeration is a specification, not the allocation strategy of
+     a streaming interpreter. A failed branch has no successful leaf. *)
+  Fixpoint paths {X} (t : Tree X) : list (Env * X) :=
+    match t with
+    | failure => []
+    | result x => [([],x)]
+    | parameter k vs f => flat_map (fun a =>
+        map (fun p => ((k,a)::fst p, snd p)) (paths (f a))) vs
+    end.
+
+  Fixpoint interpret {X} (t : Tree X) : @Symbolic.Term K V X :=
+    match t with
+    | failure => Symbolic.generate None
+    | result x => Symbolic.pure x
+    | parameter k vs f => Symbolic.choose keyEq armEq k
+        (map (fun a => (a, interpret (f a))) vs)
+    end.
+
+  Lemma dispatch {X} (vs : list V) (f : V -> X) a :
+    Symbolic.lookup armEq a (map (fun v => (v,f v)) vs) =
+    if in_dec armEq a vs then Some (f a) else None.
+  Proof.
+    induction vs as [|v vs IH]; [reflexivity|]. cbn [map Symbolic.lookup].
+    destruct (armEq a v) as [->|N].
+    - destruct (in_dec armEq v (v::vs)); [reflexivity|]. exfalso. apply n. now left.
+    - rewrite IH. destruct (in_dec armEq a vs), (in_dec armEq a (v::vs));
+        cbn in *; intuition congruence.
+  Qed.
+
+  (* Compositionality: substitution into a decision tree implements the
+     same bind as replay, including failure and order of consumed names. *)
+  Theorem interpret_subst {X Y} (t : Tree X) (f : X -> Tree Y) :
+    Symbolic.same (interpret (subst t f))
+      (Symbolic.bind (interpret t) (fun x => interpret (f x))).
+  Proof.
+    induction t as [x| |k vs g IH]; intro b.
+    - symmetry. exact (Symbolic.bind_left x (fun v => interpret (f v)) b).
+    - reflexivity.
+    - cbn [subst interpret Symbolic.choose Symbolic.bind Symbolic.resolve].
+      destruct (Symbolic.lookup keyEq k b) as [a|]; [|reflexivity].
+      rewrite !dispatch. destruct (in_dec armEq a vs); [|reflexivity].
+      rewrite (IH a b). cbn [Symbolic.bind Symbolic.resolve].
+      destruct (Symbolic.resolve _ (interpret (g a)) b) as [[x ks]|]; [|reflexivity].
+      cbn [option_map fst snd].
+      destruct (Symbolic.resolve _ (interpret (f x)) b) as [[y js]|]; reflexivity.
+  Qed.
+
+  Lemma resolve_path {X} (t : Tree X) b x ks : NoDup (map fst b) ->
+    (Symbolic.resolve _ (interpret t) b = Some (x,ks) <->
+      exists p, In (p,x) (paths t) /\ incl p b /\ ks = map fst p).
+  Proof.
+    intro N. revert ks. induction t as [y| |k vs g IH]; intro ks.
+    - cbn [interpret Symbolic.pure Symbolic.generate Symbolic.resolve paths].
+      split.
+      + intro E. injection E as -> <-. exists []. repeat split; [now left|apply incl_nil_l].
+      + intros [p [[E|[]] [_ ->]]]. now injection E as <- <-.
+    - split; [discriminate|intros [p [[] _]]].
+    - cbn [interpret Symbolic.choose Symbolic.resolve paths]. split.
+      + destruct (Symbolic.lookup keyEq k b) as [a|] eqn:L; [|discriminate].
+        rewrite dispatch. destruct (in_dec armEq a vs) as [A|]; [|discriminate].
+        destruct (Symbolic.resolve _ (interpret (g a)) b) as [[y js]|] eqn:R; [|discriminate].
+        intro E. injection E as -> <-. apply (IH a) in R as [p [P [I ->]]].
+        exists ((k,a)::p). split.
+        * apply in_flat_map. exists a. split; [exact A|].
+          apply in_map_iff. exists (p,x). auto.
+        * split; [apply incl_cons; [now apply (Symbolic.lookup_entry keyEq k b N a)|exact I]|reflexivity].
+      + intros [p [H [I ->]]]. apply in_flat_map in H as [a [A H]].
+        apply in_map_iff in H as [[q y] [E H]]. cbn in E. injection E as <- <-.
+        assert (L : Symbolic.lookup keyEq k b = Some a).
+        { apply (Symbolic.lookup_entry keyEq k b N a). apply I. now left. }
+        rewrite L, dispatch. destruct (in_dec armEq a vs); [|contradiction].
+        rewrite (proj2 (IH a (map fst q))).
+        * reflexivity.
+        * exists q. repeat split; auto. intros u U. apply I. now right.
+  Qed.
+
+  (* A legal receipt is a permutation of a complete successful path, not
+     merely an assignment on which the user program happens to terminate. *)
+  Theorem enumeration_exact {X} (t : Tree X) b x :
+    Symbolic.exact (interpret t) b x <-> NoDup (map fst b) /\
+       exists p, In (p,x) (paths t) /\ Permutation p b.
+  Proof.
+    split.
+    - intros [N [ks [E M]]]. apply resolve_path in E as [p [P [I ->]]]; [|exact N].
+      split; [exact N|]. exists p. split; [exact P|].
+      apply NoDup_Permutation_bis.
+      + eapply NoDup_map_inv. exact (Permutation_NoDup (Permutation_sym M) N).
+      + apply Permutation_length in M. rewrite !length_map in M. now rewrite M.
+      + exact I.
+    - intros [N [p [P M]]]. split; [exact N|]. exists (map fst p).
+      split; [apply (resolve_path t b x _ N)|now apply Permutation_map].
+      exists p. split; [exact P|]. split; [|reflexivity]. intros u U. eapply Permutation_in; eauto.
+  Qed.
+
+  Theorem coherent {X} (t : Tree X) p q x y :
+    In (p,x) (paths t) -> In (q,y) (paths t) -> NoDup (map fst p) ->
+    Permutation p q -> x = y.
+  Proof.
+    intros H J N M.
+    assert (E : Symbolic.exact (interpret t) p x) by (apply enumeration_exact; eauto).
+    assert (F : Symbolic.exact (interpret t) p y).
+    { apply enumeration_exact. split; [exact N|]. exists q. now split; [|symmetry]. }
+    destruct E as [_ [ks [E _]]], F as [_ [js [F _]]]. congruence.
+  Qed.
+End Parameters.
+Arguments result {K V X} _.
+Arguments parameter {K V X} _ _ _.
+Arguments subst {K V X Y} _ _.
+Arguments paths {K V X} _.
+
+Print Assumptions valid_subst.
+Print Assumptions interpret_subst.
+Print Assumptions enumeration_exact.
+Print Assumptions coherent.

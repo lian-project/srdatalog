@@ -1,10 +1,14 @@
 //! A rule embeds a MiniLinq program, not a second scheduling language. The
 //! boundary owns projection and checked reassembly; the child owns its search.
-use super::{Library, relational::Realization};
+use super::{
+    Library,
+    compiler::{Boundary, Compiler},
+    relational::Realization,
+};
 use cq_cost_model::record::{ExportError, Result};
 use cq_datalog_configuration::passes;
 use cq_datalog_incremental::OrderAtom;
-use cq_lang_datalog_round::{Hole, HoleInterface, Program, incremental::strata};
+use cq_lang_datalog_round::{Program, incremental::strata};
 use cq_lang_structures::physical::Program as Physical;
 use cq_schedule::symbolic::Search;
 use cq_stage::Language;
@@ -90,59 +94,7 @@ impl Rule {
     }
 }
 
-// A boundary owns the projection, its residual encoding and the corresponding
-// compiler callback. The graph evaluator has no notion of queues or of rules.
-trait Boundary: Language + 'static {
-    fn project(queue: &cq_stage::Pipeline, hole: &Hole) -> Result<(Self, usize)>;
-    fn path() -> syn::Path;
-    fn fresh(&self) -> Self;
-    fn same(&self, other: &Self) -> bool;
-    fn packet(&self, output: &Self) -> proc_macro2::TokenStream;
-    fn restore(&self, args: proc_macro2::TokenStream) -> syn::Result<Self>;
-
-    fn resume(mut self, queue: &cq_stage::Pipeline, mut position: usize) -> Result<(Self, usize)> {
-        self.check()?;
-        let path = Self::path();
-        for op in queue.passes[position..]
-            .iter()
-            .take_while(|op| op.path == path)
-        {
-            let next = self.restore(op.arguments.clone())?;
-            Self::check_rewrite(&self, &next)?;
-            self = next;
-            position += 1;
-        }
-        Ok((self, position))
-    }
-}
-
 impl Boundary for Physical {
-    fn project(queue: &cq_stage::Pipeline, hole: &Hole) -> Result<(Self, usize)> {
-        let [plan, index, lower, ..] = queue.passes.as_slice() else {
-            return Err(ExportError("incomplete MiniLinq prefix".into()));
-        };
-        if hole.plan != Some(0)
-            || hole.lower != 2
-            || hole.binding.is_some()
-            || hole.interface == HoleInterface::Batch
-            || !queue.passes.iter().take(3).map(|op| &op.path).eq(
-                cq_datalog_fork::default_pipeline()
-                    .passes
-                    .iter()
-                    .take(3)
-                    .map(|op| &op.path),
-            )
-        {
-            return Err(ExportError(
-                "expected the stock host plan/index/lower prefix".into(),
-            ));
-        }
-        passes::no_arguments(index.arguments.clone())?;
-        let ra = cq_planning::compile_prefix(&hole.cq, &syn::parse2(plan.arguments.clone())?)?;
-        let ix = cq_index_policy::compile(&ra)?;
-        cq_index_policy::check(&ra, &ix)?;
-        cq_physical_lowering::compile_with(&ix, lower.arguments.clone())?.resume(queue, 3)
-    }
     fn path() -> syn::Path {
         syn::parse_quote!(::cq_datalog::passes::restore_physical)
     }
@@ -163,22 +115,6 @@ impl Boundary for Physical {
 }
 
 impl Boundary for Realization {
-    fn project(queue: &cq_stage::Pipeline, hole: &Hole) -> Result<(Self, usize)> {
-        let (physical, at) = Physical::project(queue, hole)?;
-        let select = queue
-            .passes
-            .get(at)
-            .filter(|op| op.path == syn::parse_quote!(::mini_linq::passes::select))
-            .ok_or_else(|| {
-                ExportError("expected stock MiniLinq selection after Physical".into())
-            })?;
-        let (physical, structures) = cq_structure_selection::compile_with_consumer(
-            &physical,
-            select.arguments.clone(),
-            queue.output_consumer.as_ref(),
-        )?;
-        Self::new(physical, structures).resume(queue, at + 1)
-    }
     fn path() -> syn::Path {
         syn::parse_quote!(::cq_datalog::passes::restore_structures)
     }
@@ -199,6 +135,7 @@ impl Boundary for Realization {
 }
 
 fn plug<B: Boundary>(
+    compiler: &Compiler,
     parent: &Program,
     index: usize,
     position: usize,
@@ -207,19 +144,24 @@ fn plug<B: Boundary>(
 ) -> Result<Program> {
     after.check()?;
     B::check_rewrite(before, &after)?;
+    if before.context() != after.context() || before.output_consumer() != after.output_consumer() {
+        return Err(ExportError(
+            "boundary rewrite changed the calling context".into(),
+        ));
+    }
     let mut result = parent.clone();
     if !before.same(&after) {
-        let passes = &mut result.holes[index].pipeline.passes;
-        if passes[position..]
-            .iter()
-            .any(|op| op.path == Realization::path())
-        {
+        let hole = &mut result.holes[index];
+        let passes = &mut hole.pipeline.passes;
+        if passes[position..].iter().any(|op| compiler.residual(op)) {
             return Err(ExportError(
-                "cannot change Physical after scheduling Structures".into(),
+                "cannot invalidate a downstream schedule".into(),
             ));
         }
         let arguments = before.packet(&after);
         let restored = before.restore(arguments.clone())?;
+        restored.check()?;
+        B::check_rewrite(before, &restored)?;
         if !restored.same(&after) {
             return Err(ExportError("selected child does not round-trip".into()));
         }
@@ -230,21 +172,28 @@ fn plug<B: Boundary>(
                 arguments,
             },
         );
+        // The owner of advice and of authorized facts moves with the pass.
+        if let Some(plan) = &mut hole.plan
+            && position <= *plan
+        {
+            *plan += 1;
+        }
+        if position <= hole.lower {
+            hole.lower += 1;
+        }
         result.check()?;
         Program::check_rewrite(parent, &result)?;
     }
     Ok(result)
 }
 
-pub(super) fn register(lib: &mut Library) -> Result<()> {
-    let mut rules = Library::default();
-    boundary::<Physical>(&mut rules, "physical")?;
-    boundary::<Realization>(&mut rules, "structures")?;
-    lib.install("rule", rules)
-}
-
-fn boundary<B: Boundary>(lib: &mut Library, name: &str) -> Result<()> {
-    lib.optimization::<Program, Program, (), _>(name, |names, args| {
+pub(super) fn boundary<B: Boundary>(
+    lib: &mut Library,
+    name: &str,
+    compiler: Rc<Compiler>,
+) -> Result<()> {
+    lib.optimization::<Program, Program, (), _>(name, move |names, args| {
+        let compiler = Rc::clone(&compiler);
         let (rule, child) =
             (|p: ParseStream| Ok((Rule::parse(p)?, names.subgraph::<B, B, ()>(p)?)))
                 .parse2(args)?;
@@ -253,7 +202,7 @@ fn boundary<B: Boundary>(lib: &mut Library, name: &str) -> Result<()> {
                 parent.check()?;
                 let index = rule.hole(&parent)?;
                 let hole = &parent.holes[index];
-                let (input, position) = B::project(&hole.invocation_pipeline()?, hole)?;
+                let (input, position) = compiler.project::<B>(hole)?;
                 Ok((index, position, Rc::new(input)))
             };
             let (index, position, input) = match prepare() {
@@ -261,8 +210,10 @@ fn boundary<B: Boundary>(lib: &mut Library, name: &str) -> Result<()> {
                 Err(e) => return Search::lift(Err(e)),
             };
             let source = Rc::clone(&input);
-            child((), Box::new(move || Ok(source.fresh())))
-                .then(move |output| plug(&parent, index, position, input.as_ref(), output))
+            let compiler = Rc::clone(&compiler);
+            child((), Box::new(move || Ok(source.fresh()))).then(move |output| {
+                plug(&compiler, &parent, index, position, input.as_ref(), output)
+            })
         })
     })
 }

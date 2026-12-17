@@ -6,9 +6,14 @@ use quote::{ToTokens, quote};
 
 // DDisasm-inspired live-variable and definition propagation across strata.
 fn analysis() -> Program {
-    let build = library().unwrap().compile_graph::<proc_macro2::TokenStream, Program, _>((),
-        "graph(src) { let d = surface_if_let(src); let s = stratify(d); let v = specialize(s);
-         let i = incremental[driver(delta_first);](v); let l = storage(i); let r = fork(l); return r; }").unwrap();
+    let build = library()
+        .unwrap()
+        .compile_graph::<proc_macro2::TokenStream, Program, _>(
+            (),
+            "fn(src) { d <- surface_if_let(src); s <- stratify(d); v <- specialize(s);
+         i <- incremental[driver(delta_first);](v); l <- storage(i); r <- fork(l); return r; }",
+        )
+        .unwrap();
     build(quote! {
         struct DefUse;
         relation Next(b:u32,c:u32) = (next);
@@ -28,10 +33,10 @@ fn analysis() -> Program {
     .unwrap()
 }
 
-const NESTED: &str = "graph(r) {
-    let v = rule::structures[L1003, delta(DefUseAt), choose(access) {
-        default { graph(x) { return x; } }
-        buffered { graph(x) { let y = cq::lookahead[batch(32)](x); return y; } }
+const NESTED: &str = "fn(r) {
+    v <- rule::structures[L1003, delta(DefUseAt), access <- {default, buffered}; match access {
+        default => { fn(x) { return x; } }
+        buffered => { fn(x) { y <- cq::lookahead[batch(32)](x); return y; } }
     }](r);
     return v;
 }";
@@ -77,7 +82,7 @@ fn ranking_sees_the_whole_round_and_replay_changes_just_the_selected_version() {
     assert!(search().replay(&Bindings::new()).is_err());
     let printed = chosen.to_token_stream();
     let loaded = syn::parse2::<Program>(printed).unwrap();
-    let reenter = "graph(r) { let z = rule::structures[L1003, delta(DefUseAt), graph(x) { return x; }](r); return z; }";
+    let reenter = "fn(r) { z <- rule::structures[L1003, delta(DefUseAt), fn(x) { return x; }](r); return z; }";
     let replay = |p: &Program| {
         lib.search::<_, Program, _>((), reenter, || Ok(p.clone()))
             .unwrap()
@@ -104,13 +109,13 @@ fn ranking_sees_the_whole_round_and_replay_changes_just_the_selected_version() {
 fn dependent_provider_search_replays_both_boundaries_and_rejects_stale_physical() {
     let lib = library().unwrap();
     let parent = analysis();
-    let graph = "graph(r) {
-        let p = rule::physical[L1003, delta(DefUseAt@1), graph(x) {
-            let y = cq::materialize(x); return y;
+    let graph = "fn(r) {
+        p <- rule::physical[L1003, delta(DefUseAt@1), fn(x) {
+            y <- cq::materialize(x); return y;
         }](r);
-        let z = rule::structures[L1003, delta(DefUseAt), choose(index) {
-            default { graph(x) { return x; } }
-            runs { graph(x) { let y = cq::probe_index[sorted_run](x); return y; } }
+        z <- rule::structures[L1003, delta(DefUseAt), index <- {default, runs}; match index {
+            default => { fn(x) { return x; } }
+            runs => { fn(x) { y <- cq::probe_index[sorted_run](x); return y; } }
         }](p);
         return z;
     }";
@@ -137,7 +142,7 @@ fn dependent_provider_search_replays_both_boundaries_and_rejects_stale_physical(
         .replay(&[("index".into(), "runs".into())].into())
         .unwrap();
     let mut loaded = syn::parse2::<Program>(chosen.to_token_stream()).unwrap();
-    let reenter = "graph(r) { let z = rule::structures[L1003, delta(DefUseAt), graph(x) { return x; }](r); return z; }";
+    let reenter = "fn(r) { z <- rule::structures[L1003, delta(DefUseAt), fn(x) { return x; }](r); return z; }";
     let replay = |p: &Program| {
         lib.search::<_, Program, _>((), reenter, || Ok(p.clone()))
             .unwrap()
@@ -156,6 +161,112 @@ fn dependent_provider_search_replays_both_boundaries_and_rejects_stale_physical(
             .unwrap_err()
             .to_string()
             .contains("Physical input changed")
+    );
+}
+
+#[test]
+fn one_parameter_can_control_two_boundaries_without_cross_products() {
+    let parent = analysis();
+    let lib = library().unwrap();
+    let program = "policy <- {native, local};
+        fn(r) {
+            p <- rule::physical[L1003, delta(DefUseAt), match policy {
+                native => { fn(x) { return x; } }
+                local => { fn(x) { y <- cq::materialize(x); return y; } }
+            }](r);
+            z <- rule::structures[L1003, delta(DefUseAt), match policy {
+                native => { fn(x) { return x; } }
+                local => {
+                    layout <- {ordinary, runs};
+                    match layout {
+                        ordinary => { fn(x) { return x; } }
+                        runs => { fn(x) { y <- cq::probe_index[sorted_run](x); return y; } }
+                    }
+                }
+            }](p);
+            return z;
+        }";
+    let space = || {
+        lib.search::<_, Program, _>((), program, || Ok(parent.clone()))
+            .unwrap()
+    };
+    let mut results = Vec::new();
+    space()
+        .select(&Bindings::new(), |p| {
+            results.push(p.clone());
+            Ok(())
+        })
+        .unwrap();
+    let native = Bindings::from([("policy".into(), "native".into())]);
+    let local = Bindings::from([("policy".into(), "local".into())]);
+    let runs = Bindings::from([("layout".into(), "runs".into())]);
+    let (receipt, selected) = space().select(&runs, |_| Ok(())).unwrap();
+    assert_eq!(receipt["policy"], "local");
+    assert_eq!(space().replay(&native).unwrap(), parent);
+    assert_eq!(space().replay(&receipt).unwrap(), selected);
+    assert!(space().replay(&local).is_err());
+    let mut extra = native;
+    extra.extend(runs);
+    assert!(space().replay(&extra).is_err());
+    assert_eq!(results.len(), 3);
+    assert!(results.contains(&parent) && results.contains(&selected));
+    assert_ne!(selected, parent);
+    assert_eq!(
+        results
+            .iter()
+            .filter(|p| **p != parent && **p != selected)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn compiler_links_by_checked_ports_not_the_position_or_last_identifier() {
+    use cq_datalog_schedules::{compiler, with_compiler};
+    use round::cq;
+    let mut parent = analysis();
+    let hole = parent
+        .holes
+        .iter()
+        .position(|h| h.planning.as_ref().is_some_and(|p| p.rule == "L1003"))
+        .unwrap();
+    let h = &mut parent.holes[hole];
+    h.pipeline
+        .passes
+        .insert(0, syn::parse_quote!(::mini_linq::passes::observe_cq));
+    h.plan = h.plan.map(|i| i + 1);
+    h.lower += 1;
+    parent.check().unwrap();
+    let mut custom = compiler::host().unwrap();
+    let observe = |x: &cq::Program, args, _: &mut compiler::Context| {
+        cq_datalog_configuration::passes::no_arguments(args)?;
+        Ok(x.clone())
+    };
+    let path: syn::Path = syn::parse_quote!(::mini_linq::passes::observe_cq);
+    custom.step(path.clone(), observe).unwrap();
+    assert!(custom.step(path, observe).is_err());
+    let lib = with_compiler(custom).unwrap();
+    let replay = |p: &Program| {
+        lib.search::<_, Program, _>((), NESTED, || Ok(p.clone()))
+            .unwrap()
+            .replay(&[("access".into(), "buffered".into())].into())
+    };
+    let scheduled = replay(&parent).unwrap();
+    assert_ne!(scheduled, parent);
+    assert_eq!(scheduled.holes[hole].lower, parent.holes[hole].lower);
+    parent.holes[hole].pipeline.passes[0] = syn::parse_quote!(other::observe_cq);
+    assert!(
+        replay(&parent)
+            .unwrap_err()
+            .to_string()
+            .contains("unregistered compiler step")
+    );
+    parent.holes[hole].pipeline.passes[0] = syn::parse_quote!(::mini_linq::passes::select);
+    assert!(
+        replay(&parent)
+            .unwrap_err()
+            .to_string()
+            .contains("input type mismatch")
     );
 }
 

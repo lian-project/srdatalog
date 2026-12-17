@@ -285,7 +285,7 @@ fn gpu_formula_replays_per_variant_ownership_and_seed_history() {
         "pipeline {}", "stacked::enter;", "pipeline { split_levels(true); }",
         "pipeline { emit::leave; }", "pipeline { stacked::enter; }",
         "pipeline { stacked::enter; stacked::enter; emit::leave; }",
-        "choose(x) { good {} bad { pipeline { stacked::enter; } } }",
+        "x <- {good, bad}; match x { good => {} bad => { pipeline { stacked::enter; } } }",
     ] {
         assert!(library.strategy(invalid).is_err(), "{invalid}");
     }
@@ -298,7 +298,7 @@ fn gpu_formula_replays_per_variant_ownership_and_seed_history() {
         let err = library.compile(&input, &program).err().unwrap();
         assert!(err.0.contains(diagnostic), "{program}: {err}");
     }
-    let named = "graph(q) { let entered = stacked::enter(q); let out = emit::leave(entered); return out; }";
+    let named = "fn(q) { entered <- stacked::enter(q); out <- emit::leave(entered); return out; }";
     let reordered = format!("size_ratio(R,4); recursive {{ stacked::budget(1,2); frontier_passes(3); stacked::budget(2,4); {named} split_levels(true); }}");
     let direct = library.compile(&input, &reordered).unwrap()
         .plan(&input, &evidence, None, Default::default()).unwrap();

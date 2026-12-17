@@ -59,13 +59,13 @@ mod tests {
     #[test]
     fn parallel_replay_preserves_scan_advice_and_keyed_admission() {
         let graph = "
-            graph(x) {
-                let keyed = hasher[keyed](x);
-                let shards = shard_storage[layouts(sharded)](keyed);
-                let rounds = fork(shards);
-                let waves = schedule[by_head, grain(32)](rounds);
-                let scans = scan_policy[[{ variant { 1 } grain { 7 } inline_below { 9 } }]](waves);
-                let tasks = partition[threshold = 17, grain = 5](scans);
+            fn(x) {
+                keyed <- hasher[keyed](x);
+                shards <- shard_storage[layouts(sharded)](keyed);
+                rounds <- fork(shards);
+                waves <- schedule[by_head, grain(32)](rounds);
+                scans <- scan_policy[[{ variant { 1 } grain { 7 } inline_below { 9 } }]](waves);
+                tasks <- partition[threshold = 17, grain = 5](scans);
                 return tasks;
             }
         ";
@@ -100,15 +100,15 @@ mod tests {
             .passes
             .insert(binding, syn::parse_quote!(::cq_gpu_datalog::bind_inputs));
         let graph = quote! {
-            graph(x) {
-                let ordered = canonical[ordered](x);
-                let device = device_storage[ratio(8)](ordered);
-                let rounds = fork[
+            fn(x) {
+                ordered <- canonical[ordered](x);
+                device <- device_storage[ratio(8)](ordered);
+                rounds <- fork[
                     cq = #pipeline;
                     lower = 2;
                     terminals = [::cq_gpu_sequence::translate_arena => batch];
                 ](device);
-                let bound = bind_round[binding = #binding](rounds);
+                bound <- bind_round[binding = #binding](rounds);
                 return bound;
             }
         };
@@ -122,7 +122,7 @@ mod tests {
 
     #[test]
     fn partition_needs_round_even_before_execution() {
-        let graph = "graph(x) { let tasks = partition(x); return tasks; }";
+        let graph = "fn(x) { tasks <- partition(x); return tasks; }";
         assert!(
             library()
                 .unwrap()
@@ -133,7 +133,7 @@ mod tests {
 
     #[test]
     fn unsupported_device_ratio_fails_in_the_pass() {
-        let graph = "graph(x) { let device = device_storage[ratio(1)](x); return device; }";
+        let graph = "fn(x) { device <- device_storage[ratio(1)](x); return device; }";
         let run = library()
             .unwrap()
             .compile_graph::<storage::Program, storage::Program, _>((), graph)

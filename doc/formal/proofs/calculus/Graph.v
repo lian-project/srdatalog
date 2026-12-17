@@ -1,5 +1,5 @@
 From Stdlib Require Import List PeanoNat.
-From Calculus Require Import Pipeline Contracts Symbolic.
+From Calculus Require Import Pipeline Contracts Symbolic Parameters.
 Import ListNotations.
 Unset Implicit Arguments.
 Set Universe Polymorphism.
@@ -143,6 +143,64 @@ Section Nested.
   Qed.
 End Nested.
 
+(* A first-order function is a binder for its input artifact. A call
+   denotes the entire finite computation, not a selected output. An
+   operation is admitted at its declared ports only with a local law for
+   every response. Products are the contexts of live values (observe,
+   diamond above); a dependent operation owns its whole input context. *)
+Section Functions.
+  Context {K V S : Type}
+    (ke : forall k l : K, {k=l}+{k<>l}) (ve : forall a b : V, {a=b}+{a<>b}).
+  Local Notation T := (@Parameters.Tree K V).
+  Local Notation interp := (Parameters.interpret ke ve).
+  Inductive Body : Stage S -> Stage S -> Type :=
+  | ret : forall {A}, Body A A
+  | call : forall {A B} (f : S -> artifact A -> T (artifact B)),
+      (forall s x, realizes A s x -> Symbolic.admits (realizes B s) (interp (f s x))) ->
+      Body A B
+  | letBind : forall {A I B}, Body A I -> Body I B -> Body A B
+  | bindParameter : forall {A B} (k : K) (labels : list V),
+      labels <> [] -> NoDup labels -> (V -> Body A B) -> Body A B.
+
+  Fixpoint evaluate {A B} (f : Body A B) (s : S) : artifact A -> T (artifact B) :=
+    match f with
+    | ret => fun x => Parameters.result x
+    | call op _ => op s
+    | letBind p q => fun x => Parameters.subst (evaluate p s x) (evaluate q s)
+    | bindParameter k vs _ _ g => fun x =>
+        Parameters.parameter k vs (fun v => evaluate (g v) s x)
+    end.
+
+  Theorem body_sound {A B} (f : Body A B) s x :
+    realizes A s x -> Symbolic.admits (realizes B s) (interp (evaluate f s x)).
+  Proof.
+    revert x. induction f as [A|A B op H|A I B p P q Q|A B k vs N U g IH]; intros x X.
+    - intros b y ks E. injection E as <-. exact X.
+    - exact (H s x X).
+    - cbn [evaluate]. intros b y ks E.
+      rewrite (Parameters.interpret_subst ke ve) in E.
+      exact (Symbolic.bind_rule (realizes I s) (realizes B s)
+        (interp (evaluate p s x)) (fun v => interp (evaluate q s v)) (P x X) Q b y ks E).
+    - cbn [evaluate Parameters.interpret]. apply Symbolic.alternatives.
+      + rewrite map_map. cbn [fst]. now rewrite map_id.
+      + intros a t H. apply in_map_iff in H as [v [E _]].
+        injection E as <- <-. exact (IH v x X).
+  Qed.
+
+  Definition elaborate {A B} (f : Body A B) : @Optimization K V S A B :=
+    {| propose := fun s x => interp (evaluate f s x); valid := body_sound f |}.
+
+  Theorem planned_function {A B} (f : Body A B) s x receipt y :
+    realizes A s x -> NoDup (map fst receipt) ->
+    In (receipt,y) (Parameters.paths (evaluate f s x)) ->
+    Symbolic.exact (@propose K V S _ _ (elaborate f) s x) receipt y /\ realizes B s y.
+  Proof.
+    intros X N H. assert (E : Symbolic.exact (interp (evaluate f s x)) receipt y).
+    { apply Parameters.enumeration_exact. split; [exact N|]. exists receipt. auto. }
+    split; [exact E|]. destruct E as [_ [ks [E _]]]. exact (body_sound f s x X receipt y ks E).
+  Qed.
+End Functions.
+
 (* Names are fresh slot numbers. `spent` tracks exactly the moved slots;
    a successful return consumes the last remaining owner. *)
 Section Slots.
@@ -185,3 +243,5 @@ Print Assumptions deterministic.
 Print Assumptions segment_sound.
 Print Assumptions nested.
 Print Assumptions nested_exact.
+Print Assumptions body_sound.
+Print Assumptions planned_function.

@@ -288,6 +288,12 @@ pub fn fork(input: TokenStream) -> TokenStream {
     fork_tokens(input.into()).into()
 }
 
+/// Complete the checked ordering → algebra translation and publish its tables.
+#[proc_macro]
+pub fn lower_valuation(input: TokenStream) -> TokenStream {
+    cq_stage::pass_with_planning(input.into(), passes::lower_valuation).into()
+}
+
 /// Rebind the selected operators to the printer's live host expressions.
 #[proc_macro]
 pub fn restore_physical(input: TokenStream) -> TokenStream {

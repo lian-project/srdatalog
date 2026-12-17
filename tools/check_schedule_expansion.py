@@ -40,8 +40,8 @@ rule(Transitive) {
 
 SYMBOLIC = '''
 rule(Transitive) {
-    delta(Reach@0) { choose(reach::left)  { stream { execution_model(push); } iter { execution_model(pull); } } }
-    delta(Reach@1) { choose(reach::right) { stream { execution_model(push); } iter { execution_model(pull); } } }
+    delta(Reach@0) { reach::left <- {stream, iter}; match reach::left  { stream => { execution_model(push); } iter => { execution_model(pull); } } }
+    delta(Reach@1) { reach::right <- {stream, iter}; match reach::right { stream => { execution_model(push); } iter => { execution_model(pull); } } }
 }
 '''
 
@@ -91,52 +91,52 @@ fn main() {{
     command = [*rustc(outputs, source, 'cq_datalog', 'mini_linq', 'cq_storage'), '--error-format=short']
 
     def compile_graph(body, *pins):
-        (work / 'graph.dl').write_text('''graph(tokens) {
-            let src = surface_if_let(tokens);
-            let s = stratify(src);
-            let v = specialize(s);
-            let i = incremental[driver(delta_first);](v);
-            let l = storage(i);
-        ''' + body + ' let program = emit_cpu(r); return program; }')
+        (work / 'graph.dl').write_text('''fn(tokens) {
+            src <- surface_if_let(tokens);
+            s <- stratify(src);
+            v <- specialize(s);
+            i <- incremental[driver(delta_first);](v);
+            l <- storage(i);
+        ''' + body + ' program <- emit_cpu(r); return program; }')
         (work / 'nested.expr').unlink(missing_ok=True)
         subprocess.run([outputs['cq-compile'], '--source', 'closure.dl', '--graph', 'graph.dl',
                         '--emit', 'rust', '--out', 'nested.expr', *pins], cwd=work, check=True)
         return subprocess.check_output([*command, '-Zunpretty=expanded'], cwd=ROOT,
                                        env={**os.environ, 'RUSTC_BOOTSTRAP': '1'})
 
-    graph = '''let parent = fork(l);
-        let r = rule::structures[Transitive, delta(Reach@0), choose(read) {
-            scalar { graph(x) { return x; } }
-            chunked { graph(x) { let y = cq::lookahead[batch(32)](x); return y; } }
+    graph = '''parent <- fork(l);
+        r <- rule::structures[Transitive, delta(Reach@0), read <- {scalar, chunked}; match read {
+            scalar => { fn(x) { return x; } }
+            chunked => { fn(x) { y <- cq::lookahead[batch(32)](x); return y; } }
         }](parent);'''
-    plain = compile_graph('let r = fork(l);')
+    plain = compile_graph('r <- fork(l);')
     if compile_graph(graph, '--bind', 'read=scalar') != plain:
         raise SystemExit('Identity subgraph changed the expanded CPU program')
-    direct = compile_graph('''let r = fork[routes = [
+    direct = compile_graph('''r <- fork[routes = [
         1 => pipeline { stage = ::mini_linq::passes::stage(batch(32)); }
     ];](l);''')
     if compile_graph(graph, '--bind', 'read=chunked') != direct:
         raise SystemExit('Nested staging differs from the direct stage pass')
     # The pull backend can erase lookahead. Materialization plus a provider
     # change must reach the final expansion, not just the intermediate IR.
-    retained = '''let p = fork(l);
-        let local = rule::physical[Transitive, delta(Reach@0), graph(x) {
-            let y = cq::materialize(x); return y;
+    retained = '''p <- fork(l);
+        local <- rule::physical[Transitive, delta(Reach@0), fn(x) {
+            y <- cq::materialize(x); return y;
         }](p);'''
     def execute():
         subprocess.run([*command, '-o', work / 'nested'], cwd=ROOT, check=True)
         subprocess.run([work / 'nested'], cwd=work, check=True)
 
-    default = compile_graph(retained + ' let r = rule::structures[Transitive, delta(Reach@0), graph(x) { return x; }](local);')
+    default = compile_graph(retained + ' r <- rule::structures[Transitive, delta(Reach@0), fn(x) { return x; }](local);')
     execute()
-    providers = retained + '''let r = rule::structures[Transitive, delta(Reach@0), choose(index) {
-        indexed { graph(x) { let y = cq::probe_index[hash](x); return y; } }
-        runs { graph(x) { let y = cq::probe_index[sorted_run](x); return y; } }
+    providers = retained + '''r <- rule::structures[Transitive, delta(Reach@0), index <- {indexed, runs}; match index {
+        indexed => { fn(x) { y <- cq::probe_index[hash](x); return y; } }
+        runs => { fn(x) { y <- cq::probe_index[sorted_run](x); return y; } }
     }](local);'''
     # This version has just one payload probe. Explicit retyping is not the
     # default: it also replaces the provider's optional support annotations.
-    by_reader = retained + '''let r = rule::structures[Transitive, delta(Reach@0), graph(x) {
-        let y = cq::probe_provider[index, r3, r2, indexed=hash, runs=sorted_run](x); return y;
+    by_reader = retained + '''r <- rule::structures[Transitive, delta(Reach@0), fn(x) {
+        y <- cq::probe_provider[index, r3, r2, indexed=hash, runs=sorted_run](x); return y;
     }](local);'''
     expansions = {}
     for arm in ('indexed', 'runs'):
@@ -145,6 +145,18 @@ fn main() {{
         if compile_graph(by_reader, *pin) != expansions[arm]:
             raise SystemExit(f'Individual and whole-rule probe schedules disagree: {arm}')
         execute()
+    # Factor the fused plan through an explicit CQ+VO. This moves lowering
+    # and both editable boundaries; the selected executable must not change.
+    split = '''fork[cq = pipeline {
+        ::mini_linq::passes::prefix_valuation, ::cq_datalog::passes::lower_valuation,
+        ::mini_linq::passes::index_demands, ::mini_linq::passes::lower,
+        ::mini_linq::passes::select, ::mini_linq::passes::represent,
+        ::mini_linq::passes::stage, ::mini_linq::passes::sequence,
+        ::mini_linq::passes::sequential, ::mini_linq::passes::translate_pull
+    }; plan = 0; lower = 3;](l)'''
+    if compile_graph(providers.replace('fork(l)', split), '--bind', 'index=runs') != expansions['runs']:
+        raise SystemExit('Factoring through a checked ordering changed the selected expansion')
+    execute()
     if default == plain or len({plain, *expansions.values()}) != 3:
         raise SystemExit('Expected distinct native, materialized hash and sorted probes')
     print('Nested identity and staging match direct routes; individual and whole-rule '
@@ -245,8 +257,8 @@ fn main() {{
     if saved['bindings'] != [['reach::left', 'iter'], ['reach::right', 'stream']]:
         raise SystemExit('Selection did not record the active symbolic decisions')
 
-    strategy.write_text(SYMBOLIC.replace('stream { execution_model(push); } iter { execution_model(pull); }',
-                                         'iter { execution_model(pull); } stream { execution_model(push); }'))
+    strategy.write_text(SYMBOLIC.replace('stream => { execution_model(push); } iter => { execution_model(pull); }',
+                                         'iter => { execution_model(pull); } stream => { execution_model(push); }'))
     replay_flags = (*named, '--replay-selection', receipt)
     replayed = formula(*replay_flags)
     if replayed != selected or expand(replayed, 'pull', 'push') != reference:
@@ -265,7 +277,7 @@ fn main() {{
     reject(*named, '--save-schedule', 'facts.json')
     reject(*named, '--save-selection', 'collision', '--save-schedule', 'collision')
     invalid_graph = work / 'invalid.dl'
-    invalid_graph.write_text('backend(plan) { let x = chunks_per_worker(&plan); return x; }\n' + editable.read_text())
+    invalid_graph.write_text('backend(plan) { x <- chunks_per_worker(&plan); return x; }\n' + editable.read_text())
     reject('--schedule', invalid_graph)
     invalid_order = work / 'invalid-order.dl'
     for constraint in ['delta(Reach) { execution_model(push); }',
@@ -286,7 +298,8 @@ fn main() {{
     receipt.write_text(json.dumps(saved))
     strategy.write_text(SYMBOLIC.replace('execution_model(pull)', 'execution_model(push)'))
     reject(*replay_flags)
-    for invalid in ['choose(a) {}', 'choose(a) { x {} x {} }', 'choose(a) { x {} } choose(a) { y {} }']:
+    for invalid in ['a <- {}; match a {}', 'a <- {x}; match a { x => {} x => {} }',
+                    'a <- {x}; a <- {y}; match a { x => {} }']:
         strategy.write_text(invalid)
         reject(*named)
 

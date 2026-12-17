@@ -2,9 +2,9 @@
 //! registration can pair a signature with its executor. Text cannot forge
 //! slot indices, type identities, or an implementation of a check.
 use super::{
-    CodegenPlan, Decisions, Definition, ExportError, Library, Names, Pass, PlannerInput,
-    PlanningContext, Profile, Program, Result, RuleContext, Rules, Schedule, Scope, Space,
-    Statement, Target, arguments, bind_with, error, qualified, replay,
+    CodegenPlan, Decisions, Definition, ExportError, Library, Names, Parameters, Pass,
+    PlannerInput, PlanningContext, Profile, Program, Result, RuleContext, Rules, Schedule, Scope,
+    Space, Statement, Target, arguments, bind_with, cases, error, parameters, qualified, replay,
 };
 use cq_cost_model::AdviceReport;
 use cq_evidence::DatasetEvidence;
@@ -180,7 +180,10 @@ impl Names<'_> {
         self,
         p: ParseStream,
     ) -> syn::Result<impl Fn(S, Box<dyn Fn() -> Result<A>>) -> Alternatives<B> + use<A, B, S>> {
-        let create = self.library.alternatives::<A, B, S>(p, 0, true)?.reusable();
+        let create = self
+            .library
+            .alternatives::<A, B, S>(p, 0, true, self.parameters)?
+            .reusable();
         Ok(move |goal, input| search_graphs(create(), goal, input))
     }
 }
@@ -435,7 +438,13 @@ impl Library {
         )
     }
 
-    fn operation(&self, p: ParseStream, goal: Port, explicit_inputs: bool) -> syn::Result<Edge> {
+    fn operation(
+        &self,
+        p: ParseStream,
+        goal: Port,
+        explicit_inputs: bool,
+        scope: &Parameters,
+    ) -> syn::Result<Edge> {
         let span = p.span();
         let name = qualified(p)?;
         let Some(Definition::Transform(parse)) = self.0.get(&name) else {
@@ -453,7 +462,7 @@ impl Library {
         } else {
             TokenStream::new()
         };
-        let edge = parse(self.names(&name), options)
+        let edge = parse(self.names(&name, scope), options)
             .map_err(|e| syn::Error::new(span, format!("{name}: {e}")))?;
         goal.check(edge.goal, span, &name)?;
         Ok(edge)
@@ -470,7 +479,7 @@ impl Library {
         let mut nodes = Vec::new();
         while !body.is_empty() {
             let span = body.span();
-            let edge = self.operation(&body, Port::of::<RuleContext>(), false)?;
+            let edge = self.operation(&body, Port::of::<RuleContext>(), false, &[])?;
             body.parse::<Token![;]>()?;
             let Inputs::Move(input) = edge.inputs else {
                 return Err(syn::Error::new(span, "branching requires a graph"));
@@ -486,7 +495,11 @@ impl Library {
         Ok(Graph { nodes })
     }
 
-    fn graph<A: 'static, B: 'static, S: 'static>(&self, p: ParseStream) -> syn::Result<Graph> {
+    fn graph<A: 'static, B: 'static, S: 'static>(
+        &self,
+        p: ParseStream,
+        scope: &Parameters,
+    ) -> syn::Result<Graph> {
         let arg;
         syn::parenthesized!(arg in p);
         let input = arg.parse::<Ident>()?;
@@ -497,14 +510,14 @@ impl Library {
         syn::braced!(body in p);
         let mut locals = BTreeMap::from([(input.to_string(), Some((0, Port::of::<A>())))]);
         let mut nodes = Vec::new();
-        while body.peek(Token![let]) {
-            body.parse::<Token![let]>()?;
+        while !body.peek(Token![return]) {
             let out = body.parse::<Ident>()?;
             if locals.contains_key(&out.to_string()) {
                 return Err(syn::Error::new(out.span(), "duplicate graph binding"));
             }
-            body.parse::<Token![=]>()?;
-            let edge = self.operation(&body, Port::of::<S>(), true)?;
+            body.parse::<Token![<]>()?;
+            body.parse::<Token![-]>()?;
+            let edge = self.operation(&body, Port::of::<S>(), true, scope)?;
             let args;
             syn::parenthesized!(args in body);
             let mut operand = |expected: Port, borrow: bool| -> syn::Result<usize> {
@@ -565,9 +578,14 @@ impl Library {
         Ok(Graph { nodes })
     }
 
-    pub(super) fn pass_pipeline(&self, p: ParseStream, named: bool) -> syn::Result<Statement> {
+    pub(super) fn pass_pipeline(
+        &self,
+        p: ParseStream,
+        named: bool,
+        scope: &Parameters,
+    ) -> syn::Result<Statement> {
         let graph = if named {
-            self.graph::<Configuration, Configuration, RuleContext>(p)?
+            self.graph::<Configuration, Configuration, RuleContext>(p, scope)?
         } else {
             self.chain(p)?
         };
@@ -594,11 +612,8 @@ impl Library {
         &self,
         p: ParseStream,
     ) -> syn::Result<Graph> {
-        let keyword = p.parse::<Ident>()?;
-        if keyword != "graph" {
-            return Err(syn::Error::new(keyword.span(), "expected graph"));
-        }
-        self.graph::<A, B, S>(p)
+        p.parse::<Token![fn]>()?;
+        self.graph::<A, B, S>(p, &[])
     }
 
     /// Compile a single graph independently of any proposal or cost model.
@@ -617,26 +632,29 @@ impl Library {
         p: ParseStream,
         depth: usize,
         dependent: bool,
+        outer: &Parameters,
     ) -> syn::Result<Expression<'static, Rc<Graph>, ExportError>> {
         if depth > 64 {
             return Err(p.error("schedule nesting exceeds 64"));
         }
-        if p.fork().parse::<Ident>()? == "choose" {
-            p.parse::<Ident>()?;
-            return Self::choice(p, depth, |body, d| {
-                self.alternatives::<A, B, S>(body, d, dependent)
-            });
-        }
-        let graph = Rc::new(self.parse_graph::<A, B, S>(p)?);
-        if !dependent
-            && graph
-                .nodes
-                .iter()
-                .any(|n| matches!(n.edge.implementation, Implementation::Optimization(_)))
-        {
-            return Err(p.error("dependent optimization requires Library::search"));
-        }
-        Ok(Expression::generate(move || Ok(Rc::clone(&graph))))
+        parameters(p, outer, |scope| {
+            if p.peek(Token![match]) {
+                return cases(p, scope, |body| {
+                    self.alternatives::<A, B, S>(body, depth + 1, dependent, scope)
+                });
+            }
+            p.parse::<Token![fn]>()?;
+            let graph = Rc::new(self.graph::<A, B, S>(p, scope)?);
+            if !dependent
+                && graph
+                    .nodes
+                    .iter()
+                    .any(|n| matches!(n.edge.implementation, Implementation::Optimization(_)))
+            {
+                return Err(p.error("dependent optimization requires Library::search"));
+            }
+            Ok(Expression::generate(move || Ok(Rc::clone(&graph))))
+        })
     }
 
     /// Every arm is typed at link time. Only the selected arm obtains an
@@ -648,7 +666,7 @@ impl Library {
         input: impl Fn() -> Result<A> + 'a,
     ) -> Result<Expression<'a, B, ExportError>> {
         let choices =
-            (|p: ParseStream| self.alternatives::<A, B, S>(p, 0, false)).parse_str(source)?;
+            (|p: ParseStream| self.alternatives::<A, B, S>(p, 0, false, &[])).parse_str(source)?;
         Ok(choices.then(move |graph| graph.standalone(&goal)?.run(input()?)))
     }
 
@@ -661,7 +679,7 @@ impl Library {
         input: impl Fn() -> Result<A> + 'a,
     ) -> Result<Search<'a, B, ExportError>> {
         let choices =
-            (|p: ParseStream| self.alternatives::<A, B, S>(p, 0, true)).parse_str(source)?;
+            (|p: ParseStream| self.alternatives::<A, B, S>(p, 0, true, &[])).parse_str(source)?;
         Ok(search_graphs(choices, goal, input))
     }
 

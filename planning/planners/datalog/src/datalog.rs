@@ -48,14 +48,14 @@ mod tests {
     fn composed_frontend_preserves_the_authored_rule_and_fork_context() -> Result<()> {
         let run = library()?.compile_graph::<TokenStream, round::Program, _>(
             (),
-            "graph(tokens) {
-                let src = surface_if_let(tokens);
-                let components = stratify(src);
-                let frozen = hoist_invariants(components);
-                let views = specialize(frozen);
-                let variants = incremental[driver(delta_first); plan(Start, known(admit));](views);
-                let layouts = storage(variants);
-                let rounds = fork(layouts);
+            "fn(tokens) {
+                src <- surface_if_let(tokens);
+                components <- stratify(src);
+                frozen <- hoist_invariants(components);
+                views <- specialize(frozen);
+                variants <- incremental[driver(delta_first); plan(Start, known(admit));](views);
+                layouts <- storage(variants);
+                rounds <- fork(layouts);
                 return rounds;
             }",
         )?;
@@ -93,9 +93,9 @@ mod tests {
     fn incremental_advice_and_root_choices_use_source_occurrences_and_variant_ids() -> Result<()> {
         let lib = library()?;
         let run = lib.compile_graph::<source::Program, incremental::Program, _>((),
-            "graph(src) {
-                let s = stratify(src);
-                let i = incremental[
+            "fn(src) {
+                s <- stratify(src);
+                i <- incremental[
                     plan(Start, order(Edge@1, Seed@0), smallest(Edge@1, Seed@0), known(at(level 1)));
                     factor_roots(fan_back, 1, 2);
                 ](s);
@@ -120,7 +120,7 @@ mod tests {
         assert!(variants[1].factor && !variants[1].fanback);
         assert!(variants[2].factor && variants[2].fanback);
         let invalid = lib.compile_graph::<source::Program, incremental::Program, _>((),
-            "graph(src) { let s = stratify(src); let i = incremental[factor_roots(0);](s); return i; }",
+            "fn(src) { s <- stratify(src); i <- incremental[factor_roots(0);](s); return i; }",
         )?;
         assert!(
             invalid(input)
@@ -135,9 +135,9 @@ mod tests {
     fn bridge_orders_distinguish_two_deltas_of_the_same_relation() -> Result<()> {
         let run = library()?.compile_graph::<source::Program, incremental::Program, _>(
             (),
-            "graph(src) {
-                let s = stratify(src);
-                let i = invariant_bridges[plan(Start, known(admit));](s);
+            "fn(src) {
+                s <- stratify(src);
+                i <- invariant_bridges[plan(Start, known(admit));](s);
                 return i;
             }",
         )?;
@@ -177,7 +177,7 @@ mod tests {
         let lib = library()?;
         let run = lib.compile_graph::<source::Program, strata::Program, _>(
             (),
-            "graph(src) { let s = stratify[shared_filters(force)](src); return s; }",
+            "fn(src) { s <- stratify[shared_filters(force)](src); return s; }",
         )?;
         let translated = run(input.clone())?;
         let before = passes::shared_filter_hash(&input);
@@ -185,7 +185,7 @@ mod tests {
         assert_ne!(before, after);
         let replay = |target: &str| {
             lib.compile_graph::<source::Program, strata::Program, _>((),
-            &format!("graph(src) {{ let s = stratify[shared_filters(\"{before}\", \"{target}\")](src); return s; }}"),
+            &format!("fn(src) {{ s <- stratify[shared_filters(\"{before}\", \"{target}\")](src); return s; }}"),
         )
         };
         assert_eq!(replay(&after)?(input.clone())?, translated);
@@ -203,7 +203,7 @@ mod tests {
         let error = library()?
             .compile_graph::<source::Program, round::Program, _>(
                 (),
-                "graph(src) { let s = stratify(src); let r = fork(s); return r; }",
+                "fn(src) { s <- stratify(src); r <- fork(s); return r; }",
             )
             .err()
             .expect("the graph must reject a missing Incremental and Storage boundary");

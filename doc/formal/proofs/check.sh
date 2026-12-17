@@ -28,4 +28,4 @@ prove routes Routes Diagonal.v Schedule.v Policy.v
 prove calculus Calculus Language.v Equations.v Interpretation.v Alternatives.v Strategy.v Translation.v \
     Logical.v Indexed.v SemiJoin.v Resources.v Iteration.v Positive.v Owned.v RecursivePlan.v ClosureExample.v \
     ForkJoin.v Materialization.v Partition.v Publication.v Layouts.v PhysicalExample.v \
-    Pipeline.v Decision.v Realization.v Reschedule.v CompilerExample.v Symbolic.v Contracts.v Elaboration.v Graph.v
+    Pipeline.v Decision.v Realization.v Reschedule.v CompilerExample.v Symbolic.v Parameters.v Contracts.v Elaboration.v Graph.v Scoped.v

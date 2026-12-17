@@ -96,6 +96,22 @@ impl<'a, T: 'a, E: 'a> From<Expression<'a, T, E>> for Search<'a, T, E> {
             }
             // Validate the newly discovered fragment independently of the
             // request. Malformed declarations must never count as pruning.
+            let mut expr = expr;
+            // A nested function closes over already bound parameters, not
+            // the caller's pins. Specialize only its activation conditions.
+            if !path.is_empty() {
+                expr.sites.retain_mut(|site| {
+                    if site
+                        .guards
+                        .iter()
+                        .any(|(k, v)| path.get(k).is_some_and(|x| x != v))
+                    {
+                        return false;
+                    }
+                    site.guards.retain(|(k, _)| !path.contains_key(k));
+                    true
+                });
+            }
             let mut space = expr.constrain(Bindings::new()).map_err(Error::Binding)?;
             let supplied = match request {
                 Request::Replay(b) | Request::Explore(b) => b,
@@ -112,8 +128,9 @@ impl<'a, T: 'a, E: 'a> From<Expression<'a, T, E>> for Search<'a, T, E> {
                     local.insert(site.name.clone(), arm.clone());
                 }
             }
-            let mut visit = |assignment: Bindings, value| {
+            let mut visit = |assignment: Bindings| {
                 path.extend(assignment);
+                let value = (space.expr.realize)(path).map_err(Error::Evaluation)?;
                 emit(path, value)?;
                 for site in &space.expr.sites {
                     path.remove(&site.name);
@@ -122,8 +139,8 @@ impl<'a, T: 'a, E: 'a> From<Expression<'a, T, E>> for Search<'a, T, E> {
             };
             match request {
                 Request::Replay(_) => {
-                    let value = space.replay(&local)?;
-                    visit(local, value)
+                    space.validate_receipt(&local)?;
+                    visit(local)
                 }
                 Request::Explore(_) => {
                     if space.expr.close_pins(&mut local).is_err() {
@@ -131,8 +148,7 @@ impl<'a, T: 'a, E: 'a> From<Expression<'a, T, E>> for Search<'a, T, E> {
                     }
                     space.pins = local;
                     for assignment in space.candidates() {
-                        let value = space.replay(&assignment)?;
-                        visit(assignment, value)?;
+                        visit(assignment)?;
                     }
                     Ok(())
                 }

@@ -62,22 +62,22 @@ Terminology follows [Soufflé rule scheduling](https://souffle-lang.github.io/ha
 
 ### Named choices and replay
 
-`choose(site::name) { arm { ... } other { ... } }` inserts one selected
-block at that position in the schedule. A site is a user-assigned name,
-not a generated variant ID, a traversal position or a rule label. `::`
-separates identifier components. Sites are unique across the entire file,
-including mutually exclusive arms. Arms are unique within their site.
-An empty arm `{}` adds no restriction; a choice without arms is invalid.
+A binding `mode <- {recorded, search};` introduces one finite parameter.
+Declare parameters at the beginning of a block. A `match` must cover its
+labels exactly once. It reads an existing parameter; matching it again in
+another rule shares the same decision. Only declarations on the selected
+path need bindings. A label is a name, not an implementation. An empty
+policy arm adds no constraint.
 
 ```text
 rule(Extend) {
-    choose(mode) {
-        recorded { original(valuation); }
-        search {
+    mode <- {recorded, search}; match mode {
+        recorded => { original(valuation); }
+        search => {
             delta(Path@1) {
-                choose(extend::execution_model) {
-                    stream { execution_model(push); }
-                    iterator { execution_model(pull); }
+                extend::execution_model <- {stream, iterator}; match extend::execution_model {
+                    stream => { execution_model(push); }
+                    iterator => { execution_model(pull); }
                 }
             }
         }
@@ -141,7 +141,7 @@ let result = policy.plan(&input, &evidence, None, Default::default())?;
 ```
 
 `install` consumes a vocabulary. A collision rejects the entire import;
-`choose`, `original`, `pipeline`, `backend` and `graph` are reserved. Namespaces are identifiers, not module paths loaded
+`match`, `original`, `pipeline`, `backend` and `fn` are reserved. Namespaces are identifiers, not module paths loaded
 from disk. `Program::leaf`, `under` and `sequence` also construct programs
 directly. `Statement::focus` narrows the selected origins.
 
@@ -149,7 +149,7 @@ directly. `Statement::focus` narrows the selected origins.
 
 An identifier can be a binding, an operation, a source name or a choice
 label. These play different roles. `rule(Extend)` refers to the query;
-`choose(mode) { stream { ... } }` introduces labels for replay. Neither
+`mode <- {stream, iter};` introduces labels for replay. Neither
 `Extend` nor `stream` denotes an implementation. In `execution_model(push)`,
 the operation resolves `push` to a typed value, `ExecutionModel::Push`.
 The same mechanism binds recursion strategies and expansion pools. Use
@@ -173,14 +173,14 @@ Round or a macro queue. `cq_datalog_schedules::library()` installs it as `cq`.
 Use `lib.implementations::<Realization, Realization, _>` on this graph:
 
 ```text
-choose(layout) {
-    indexed { graph(x) {
-        let y = cq::probe_index[hash](x);
-        let z = cq::distinct_rows[result, sort](y);
+layout <- {indexed, runs}; match layout {
+    indexed => { fn(x) {
+        y <- cq::probe_index[hash](x);
+        z <- cq::distinct_rows[result, sort](y);
         return z;
     } }
-    runs { graph(x) {
-        let y = cq::probe_index[sorted_run](x);
+    runs => { fn(x) {
+        y <- cq::probe_index[sorted_run](x);
         return y;
     } }
 }
@@ -202,8 +202,8 @@ For a single probe on a MiniLinq `Realization`, use the same `search`
 interface with the relational package installed under `cq`:
 
 ```text
-graph(x) {
-    let y = cq::probe_provider[layout, joined, r, indexed=hash, runs=sorted_run](x);
+fn(x) {
+    y <- cq::probe_provider[layout, joined, r, indexed=hash, runs=sorted_run](x);
     return y;
 }
 ```
@@ -253,7 +253,7 @@ The route is ordered; swapping its operations is a type error.
    runs once. A nonempty `pipeline` must start and end at
    `cq_pipeline::Configuration`. Every adjacent output and input must have
    the same Rust type. All arms are checked, even unselected ones. Put
-   `choose` around complete routes, not between two intermediate ports.
+   `match` around complete routes, not between two intermediate ports.
 2. The selected derivation resolves its scopes and intersects all asserted
    decisions. Only then does the planner specialize each factory with
    `&RuleContext` and `&mut Decisions`. `read::<D>(&key)` marks a coordinate
@@ -333,8 +333,8 @@ use cq_schedule::symbolic::Bindings;
 
 let lib = cq_datalog_schedules::library()?;
 let make = || lib.search::<_, Program, _>(
-    (), "graph(r) {
-        let grouped = waves::batches[width](r);
+    (), "fn(r) {
+        grouped <- waves::batches[width](r);
         return grouped;
     }", || Ok(round.clone()),
 );
@@ -386,6 +386,46 @@ rule(L1003_reg_def_use_def_used) {
 
 Change `pull` to `push` here to change only the version driven by `r_reg_def_use_def_used`. Delete `join_order(...)` to reopen that choice. Regenerating with `--schedule selected.dl` still runs the planner. Keep the same export, evidence, profile and search settings for comparison. Use `--replay-selection` to verify the result of symbolic search, or the generated `pipeline.rs` to avoid planning entirely.
 
+### Functions and decisions
+
+`fn(x) { ... }` denotes a first-order function from an input artifact to
+a finite computation of output artifacts. The enclosing compiler supplies
+the argument and the expected types. Functions are not general values in
+this language. `y <- f(x); rest` sequences `f` with the continuation using
+`y`. A deterministic pass returns one result or an error. An optimization
+can offer several results, each with its own continuation. `return x;`
+completes the computation. There is no separate pure `let` form.
+
+`policy <- {native, local};` binds a **parameter**, not an artifact. The
+response can be used repeatedly. For example, the following has three
+paths, not four: `native`, `local` with default storage, and `local` with
+sorted runs. A `layout` binding is invalid on the native path.
+
+```text
+policy <- {native, local};
+fn(r) {
+    p <- rule::physical[L1003, delta(DefUseAt), match policy {
+        native => { fn(x) { return x; } }
+        local => { fn(x) { y <- cq::materialize(x); return y; } }
+    }](r);
+    z <- rule::structures[L1003, delta(DefUseAt), match policy {
+        native => { fn(x) { return x; } }
+        local => {
+            layout <- {ordinary, runs};
+            match layout {
+                ordinary => { fn(x) { return x; } }
+                runs => { fn(x) { y <- cq::probe_index[sorted_run](x); return y; } }
+            }
+        }
+    }](p);
+    return z;
+}
+```
+
+See the [executable def-use example](../planning/planners/datalog/tests/nested.rs)
+and [finite path and replay laws](formal/CONFORMANCE.md#11-symbolic-decision-binding).
+Neither branch labels nor declaration order specify a price.
+
 ### Scheduling MiniLinq inside a rule
 
 For DDisasm, a policy for the version of `L1003` driven by new definitions
@@ -394,23 +434,23 @@ versions, shared recursive storage and admission logic stay untouched.
 Save this as `lookup.dl` and use the Datalog source containing that rule:
 
 ```text
-graph(tokens) {
-    let src = surface_if_let(tokens);
-    let s = stratify(src);
-    let v = specialize(s);
-    let i = incremental[driver(delta_first);](v);
-    let storage_plan = storage(i);
-    let rounds = fork(storage_plan);
-    let local = rule::physical[L1003_reg_def_use_def_used, delta(r_reg_def_use_def_used),
-        graph(p) { let built = cq::materialize(p); return built; }
+fn(tokens) {
+    src <- surface_if_let(tokens);
+    s <- stratify(src);
+    v <- specialize(s);
+    i <- incremental[driver(delta_first);](v);
+    storage_plan <- storage(i);
+    rounds <- fork(storage_plan);
+    local <- rule::physical[L1003_reg_def_use_def_used, delta(r_reg_def_use_def_used),
+        fn(p) { built <- cq::materialize(p); return built; }
     ](rounds);
-    let scheduled = rule::structures[L1003_reg_def_use_def_used, delta(r_reg_def_use_def_used),
-        choose(index) {
-            default { graph(x) { return x; } }
-            runs { graph(x) { let y = cq::probe_index[sorted_run](x); return y; } }
+    scheduled <- rule::structures[L1003_reg_def_use_def_used, delta(r_reg_def_use_def_used),
+        index <- {default, runs}; match index {
+            default => { fn(x) { return x; } }
+            runs => { fn(x) { y <- cq::probe_index[sorted_run](x); return y; } }
         }
     ](local);
-    let expr = emit_cpu(scheduled);
+    expr <- emit_cpu(scheduled);
     return expr;
 }
 ```
@@ -438,7 +478,23 @@ payload probes in that version. For one reader use `cq::probe_provider`.
 Missing eligible indexes are errors. `cq::lookahead[batch(32)]` is another
 Structures rewrite; a backend may produce identical code for different
 lookahead policies. Apply Physical edits before scheduling Structures.
-Custom lowering prefixes and device queues need their own boundary.
+For a custom host prefix, start with `compiler::host()`, register the
+additional typed steps with `Compiler::step`, and link it with `with_compiler`.
+The linker checks exact paths and adjacent program types before evaluating
+the prefix. It stops at the first requested program type, after replaying
+edits already made there. The remaining queue belongs to the macro compiler.
+`Compiler::boundary` exposes another program type to the scheduler; its
+`Boundary` implementation supplies a checked residual and round-trip law.
+A new path must have a matching macro implementation. Device-bound queues
+are not host prefixes.
+
+For example, replace `::mini_linq::passes::plan` in a complete host queue
+with `::mini_linq::passes::prefix_valuation, ::cq_datalog::passes::lower_valuation`.
+The first stage exposes the normalized query and its ordering. The second
+checks relational lowering and publishes the planning tables. With the
+remaining defaults the `fork` roles are now `plan = 0; lower = 3;`.
+The [expansion check](../tools/check_schedule_expansion.py) compares the
+result to the fused route after applying the same rule-local schedule.
 
 For automatic selection, pass the same graph to `Library::search` and call
 `select` with a cost function on the **complete** parent result. Child
@@ -457,17 +513,17 @@ constraints.
 A query strategy restricts plans for **an already exported program**. To change the program that gets exported (e.g. specialize a view before choosing indexes), use a compiler graph. The [offline package](../planning/planners/datalog/src/lib.rs) links compiler functions, not procedure names loaded from text. For example, save this as `build.dl`:
 
 ```text
-graph(tokens) {
-    let src = surface_if_let(tokens);
-    let strata = stratify(src);
-    let views = specialize(strata);
-    let versions = incremental[driver(delta_first);](views);
-    let layouts = storage(versions);
-    let keyed = hasher[keyed](layouts);
-    let r = fork(keyed);
-    let tasks = waves::order(&r);
-    let batches = waves::batch[2](r, tasks);
-    let checked = waves::max_width[2](batches);
+fn(tokens) {
+    src <- surface_if_let(tokens);
+    strata <- stratify(src);
+    views <- specialize(strata);
+    versions <- incremental[driver(delta_first);](views);
+    layouts <- storage(versions);
+    keyed <- hasher[keyed](layouts);
+    r <- fork(keyed);
+    tasks <- waves::order(&r);
+    batches <- waves::batch[2](r, tasks);
+    checked <- waves::max_width[2](batches);
     return checked;
 }
 ```
@@ -487,18 +543,18 @@ With `--source` the default result is **Round IR**. For `cq-cost export --round`
 | [Wave grouping](../planning/planners/datalog/src/waves.rs) | Observe phase order, regroup synchronous work, check the result against a width bound | The private order records each component's seed and step visits separately. Regrouping preserves those lists and recalculates publication. Width counts rule holes, **not** workers. |
 | [Query constraints](../planning/planners/cost/src/cost/formula/schedule/packages.rs) | The per-rule, per-version and relation settings in the table above | The stock target checks applicability and consumes the constraints before lowering. |
 
-These are linked capabilities, not keywords. A `graph` binding is a typed function application. `&r` borrows; `r` moves; `return` must leave no live intermediate value. Each alternative must have the same input, output and goal types, **not** the same internal types. For example, given a checked `round` with several step holes:
+These are linked capabilities, not keywords. A `fn` abstracts over one artifact; `<-` sequences computations. `&r` borrows; `r` moves; `return` must leave no live intermediate value. Each alternative must have the same input, output and goal types, **not** the same internal types. For example, given a checked `round` with several step holes:
 
 ```rust
 use cq_lang_datalog_round::Program;
 use cq_schedule::symbolic::Bindings;
 let lib = cq_datalog_schedules::library()?;
 let space = lib.implementations::<Program, Program, _>((), "
-    choose(grouping) {
-        single { graph(r) { let y = schedule[per_hole](r); return y; } }
-        paired { graph(r) {
-            let tasks = waves::order(&r);
-            let y = waves::batch[2](r, tasks);
+    grouping <- {single, paired}; match grouping {
+        single => { fn(r) { y <- schedule[per_hole](r); return y; } }
+        paired => { fn(r) {
+            tasks <- waves::order(&r);
+            y <- waves::batch[2](r, tasks);
             return y;
         } }
     }", || Ok(round.clone()))?.constrain(Bindings::new())?;
@@ -538,16 +594,16 @@ A host push evaluator consumes `Structures` directly. Requiring it to pass throu
 
 ### Graphs and backend outputs
 
-`pipeline` is the one-owner shorthand. `graph` names intermediate values
+`pipeline` is the one-owner shorthand. `fn` names intermediate values
 and can share an input between an analysis and an owning transformation.
 The [backend fixture](../planning/planners/cost/tests/static_advice.rs)
 emits a compact, count-prefixed variant index with three linked operations:
 
 ```text
-graph(x) {
-    let n = count(&x);
-    let data = encode[255](x);
-    let result = pack(data, n);
+fn(x) {
+    n <- count(&x);
+    data <- encode[255](x);
+    result <- pack(data, n);
     return result;
 }
 ```
@@ -556,7 +612,7 @@ graph(x) {
   an owned `B` with a postcondition. `&x` leaves `x` available.
 - `Library::pass` moves one operand into a `Pass`. `Library::binary_pass`
   moves two distinct operands into a pass over their ordered pair.
-- `let name = expression;` introduces an immutable binding, never an
+- `name <- expression;` sequences a checked operation, not an
   assignment. `word[options](x)` specializes the operation with static
   options, then applies it to `x`. Omit brackets when there are no options.
   Names are fresh, definitions precede uses, and the result must be the sole
@@ -566,7 +622,7 @@ graph(x) {
 - Nodes run once in written order. This expresses a dependency graph, not
   a request for parallel execution. Failure stops before subsequent nodes.
 
-In a schedule, `graph(q) { ... }` acts on the focused CQ queue and uses
+In a schedule, `fn(q) { ... }` acts on the focused CQ queue and uses
 `RuleContext`. In a composition crate, `library.backend::<A, B>(&input,
 &program, graph_source)` checks the graph against `TargetContext` and binds
 it to the export. `backend.plan_with(&input, &evidence, profile, space,

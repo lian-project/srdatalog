@@ -383,6 +383,25 @@ of price.
 
 ### 11. Symbolic decision binding
 
+[Parameters](proofs/calculus/Parameters.v) defines a finite tree independently
+of the replay interpreter. A leaf returns an artifact or fails. A parameter
+has a key, a finite domain and a continuation for each response. A declaration
+`k <- {a,b}; rest` binds the response once; `match k` is case analysis in
+`rest`, **not** another decision. Multiple uses therefore agree by construction.
+A later domain may depend on a previous response. Substitution of a continuation
+at the successful leaves gives sequencing. `interpret_subst` proves that
+interpreting this substitution is symbolic bind, including failure and trace.
+
+`paths` enumerates successful leaves with their binding lists. For a
+duplicate-free receipt, `enumeration_exact` proves **both directions**:
+exact replay returns `x` iff some path to `x` is a permutation of the receipt.
+`coherent` proves such paths cannot disagree on the result. The theorem
+does not say that every tree is well formed. `valid` requires nonempty,
+duplicate-free domains; exactness excludes repeated keys on the path.
+The Rust linker also checks scope, usage and exhaustiveness. A failed check
+in exploration is an error, not permission to discard the branch and keep
+searching. The path theorem concerns successful leaves, not error policy.
+
 [Symbolic](proofs/calculus/Symbolic.v) models named alternatives separately
 from the positional tree interpreter. An environment maps a site to an arm.
 A term returns an artifact and the list of sites it consumed, or fails.
@@ -502,7 +521,7 @@ representation, then joining the two results. `diamond_sound` derives
 preservation from the three package laws.
 
 The [stock compiler graphs](../pipeline.md#compiler-passes-and-analyses)
-use the smaller `let b = inspect(&x); let y = assemble(x, b); return y;`
+use the smaller `b <- inspect(&x); y <- assemble(x, b); return y;`
 shape. `observe_join_fusion` equates its result to running the inspection
 once and, only on success, passing the original owner and its observation
 to the consumer. This equality includes rejection. It assumes the abstract
@@ -515,6 +534,29 @@ covers exact replay through an optimization between deterministic segments.
 At a branching boundary the graph checker requires a single live owner.
 The extension must justify its output law for each admitted input; Rust
 checks the ports and ownership discipline, not that semantic law.
+
+`Graph.Body A B` is the first-order, intrinsically typed core. A function
+maps an input in `A` to a finite computation over `B`. `ret` returns the
+input, `call` requires a local preservation argument, `letBind` composes
+through an arbitrary intermediate stage, and `bindParameter` passes the
+selected response to its continuation. `body_sound` derives preservation
+for every successful interpretation; `planned_function` gives both replay
+and preservation for every enumerated path with unique keys. Product stages
+model multiple live values. These theorems are not a proof of parsing,
+name resolution, the compilation of Rust slot indices into products, or
+the preservation obligation of a particular external pass.
+
+[Scoped](proofs/calculus/Scoped.v) gives a separate big-step semantics
+for named declarations, matches and sequencing over linked computations.
+`scoped` checks freshness and compares the match labels with the declared
+domain up to permutation. `runs` records a declaration once. Reading its
+value contributes no binding. `lower_correct` proves both directions:
+in a conforming lexical environment the source executions are exactly
+the paths in the lowered `Body`, with the same output and ordered receipt.
+`closed_schedule` derives exact replay and specification preservation for
+a closed, scoped execution with distinct receipt keys. Static scope alone
+does not ensure that separately linked components never reuse a key.
+The model starts after linking artifact ports, not at Rust token parsing.
 
 `nested` lifts a child optimization at a different specification type.
 Projection must establish the child goal and plugging a realization of that

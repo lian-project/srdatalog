@@ -209,7 +209,7 @@ fn schedule_package_linking_is_atomic_and_cannot_rebind_an_export() {
     assert!(lib.install("cpu", conflict).is_err());
     assert!(lib.parse("cpu::before { original(join_order); }").is_err());
     assert!(lib.compile(&input, "original(cpu::execution_model); cpu::execution_model(push);").is_err());
-    assert!(lib.install("choose", packages::serial().unwrap()).is_err());
+    assert!(lib.install("match", packages::serial().unwrap()).is_err());
     assert!(lib.install("bad::namespace", packages::serial().unwrap()).is_err());
     assert!(lib.parse("cpu::execution_model(null);").is_err());
     let closed = lib.compile(&input, "seed { cpu::execution_model(push); }").unwrap();
@@ -232,7 +232,7 @@ fn schedule_package_linking_is_atomic_and_cannot_rebind_an_export() {
         "cpu::execution_model(lab::push);", "cpu::execution_model(sort);",
         "cpu::execution_model(cpu::execution_model);", "cpu::execution_model(push, pull);",
         "cpu::push;", "lab::sort;", "original(cpu::push);",
-        "choose(mode) { valid {} other { cpu::execution_model(lab::push); } }",
+        "mode <- {valid, other}; match mode { valid => {} other => { cpu::execution_model(lab::push); } }",
     ] {
         assert!(lib.strategy(invalid).is_err(), "{invalid}");
     }
@@ -282,7 +282,7 @@ fn schedule_graph_moves_each_owner_once_and_emits_a_typed_backend_artifact() {
     let input = program(&facts);
     let pins = lib.parse("seed { original(valuation); }").unwrap();
     let compile = |s: &str| lib.backend::<Variants, Index>(&input, &pins, s);
-    let valid = "graph(x) { let n = count(&x); let data = encode[255](x); let result = pack(data,n); return result; }";
+    let valid = "fn(x) { n <- count(&x); data <- encode[255](x); result <- pack(data,n); return result; }";
     let backend = compile(valid).unwrap();
     let (report, index) = backend.plan_with(&input, &facts, None, Default::default(), |env| {
         assert_eq!(env.tuning.valuations[&0], input.holes[0].vo_hash);
@@ -302,11 +302,11 @@ fn schedule_graph_moves_each_owner_once_and_emits_a_typed_backend_artifact() {
     assert!(lib.backend::<Variants, Vec<u8>>(&input, &pins, valid).is_err());
     for (invalid, reason) in [
         (valid.replace("count(&x)", "count(&unknown)"), "undefined"),
-        (valid.replace("let n =", "let x ="), "duplicate"),
+        (valid.replace("n <-", "x <-"), "duplicate"),
         (valid.replace("pack(data,n)", "pack(data,data)"), "already moved"),
         (valid.replace("pack(data,n)", "pack(n,data)"), "expects"),
-        (valid.replace("let result", "let late = count(&x); let result"), "already moved"),
-        (valid.replace("let n =", "let extra = count(&x); let n ="), "unconsumed"),
+        (valid.replace("result <-", "late <- count(&x); result <-"), "already moved"),
+        (valid.replace("n <-", "extra <- count(&x); n <-"), "unconsumed"),
         (valid.replace("return result", "return data"), "already moved"),
         (valid.replace("pack(data,n)", "pack(data,n,x)"), "unexpected graph operand"),
     ] {
@@ -319,7 +319,38 @@ fn schedule_graph_moves_each_owner_once_and_emits_a_typed_backend_artifact() {
     let narrow = compile(&valid.replace("[255]", "[0]")).unwrap();
     let err = narrow.plan_with(&input, &facts, None, Default::default(), |_| Ok(Variants(vec![0]))).err().unwrap();
     assert!(err.0.contains("index overflow"));
-    assert!(compile(&valid.replace("let data =", "data =")).is_err());
+    assert!(compile(&valid.replace("data <-", "data =")).is_err());
+}
+
+#[test]
+fn finite_parameters_are_lexical_and_matches_are_total() {
+    use cost::formula::schedule::Library;
+    let lib = Library::standard().unwrap();
+    for invalid in [
+        "match x { a => {} }",
+        "x <- {}; match x {}",
+        "x <- {a,a}; match x { a => {} }",
+        "x <- {a,b}; match x { a => {} }",
+        "x <- {a}; match x { a => {} b => {} }",
+        "x <- {a}; match x { a => {} a => {} }",
+        "x <- {a}; x <- {a}; match x { a => {} }",
+        "x <- {a};",
+        "rule(Seed) { x <- {a}; match x { a => {} } } match x { a => {} }",
+        "choose(x) { a {} }",
+    ] {
+        assert!(lib.strategy(invalid).is_err(), "{invalid}");
+    }
+    let shared = lib.strategy("x <- {a,b};
+        match x { a => { execution_model(push); } b => {} }
+        rule(Seed) { match x { b => { execution_model(pull); } a => {} } }")
+        .unwrap().constrain(Default::default()).unwrap();
+    let paths: Vec<_> = shared.candidates().collect();
+    assert_eq!(paths.len(), 2);
+    for (b, v) in paths.iter().zip(["a", "b"]) {
+        assert_eq!(b["x"], v);
+        assert_eq!(b.len(), 1);
+        shared.replay(b).unwrap();
+    }
 }
 
 #[test]
@@ -331,12 +362,14 @@ fn schedule_symbolic_search_checks_conditional_pins_and_replays_a_custom_ranking
     let input = program(&facts);
     let library = Library::standard().unwrap();
     let strategy = library.strategy(r#"
-        choose(mode) {
-            auto {}
-            manual {
+        mode <- {auto, manual}; match mode {
+            auto => {}
+            manual => {
                 rule(Seed) {
-                    choose(join::order) { recorded { original(valuation); } costed {} }
-                    choose(join::execution_model) { stream { execution_model(push); } iter { execution_model(pull); } }
+                    join::order <- {recorded, costed};
+                    join::execution_model <- {stream, iter};
+                    match join::order { recorded => { original(valuation); } costed => {} }
+                    match join::execution_model { stream => { execution_model(push); } iter => { execution_model(pull); } }
                 }
             }
         }
@@ -357,7 +390,7 @@ fn schedule_symbolic_search_checks_conditional_pins_and_replays_a_custom_ranking
         .plan(&input, &facts, None, Default::default()).unwrap();
     assert_eq!(exact.pipeline, direct.pipeline);
     assert_eq!(exact.pipeline, winner.pipeline);
-    let conflicting = library.strategy("execution_model(push); choose(other) { bad { execution_model(pull); } ok {} }").unwrap()
+    let conflicting = library.strategy("other <- {bad, ok}; execution_model(push); match other { bad => { execution_model(pull); } ok => {} }").unwrap()
         .then(|p| schedule::check(&input, &p)).constrain(Bindings::new()).unwrap();
     assert!(conflicting.select(conflicting.candidates(), |_| Ok(0)).is_err());
 }

@@ -553,13 +553,13 @@ pub fn library() -> Result<Library> {
 pub fn graph(target: Target) -> &'static str {
     match target {
         Target::Cpu => {
-            "graph(selected) {\n    let streaming = find_push_rules(&selected);\n    let program = compile_serial(selected, streaming);\n    return program;\n}"
+            "fn(selected) {\n    streaming <- find_push_rules(&selected);\n    program <- compile_serial(selected, streaming);\n    return program;\n}"
         }
         Target::CpuPar => {
-            "graph(selected) {\n    let budgets = chunks_per_worker(&selected);\n    let program = partition_scans(selected, budgets);\n    return program;\n}"
+            "fn(selected) {\n    budgets <- chunks_per_worker(&selected);\n    program <- partition_scans(selected, budgets);\n    return program;\n}"
         }
         Target::Gpu => {
-            "graph(selected) {\n    let pools = plan_expansion(&selected);\n    let program = compile_gpu(selected, pools);\n    return program;\n}"
+            "fn(selected) {\n    pools <- plan_expansion(&selected);\n    program <- compile_gpu(selected, pools);\n    return program;\n}"
         }
     }
 }
@@ -672,11 +672,11 @@ pub fn parse_with(
             let body;
             syn::braced!(body in p);
             let nodes = body.parse::<proc_macro2::TokenStream>()?;
-            Some(quote::quote!(graph(#arg) { #nodes }).to_string())
+            Some(quote::quote!(fn(#arg) { #nodes }).to_string())
         } else {
             None
         };
-        Ok((backend, rules.block(p, 0)?))
+        Ok((backend, rules.block(p, 0, &[])?))
     })
     .parse_str(source)?;
     let compiler = Compiler::new(

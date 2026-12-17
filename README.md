@@ -129,12 +129,12 @@ rule(Transitive) {
 
 To **edit a generated plan**, run `plan` with `--save-schedule selected.dl`, then edit the file and pass it back with `--schedule selected.dl`. For example, a rule `Path(x,z) :- Edge(x,y), Reach(y,z)` can specify `join_order(Reach, Edge);`. The planner can check and price a complete positive-atom permutation even when its search did not propose it. Use `original(join_order);` to retain first reads or `original(valuation);` to retain partial reads as well. Delete a constraint to let the planner choose. No compiler passes are required in a query plan. See [scheduling and extending the planner](doc/pipeline.md#offline-schedules).
 
-To let the planner choose between named alternatives, use a `choose` block in `strategy.dl`:
+To let the planner choose between named alternatives, bind a finite parameter and match its value in `strategy.dl`:
 
 ```text
 rule(Transitive) {
-    delta(Reach@0) { choose(reach::left)  { iter { execution_model(pull); } stream { execution_model(push); } } }
-    delta(Reach@1) { choose(reach::right) { iter { execution_model(pull); } stream { execution_model(push); } } }
+    delta(Reach@0) { reach::left <- {iter, stream}; match reach::left  { iter => { execution_model(pull); } stream => { execution_model(push); } } }
+    delta(Reach@1) { reach::right <- {iter, stream}; match reach::right { iter => { execution_model(pull); } stream => { execution_model(push); } } }
 }
 ```
 
