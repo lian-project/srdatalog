@@ -60,7 +60,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let tuning = match tuning {
         Some(path) => serde_json::from_slice(&fs::read(path)?)?,
-        None => formula::Tuning::default(),
+        None => formula::PlanConstraints::default(),
     };
     let formula = formula::plan_constrained(&input, &facts, profile.as_ref(), Default::default(), &tuning, |env| env.standard())?;
     let report = formula.report;

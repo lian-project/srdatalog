@@ -47,6 +47,7 @@ members = [
     "frontends/datalog/passes/fork",
     "frontends/datalog/passes/hasher",
     "frontends/datalog/passes/incremental",
+    "frontends/datalog/passes/optimizations",
     "frontends/datalog/passes/print-rounds",
     "frontends/datalog/passes/schedule",
     "frontends/datalog/passes/specialize",
@@ -58,6 +59,8 @@ members = [
     "frontends/datalog/test-passes",
     "frontends/datalog/testkit",
     "planning/planners/cost",
+    "planning/planners/datalog",
+    "planning/schedule",
 ]
 exclude = ["backends/gpu", "applications/doop-full/planner"]
 
@@ -83,6 +86,7 @@ cq-datalog-canonical = { version = "0.0.0", path = "frontends/datalog/passes/can
 cq-datalog-fork = { version = "0.0.0", path = "frontends/datalog/passes/fork" }
 cq-datalog-hasher = { version = "0.0.0", path = "frontends/datalog/passes/hasher" }
 cq-datalog-incremental = { version = "0.0.0", path = "frontends/datalog/passes/incremental" }
+cq-datalog-optimizations = { version = "0.0.0", path = "frontends/datalog/passes/optimizations" }
 cq-datalog-macros = { version = "0.0.0", path = "frontends/datalog/facade/macros" }
 cq-datalog-print = { version = "0.0.0", path = "frontends/datalog/print" }
 cq-datalog-print-rounds = { version = "0.0.0", path = "frontends/datalog/passes/print-rounds" }

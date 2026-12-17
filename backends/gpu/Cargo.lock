@@ -262,6 +262,7 @@ dependencies = [
  "cq-lang-vo",
  "cq-pipeline",
  "cq-planning",
+ "cq-schedule",
  "cq-stage",
  "cq-syntax",
  "proc-macro2",
@@ -309,12 +310,9 @@ dependencies = [
 name = "cq-datalog-canonical"
 version = "0.0.0"
 dependencies = [
- "cq-datalog-support",
+ "cq-datalog-optimizations",
  "cq-lang-datalog-storage",
  "cq-stage",
- "cq-syntax",
- "proc-macro2",
- "syn 2.0.119",
 ]
 
 [[package]]
@@ -392,6 +390,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "cq-datalog-optimizations"
+version = "0.0.0"
+dependencies = [
+ "cq-datalog-support",
+ "cq-lang-datalog-round",
+ "cq-lang-datalog-storage",
+ "cq-syntax",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "cq-datalog-parallel"
 version = "0.1.0"
 dependencies = [
@@ -460,11 +471,9 @@ dependencies = [
 name = "cq-datalog-schedule"
 version = "0.0.0"
 dependencies = [
+ "cq-datalog-optimizations",
  "cq-lang-datalog-round",
- "cq-lang-datalog-storage",
  "cq-stage",
- "proc-macro2",
- "syn 2.0.119",
 ]
 
 [[package]]
@@ -1030,6 +1039,10 @@ dependencies = [
  "cq-stage",
  "cq-structure-selection",
 ]
+
+[[package]]
+name = "cq-schedule"
+version = "0.5.0-alpha.1"
 
 [[package]]
 name = "cq-sequence-lowering"

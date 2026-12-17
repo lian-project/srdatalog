@@ -19,6 +19,576 @@ compaction, device packing and launch occupancy. SRDatalog supplies the
 recursive strategies and their checked consumption of those contracts.
 Links to MiniLinq are references, not files read by this gate.
 
+## Compiler calculus
+
+Run `make -C doc/formal proofs` from SRDatalog. The calculus is an executable,
+intrinsically typed language embedded in Rocq, not a specification inferred
+from Rust. Its theorem is about **all** terms of an admitted signature, not
+just the examples below. Pure terms, implementation relations and owned
+commands use different judgments; equalities do not cross these boundaries
+automatically.
+
+### 1. Terms and equality
+
+A signature supplies a set of sorts and a family of generators `Op A B`.
+[Terms](proofs/calculus/Language.v) have this grammar, with `p ;; q` read
+left to right:
+
+```text
+A, B ::= atom s | one | A ** B
+p, q ::= prim op | ident | discard | first | second | p ;; q | fan p q
+```
+
+`Tm Op A B` means a term returning `B` with free variables in context `A`.
+A model interprets each sort as a type and each generator as a total
+function. `one` denotes the singleton, `**` a product, `fan p q` the pair
+of results on the same input. Equality is pointwise, not syntactic identity.
+The cartesian laws justify copying and discarding **values**. They would
+not justify duplicating a destructive update, a launch or an allocation.
+
+Substitution is precomposition. `bind r t = fan ident r ;; t` evaluates the
+body in an extended context. Under a binder `lift s` acts on the old
+context and keeps the newest variable. `subst_bind` proves
+`s ;; bind r t ≃ bind (s ;; r) (lift s ;; t)`. This is a first-order let,
+not a general recursive or higher-order binder.
+
+A [presentation](proofs/calculus/Equations.v) adds typed equations `L`.
+`Derives L A B p q` closes these under equivalence, typed one-hole contexts
+and equalities valid in every model of the signature. `sound` requires a
+proof that the particular model satisfies all generators of `L`. A false
+law cannot be used to certify a compiler for a model that violates it.
+
+An [interpretation](proofs/calculus/Interpretation.v) replaces operation
+symbols with terms on the same sorts. `fuse` proves that successive
+expansions compose by substitution, with **syntactically identical**
+results. `Sum` combines signatures sharing sorts without shadowing;
+`conserveLeft` and `conserveRight` preserve each included expansion.
+This is not permission to add arbitrary equations: `transport` requires
+the interpreted target models to satisfy the source laws.
+
+### 2. Rewriting and choice
+
+A [script](proofs/calculus/Strategy.v) is indexed by its *actual input term*.
+Its meaning is a finite, nonempty binary tree of terms, not a mutated plan.
+
+| Form | Meaning |
+|---|---|
+| `stay p` | Offer `p`. |
+| `rewriteBy d` | Offer the right side of an equality proof whose left side is the input. |
+| `branch l r` | Keep both alternatives on the same input. |
+| `within k s` | Run `s` at the typed hole and plug each result back into `k`. |
+| `andThen s k` | Replace each leaf `q` by the results of `k q`. |
+
+`derives_all` proves every leaf equal to the input in the presentation.
+[Manual selection](proofs/calculus/Alternatives.v) follows an exact path;
+a prefix or a trailing instruction fails. Paths are relative to the given
+tree, not stable identifiers across changed strategies. `best` minimizes
+any natural-number price of the **whole** target, choosing the left branch
+on ties. `minimum` proves optimality only over the offered tree. Neither
+search completeness nor accuracy of the estimate follows. Exhaustive
+enumeration can be exponential.
+
+### 3. Representation change
+
+A [translation](proofs/calculus/Translation.v) maps each source sort `s`
+to a target interface `F s`, possibly a product. A relation `R` connects
+source and target values of each sort and lifts componentwise to products.
+For every generator `o : A → B`, each offered realization `u` must prove
+
+```text
+R_A(x, y)  ⇒  R_B(⟦o⟧ x, ⟦u⟧ y).
+```
+
+`fundamental` extends this obligation by induction to all terms, taking the
+product of alternatives at different occurrences. `plans` combines it with
+script soundness: every compiled leaf implements the original term.
+`stages` composes representation relations through an existential intermediate
+value. A simulation alone says nothing about whether related inputs exist;
+a concrete encoder must establish that separately. It also does not equate
+two target programs syntactically or predict their running times.
+
+### Worked extension
+
+[Logical](proofs/calculus/Logical.v) defines ordered streams and semijoins.
+Selection on a left row commutes with membership filtering; the proof
+preserves order and duplicates. [Indexed](proofs/calculus/Indexed.v) defines
+a separate machine with scans, bitmap probes and a proved bitmap builder.
+Neither imports the other. [SemiJoin](proofs/calculus/SemiJoin.v) supplies
+the relation, encoder and compilation clauses. A right table is a pair of
+keys and an agreeing bitmap; the bitmap is already built at query entry.
+The example chooses how to **read** it, not whether to build or maintain it.
+
+The script branches on pushing selection under the inner of two semijoins.
+Each join independently offers a scan and a probe, yielding eight programs.
+`mixed` and `reversed` compute two different combinations under different
+input prices and compare each automatic winner with the exact manual term.
+`results` proves equality of output lists for every input and every price.
+The estimator is a second interpretation of the physical syntax, not part
+of the correctness argument.
+
+### 4. Owned effects and reordering
+
+[Commands](proofs/calculus/Resources.v) are partial state transformers
+`X × H → option (Y × H)` with a locality proof. The store `H` is threaded
+separately; `fan` can copy an input value but cannot fork an owned store.
+`liftPure` embeds a term without changing the store. `sequence` threads
+the resulting store into the next command; `loop` repeats a command up to
+a bound, failing rather than returning an unfinished answer.
+
+Write `h ⊕ r = w` for a disjoint split of the store. Locality requires
+
+```text
+c(x,h) = Some(y,h')      h ⊕ r = w
+──────────────────────────────────────────────────
+∃ w'. c(x,w) = Some(y,w')  and  h' ⊕ r = w'.
+```
+
+`frame` lifts a total-correctness triple from an owned fragment to any
+disjoint invariant. Failure on a fragment need not persist on a larger
+store. In the exclusive partial-map instance, `exclusive` rules out two
+owners of one cell. `commute` permits reordering **when each command
+succeeds on its own disjoint fragment**. Both serial orders produce the
+same respective results and pointwise equal final stores. This proves
+neither arbitrary parallel execution nor hardware memory ordering.
+
+### 5. Recursive semantics and legal driver changes
+
+[Iteration](proofs/calculus/Iteration.v) formalizes the inflationary
+[reference semantics](incremental.tex) for one positive component. Facts
+can carry relation tags. With seed `S` and monotone `F` satisfying
+`F(∅) = ∅`, the reference starts at `∅` and iterates
+`G(R) = R ∪ S ∪ F(R)`. The owned state starts at `(S,S)`.
+
+A driver `D` reads a committed snapshot `R` and its delta `Δ`. Its contract
+is **coverage**, not equality with a full scan:
+
+```text
+R = old ∪ Δ   ⇒   F(R) = F(old) ∪ D(R,Δ)
+fresh = D(R,Δ) ∖ R
+publish(R,Δ) = (R ∪ fresh, fresh)
+```
+
+The history invariant includes `F(old) ⊆ R`. Thus admission erases the
+difference between already-accounted-for derivations. `round` proves
+agreement with the reference at every step and freshness against the
+previous committed set. `quiescent` and `least_fixed` establish leastness,
+not merely stability.
+
+[Positive](proofs/calculus/Positive.v) derives coverage for a finite family
+of witnesses per possible fact. A witness lists the recursive premises of
+a valuation whose fixed inputs have passed. It may repeat a premise or
+overlap other witnesses. The delta driver requires every premise in `R`
+and at least one in `Δ`. Nonrecursive valuations belong to the seed. This
+is set semantics; candidate multiplicities and work are not preserved.
+
+[Owned iteration](proofs/calculus/Owned.v) computes each transition from
+one immutable cell snapshot before replacing the cell. The caller must
+supply a finite list containing **all reachable reference facts**, not just
+the seed. Each nonempty fresh set strictly decreases the number of missing
+entries. `total` proves that the list length plus one publication suffices,
+including the final empty delta. No termination claim follows without that
+envelope. `isolated` preserves an arbitrary disjoint frame.
+
+[Recursive planning](proofs/calculus/RecursivePlan.v) keeps two levels of
+choice distinct: a `Script` may rewrite a producer by pure equality;
+manual, minimum-price and snapshot-dependent selection may instead choose
+among producers proved to cover the same recursive operator. The latter
+are interchangeable **at this admission boundary**, not in every context.
+
+[ClosureExample](proofs/calculus/ClosureExample.v) exercises overlapping
+nonlinear derivations, an unseeded cycle, a switch from full to delta,
+a separate framed cell, missing ownership, insufficient fuel and an empty
+domain. It also computes a fact on which raw driver outputs differ.
+
+### 6. Physical representation and materialization
+
+[Materialization](proofs/calculus/Materialization.v) separates the
+representation of a logical set from the observations its consumers need.
+For a layout `L : Layout A S`, write `p ~ s` when state `s : S` represents
+facts `p : Facts A`. A batch `xs : d` enumerates the members of `d` exactly
+once, in any order. The provider owes two laws:
+
+```text
+xs : p                           ⇒  p ~ result(load xs)
+p ~ s, xs : d, p ∩ d = ∅         ⇒  p ∪ d ~ result(maintain s xs)
+```
+
+A `Reader L spec` proves a separate observation law for each capability.
+An exact membership probe, for example, must answer `p(x)` whenever
+`p ~ s`. The representation theorem alone grants no efficient probe,
+ordered iteration, or access to the original input order.
+
+`together` pairs two layouts over the same logical facts, forking their
+load and maintenance computations. `materialized` maintains a view through
+another layout. Its `View` must map exact batches to exact batches, preserve
+disjointness and distribute over disjoint union. This admits `selection`;
+a many-to-one projection cannot in general reuse this maintenance proof.
+[Layouts](proofs/calculus/Layouts.v) instantiates the interface with a
+duplicate-free row list and an incrementally extended dense bitmap.
+
+### 7. Parallel composition and synchronization
+
+[ForkJoin](proofs/calculus/ForkJoin.v) gives a small-step semantics to
+finite computations reading an immutable snapshot. Tasks are atomic, total
+functions. They produce private values, not writes to a shared accumulator.
+
+- `ready a` is a completed result.
+- `task f` evaluates `f` on the region's immutable input.
+- `fork l r` lets either side step. It joins two completed values in branch order.
+- `await t k` steps `t` until it returns `a`; only then may `k a` run.
+
+`progress` excludes stuck unfinished terms. Every step preserves `result`
+and decreases `ticks` by exactly one. `finishes` constructs a complete
+trace; `completed` proves that **every** complete trace returns that same
+value. Ticks count abstract reductions, not latency or processor work.
+`commit` relates a completed trace to the corresponding exclusive store
+update. The atomic replacement is a semantic boundary, not a proof of a
+particular implementation of atomic memory operations.
+
+[Partition](proofs/calculus/Partition.v) requires the concatenated chunks
+to be a permutation of the scan, counting occurrences. With an independent
+emitter per occurrence, `bag` proves the same output multiset as the
+unpartitioned scan. With a task-local collector preserving only membership,
+`collected` guarantees only support. `admission` still eliminates global
+duplicates and subtracts committed membership to produce an exact fresh
+batch. In particular, per-task deduplication cannot replace admission.
+
+### 8. From a physical load to a least fixed point
+
+[Publication](proofs/calculus/Publication.v) represents one publication
+domain by full layouts, current delta rows and delta layouts. The physical
+image contains no extra logical membership oracle. The producer must prove
+that its physical scan implements the candidate support of a covering
+driver. The schedule then:
+
+1. Evaluates partitions against the same image and joins their results.
+2. Admits fresh rows through a proved membership reader.
+3. Maintains all full layouts and waits for them to finish.
+4. Replaces the delta rows and rebuilds the delta layouts even on an empty
+   batch. Only a completed image may feed another round.
+
+`simulation` relates the physical result to `advance`. `all_runs` proves
+that every completed execution from a valid state represents the least
+fixed point and an empty delta. `from_load` additionally constructs a
+terminating execution from an exact seed batch when the caller proves a
+finite envelope for reference iteration. The bound is the envelope length
+plus one publication. This is a bound on rounds, not worker steps.
+
+[PhysicalExample](proofs/calculus/PhysicalExample.v) instantiates these
+proofs on the nonlinear recursive example with a full bitmap, an even-row
+view, a separate delta index, reordered chunks and an empty chunk. Two
+witnesses emit the same fact. The example checks that it enters the next
+delta once, that the final delta index is cleared, that incomplete and
+repeated scans fail the partition obligation, and that finishing the right
+worker first cannot release a consumer early.
+
+### 9. A typed language for composing compilers
+
+[Pipeline](proofs/calculus/Pipeline.v) connects the preceding judgments.
+The client chooses a specification type `S`. A stage `A` declares an
+artifact type and a relation `A(s,x)` saying that artifact `x` realizes
+specification `s`. Two stages need not share an IR, an implementation
+type, or an equality test. A pass `f : A → B` supplies finite nonempty
+alternatives and proves one obligation:
+
+```text
+for every s and x, A(s,x) ⇒ for every y offered by f(x), B(s,y).
+```
+
+The specification is a parameter of this judgment, not data the compiler
+must pass between stages. There are five structural forms:
+
+- `identity` offers the input unchanged.
+- `invoke f` applies a proved generator. A new generator requires no edit
+  to the grammar, evaluator or soundness proof.
+- `p >>> q` expands every result of `p` through `q`. The intermediate
+  stage must match. Use this when later choices depend on earlier ones.
+- `alternative p q` retains both branches at the same source and target.
+- `fanout p q` takes the product of independent choices about the same
+  source. The pair realizes the specification only if both halves do.
+  This is compiler composition, not a runtime fork.
+
+`Pipeline.sound` proves the obligation for every program. `associative`
+and `distribute_after` preserve the exact ordered tree, a stronger result
+than preserving the set of possible outputs. It preserves positional
+addresses, including the tie order. Other reorderings need separate proofs.
+A pass is total on its artifact type. This calculus has no failed branch
+or general backtracking operator; restrict applicability with input stages
+and proofs rather than emitting a bogus candidate.
+
+[Realization](proofs/calculus/Realization.v) supplies two instantiations.
+`translation` lifts the pure representation-changing compiler with a
+source term as specification. For recursive compilation the specification
+is a candidate driver. A logical expression must generate its support
+from any pointwise agreeing snapshot. A plan combines a proved rewrite,
+two independently chosen membership providers, optional materialization
+and a partition/collector certificate. `synchronize` binds those choices
+to a worker and publication program. Its proof discharges the physical
+simulation premises. `Code` packages the full and delta types with load,
+round and observation operations; it does not carry the search tree.
+
+[Reschedule](proofs/calculus/Reschedule.v) is a separate target-to-target
+pass. A `JoinPolicy` may realize a typed pair differently at each depth if
+it preserves the completed pair in branch order. `transport` relates
+executions across changed traces, not necessarily equal tick counts.
+The example replaces forks with sequential awaits. Load and round
+policies need not be the same.
+
+### 10. Planning, partial decisions and replay
+
+[Decision](proofs/calculus/Decision.v) ranks whole artifacts, carrying
+the winning price up the tree. `recommend` returns the exact address and
+artifact together. `exact_replay` proves that following the address returns
+that artifact, not merely one with equal answers. `complete` restricts the
+tree to a supplied prefix before ranking. `optimal` proves minimality only
+within that subtree. Addresses are relative to one ordered program, not a
+portable plan format. Exhaustive search can still be exponential.
+
+The [executable compiler](proofs/calculus/CompilerExample.v) combines six
+binary decisions: existential fusion or witness materialization, full
+representation, extra filtered view, delta representation, scan schedule
+and join realization. The query-specific fusion law and both storage
+providers are outside the transformation language. The two occurrences
+of `storagePlans` make independent choices.
+
+```coq
+fanout optimize (fanout (fanout fullPlans storagePlans) schedules) >>>
+invoke (@synchronize nat nat C.domain _ _ model (atom request) (atom truth) input output Nat.eq_dec) >>>
+alternative identity (invoke (reschedule sequential sequential))
+```
+
+Inside that module, `plans := enumerate compiler tt` is the common tree.
+`tt` selects the fixed source expression, **not** the input facts.
+
+```coq
+recommend overhead plans
+complete overhead plans [takeRight; takeRight; takeLeft]
+follow plans chosen
+execute c C.domain [0]
+```
+
+The second expression pins the unfused query, row-list full state and
+extra view. The planner chooses the remaining three decisions. The third
+requires an exact path; missing or surplus decisions fail. The last runs
+a selected residual with the seed `[0]`, without invoking the planner.
+`run_correct` proves success and leastness given the envelope, seed and
+driver laws. The deterministic evaluator uses the denotation of each
+worker region, not a parallel runtime.
+
+The example prices only abstract reductions during initialization and
+the first round. It ignores work within a task, so some genuinely different
+implementations tie. It is a test of the planning semantics, not a hardware
+cost model. `from_seed` covers every successfully replayed plan, independent
+of price.
+
+### 11. Symbolic decision binding
+
+[Symbolic](proofs/calculus/Symbolic.v) models named alternatives separately
+from the positional tree interpreter. An environment maps a site to an arm.
+A term returns an artifact and the list of sites it consumed, or fails.
+Generators do not receive the environment. A product concatenates the
+consumed lists. Choice consults one site and resolves only the selected
+subterm. Exact replay requires unique bindings and a permutation between
+the consumed list and the environment's keys; no unused bindings survive.
+
+`reorder_arms`, `nested_congruence`, `parallel_congruence` and `congruence`
+allow changing the order of unique alternatives under enclosing terms.
+`reorder_receipt` handles a different order of the bindings. `residual`
+then proves equality of the selected artifact and its deterministic emitted
+projection. `checked_execution` transfers the execution theorem to any
+exact proposal once the term's local semantic obligations are established.
+Neither arbitrary edits to a named arm nor a collision-resistant hash is
+assumed to prove program equivalence.
+
+The [offline implementation](../pipeline.md#named-choices-and-replay)
+additionally rejects duplicate sites at declaration time and closes partial
+pins over their enclosing choices. The model's exactness theorem concerns
+the resulting complete assignments, not optimality of proposal generation.
+
+**Dependent choices.** `Symbolic.bind` shares the binding environment and
+concatenates consumed sites in execution order. `bind_left`, `bind_right`
+and `bind_assoc` prove the monad laws for `same` (equal resolution, including
+failure and the trace). `bind_then` embeds a deterministic partial pass.
+`exact_bind` splits a complete receipt between a prefix and its value-dependent
+continuation. `bind_rule` composes their local semantic obligations.
+[Search](../../planning/schedule/src/symbolic/search.rs) checks a static
+fragment when reached, rejecting reuse of an active name. Only complete
+paths satisfying the pins are ranked. The laws concern exact resolution,
+not callback side effects, enumeration cost, diagnostics or a proof of
+the Rust interpreter.
+
+### 12. Partial transformations and package boundaries
+
+[Contracts](proofs/calculus/Contracts.v) adds a deterministic partial arrow
+between two `Pipeline.Stage` objects with a common specification type.
+For each specification `s` the package author must establish:
+
+```text
+realizes A s x   prepare s x = Some w   transform x w = Some y
+validate s w y = true
+---------------------------------------------------------------
+realizes B s y
+```
+
+`acceptance` characterizes success in both directions. A witness is local
+to a single arrow. `link_exact` requires an accepted intermediate artifact;
+`reassociate` preserves both success and rejection. `confinement` proves
+that focusing on one component of a product leaves its complement unchanged.
+`scoped_link` permits composing before or after focus. `selected` transports
+the invariant of a named symbolic family across the partial arrow.
+
+The frame theorem assumes a product representation. A shared index, an ABI
+or publication protocol spanning both components also needs a joint check.
+The Rust [contract API](../../planning/schedule/src/contract.rs) implements
+the protocol, not the proof of the displayed implication. A Rust goal
+carries operational context, not the full mathematical specification.
+
+`guard_exact` interprets a postcondition as the partial identity restricted
+to its satisfying artifacts. In particular, `waves::batch[k]` is a producer
+and `waves::max_width[k]` is a check, not a directive to that producer.
+The [package](../../planning/planners/datalog/src/waves.rs) uses an intermediate
+representation of the ordered visits of each synchronous phase. Its relation
+is equality with the concatenation of that phase's waves; admission and
+publication still require the Round checks and DL-WaveCommute.
+
+`alternative_observation` allows a package-private stage `I` on one branch:
+`A → I → B` and `A → B` agree on every observation determined by the common
+specification, when both succeed. It does not equate rejection, cost, or
+generated code. `identical_emission` requires the stronger premise that the
+residuals agree (including rejection) at the deterministic emitter's input.
+Changing the observation, for example making multiplicity visible, requires
+a new proof for that observation.
+
+### 13. Decision intersection and route elaboration
+
+[Elaboration](proofs/calculus/Elaboration.v) also models a linked constant
+environment `Name → option (Σ i, V i)`. A consumer specifies the expected
+sort `i`, a predicate on `V i` and an interpretation producing an arrow
+for each satisfying value. `resolves_exactly` requires both successful
+typed lookup and that predicate. `same_binding` proves invariance under
+renaming or extension preserving the binding. `constant_sound` transports
+the resulting arrow's preservation law. These results assume fully
+qualified names and lawful interpretations. They do not certify the
+Rust resolver, a declaration's claims, or the implementation of a provider.
+The [EDSL](../pipeline.md#identifier-meanings) resolves lexical names before
+checking operation-specific premises. A dynamic use (such as a particular
+keyed read) must also pass the arrow's own checks.
+
+[Elaboration](proofs/calculus/Elaboration.v) interprets a domain value as
+a set of admissible implementations. At each coordinate, the package must
+prove that `meet` denotes intersection. The initial restriction is the first
+assertion; absence of assertions leaves that coordinate unconstrained.
+`solve_exact` characterizes the result by conjunction, `order_independent`
+proves invariance of the denotation under permutation and `conflict`
+excludes any solution after rejection. Equal denotations need not have
+equal concrete representations; deterministic lowering also requires the
+consumer to respect that equivalence.
+
+A route is a list of arrows whose input and output ports are existentially
+packaged. `elaborates_exactly` proves that elaboration yields a typed arrow
+if and only if the declared endpoints and every adjacent port agree.
+The model uses the empty list as the identity for induction; the surface
+language requires at least one operation. `elaboration_sound` transfers the
+arrow law to any accepted result. These statements assume lawful arrows;
+they do not certify Rust's `Any` representation, a package's validators or
+the correctness of the stock backend adaptation.
+
+### 14. Graph ownership
+
+[Graph](proofs/calculus/Graph.v) separates two judgments. A well-typed
+observation preserves the input and adds an independently justified
+result. `diamond_exact` characterizes observing, consuming the original
+representation, then joining the two results. `diamond_sound` derives
+preservation from the three package laws.
+
+The [stock compiler graphs](../pipeline.md#compiler-passes-and-analyses)
+use the smaller `let b = inspect(&x); let y = assemble(x, b); return y;`
+shape. `observe_join_fusion` equates its result to running the inspection
+once and, only on success, passing the original owner and its observation
+to the consumer. This equality includes rejection. It assumes the abstract
+arrows; it does not prove a particular target implementation correct.
+
+The ownership judgment numbers the input and fresh outputs in definition
+order. A borrow requires a live slot and a move spends it. A join checks
+the second slot after spending the first. `at_most_once` excludes double
+moves and `distinct_operands` excludes self-joins of one owner. For a
+closed graph, `closed_graph` proves that consuming the sole remaining
+result accounts for every defined slot exactly once. These proofs concern
+the abstract transitions, not the Rust parser, the absence of aliases
+inside an artifact or scheduling on a GPU.
+
+**Scope.** This semantics models fork/join parallelism with snapshot reads
+and exclusive publication. It does not model arbitrary shared writes,
+inter-worker communication, concurrent reclamation, GPU memory ordering or
+the Rust memory model. It does not translate the production IR or certify
+the macro emitter; neither the production pipeline nor the Rust policy
+interpreter is an instance of these proofs.
+
+### 15. Implementation, constraints and finite search
+
+[Policy.v](proofs/routes/Policy.v) takes a goal `g`, a plan `p` and an
+implementation judgment `implements(g,p)` supplied by the target. The goal
+can include the logical specification and any context needed to check a
+whole plan. A constraint `C` is a predicate, not a generator of plans:
+
+```text
+admissible(g,p)  ⇔  implements(g,p) ∧ C(g,p)
+projects(view,required)(g,p)  ⇔  view(g,p) = required
+original(view,initial)(g,p)   ⇔  view(g,p) = initial(g)
+```
+
+`intersection_spec` combines constraints by conjunction. Conflicting
+equalities on the same projection exclude every plan at that goal.
+`original(join_order);`, `original(valuation);` and `original(execution_model);`
+each compare **one** observation with its original value for that goal.
+If first-read order is a function of the valuation, `original_projection`
+transfers valuation equality to order equality. `order_not_valuation`
+exhibits why the converse need not hold. `replace_original` transfers a
+projected equality to a replacement plan with the same observation, but
+requires separate proofs of implementation and the remaining constraints.
+
+For example, a rule version pairs a source rule with an optional delta
+occurrence. A seed has none. After resolving a name to occurrence `i`
+within the rule, `delta_spec` and `delta_focus` say that a focused
+`join_order(...)` requires equality with the list of first reads of
+reorderable positive atoms only when this version has delta `i`.
+`delta_need_not_be_first` shows that a later read is consistent with the
+focus. `join_order_independent` makes the constraint insensitive to plan
+changes preserving that list. Neither result grants implementability.
+
+**Validation and search.** Given separate Boolean checks deciding the
+implementation judgment and the constraint, `validation_exact` checks a
+plan without consulting proposals or ranking. `validated_exact` retains
+exactly the admissible members of an arbitrary finite proposal list.
+`search_sound` and `search_complete` show that the selector returns an
+admissible member whenever one is supplied. `search_failure` excludes only
+admissible members of **that list**. By `missed_plan`, any admissible plan
+in the face of such failure was omitted and succeeds as a manual singleton.
+`manual_exact` and `reuse_witness` show that the same checks accept a prior
+winner again for the same goal and constraints. Including it alongside
+new proposals guarantees success, not that it wins again.
+
+[Symbolic search](../../planning/schedule/src/symbolic.rs) uses `validate`
+and `select_where` on complete assignments. The implementation first replays
+a typed proposal. A constraint returning false removes that result before
+pricing. A broken binding, failed compiler contract or evaluation error
+aborts rather than being treated as false. The finite-search theorems
+concern successful evaluations, with cost and binding order as the ranking.
+
+`search_optimal` assumes that the goal's Boolean “no worse than” comparison
+is total and transitive. The winner is then no worse than every admissible
+supplied plan. No ordering law is needed for validation, membership or
+failure. There is no claim about omitted plans or prediction accuracy.
+
+**Lowering.** A partial lowering receives the goal and selected plan.
+`lowering_exact` requires both selection and lowering to succeed; failure
+of the latter does not imply search failure. Given a simulation law for
+implemented plans, `lowering_sound` proves target realization and retains
+an admissible source witness. A projected constraint holds on the target
+only under an additional observation-preservation law (`lowering_projection`).
+These are abstract obligations, not a certification of Rust name resolution,
+validators, proposal generation, cost models, lowering or generated code.
+
 ## Consumer findings
 
 | Rule | Status | Code anchor | Invariant at stake | ✓ |

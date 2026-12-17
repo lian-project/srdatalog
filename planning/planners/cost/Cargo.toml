@@ -11,6 +11,7 @@ planner-calibration = ["dep:cq-storage", "cq-storage/planner-calibration", "dep:
 
 [dependencies]
 cq-cost-model.workspace = true
+cq-schedule = { path = "../../schedule" }
 cq-syntax.workspace = true
 cq-evidence.workspace = true
 cq-lang-cq.workspace = true
@@ -34,9 +35,9 @@ serde_json.workspace = true
 
 [dev-dependencies]
 cq-gpu-datalog-core = { path = "../../../backends/gpu/datalog" }
+cq-datalog-storage.workspace = true
 num-bigint = "0.4"
 cq-datalog-stratify.workspace = true
-cq-datalog-storage.workspace = true
 cq-load.workspace = true
 cq-planners.workspace = true
 cq-index-policy.workspace = true

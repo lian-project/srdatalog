@@ -32,13 +32,13 @@
 //! is suitable for trusted workloads, not adversarial keys. Fx types use the
 //! `cq_datalog::rustc_hash` facade reexport. Equality and dedup
 //! semantics remain unchanged; hash iteration order is not an ordering guarantee.
-mod rewrite;
 
 /// Select `fx` or `keyed` hash providers at the checked Storage boundary.
 #[proc_macro]
 pub fn hasher(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
-    cq_stage::rewrite::<cq_lang_datalog_storage::Program>(input.into(), |source, args| {
-        rewrite::storage(source, syn::parse2(args)?)
-    })
+    cq_stage::rewrite::<cq_lang_datalog_storage::Program>(
+        input.into(),
+        cq_datalog_optimizations::hasher,
+    )
     .into()
 }

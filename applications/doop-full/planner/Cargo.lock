@@ -48,6 +48,7 @@ dependencies = [
  "cq-lang-vo",
  "cq-pipeline",
  "cq-planning",
+ "cq-schedule",
  "cq-stage",
  "cq-syntax",
  "proc-macro2",
@@ -456,6 +457,10 @@ dependencies = [
  "quote",
  "syn 2.0.119",
 ]
+
+[[package]]
+name = "cq-schedule"
+version = "0.5.0-alpha.1"
 
 [[package]]
 name = "cq-stage"

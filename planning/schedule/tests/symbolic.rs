@@ -1,0 +1,256 @@
+use cq_schedule::symbolic::{Bindings, Error, Expression, Search};
+use std::cell::Cell;
+
+fn bindings(pairs: &[(&str, &str)]) -> Bindings {
+    pairs.iter().map(|&(k, v)| (k.into(), v.into())).collect()
+}
+
+type Expr<T> = Expression<'static, T, &'static str>;
+fn value<T: Copy + 'static>(x: T) -> Expr<T> {
+    Expression::generate(move || Ok(x))
+}
+fn layout() -> Expr<u32> {
+    Expr::choose(
+        "storage".into(),
+        vec![
+            ("heap".into(), value(20)),
+            (
+                "runs".into(),
+                Expr::choose(
+                    "runs::fanout".into(),
+                    vec![("four".into(), value(4)), ("two".into(), value(2))],
+                )
+                .unwrap(),
+            ),
+        ],
+    )
+    .unwrap()
+}
+fn scans() -> Expr<bool> {
+    Expr::choose(
+        "scan".into(),
+        vec![
+            ("reverse".into(), value(false)),
+            ("forward".into(), value(true)),
+        ],
+    )
+    .unwrap()
+}
+
+#[test]
+fn conditional_product_and_nonprefix_pins() {
+    let p = layout()
+        .pair(scans())
+        .then(|(n, forward)| Ok(if forward { n } else { n * 3 }));
+    let space = p.constrain(Bindings::new()).unwrap();
+    let results: Vec<_> = space
+        .candidates()
+        .map(|b| space.replay(&b).unwrap())
+        .collect();
+    assert_eq!(results, [20, 60, 4, 12, 2, 6]);
+    let pin = bindings(&[("runs::fanout", "two")]);
+    let pinned = layout().pair(scans()).constrain(pin).unwrap();
+    let chosen = pinned
+        .select(pinned.candidates(), |(_, forward)| Ok(*forward))
+        .unwrap();
+    assert_eq!(
+        chosen.0,
+        bindings(&[
+            ("storage", "runs"),
+            ("runs::fanout", "two"),
+            ("scan", "reverse")
+        ])
+    );
+    assert_eq!(chosen.1, (2, false));
+    assert!(
+        pinned
+            .replay(&bindings(&[("storage", "heap"), ("scan", "reverse")]))
+            .is_err()
+    );
+    assert!(
+        layout()
+            .constrain(bindings(&[("storage", "heap"), ("runs::fanout", "four")]))
+            .is_err()
+    );
+}
+
+#[test]
+fn proposals_cannot_skip_validation_or_break_ties_by_order() {
+    let space = layout().constrain(Bindings::new()).unwrap();
+    let all: Vec<_> = space.candidates().collect();
+    let a = space.select(all.iter().cloned(), |_| Ok(1)).unwrap();
+    let b = space.select(all.into_iter().rev(), |_| Ok(1)).unwrap();
+    assert_eq!(a, b);
+    assert_eq!(space.replay(&a.0).unwrap(), a.1);
+    let reordered = Expr::choose(
+        "storage".into(),
+        vec![
+            (
+                "runs".into(),
+                Expr::choose(
+                    "runs::fanout".into(),
+                    vec![("two".into(), value(2)), ("four".into(), value(4))],
+                )
+                .unwrap(),
+            ),
+            ("heap".into(), value(20)),
+        ],
+    )
+    .unwrap()
+    .constrain(Bindings::new())
+    .unwrap();
+    for key in space.candidates() {
+        assert_eq!(reordered.replay(&key), space.replay(&key));
+    }
+    let calls = Cell::new(0);
+    for bad in [
+        Bindings::new(),
+        bindings(&[("storage", "runs")]),
+        bindings(&[("storage", "gone")]),
+        bindings(&[("storage", "heap"), ("runs::fanout", "two")]),
+        bindings(&[("storage", "heap"), ("other", "typo")]),
+    ] {
+        assert!(matches!(
+            space.select([bad], |_| {
+                calls.set(calls.get() + 1);
+                Ok(0)
+            }),
+            Err(Error::Binding(_))
+        ));
+    }
+    assert_eq!(calls.get(), 0);
+    assert!(space.select([], |_| Ok(0)).is_err());
+    assert!(layout().pair(layout()).constrain(Bindings::new()).is_err());
+    assert!(layout().constrain(bindings(&[("absent", "two")])).is_err());
+    assert!(
+        Expr::choose(
+            "k".into(),
+            vec![("a".into(), value(1)), ("a".into(), value(2))]
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn dependent_receipts_are_exact_and_search_is_not_greedy() {
+    let starts = Cell::new(0);
+    let plans = || {
+        layout().bind(|n| {
+            starts.set(starts.get() + 1);
+            if n == 20 {
+                Search::pure(20)
+            } else {
+                Search::from(scans().then(move |forward| Ok(if forward { n * 10 } else { 10 - n })))
+            }
+        })
+    };
+    let mut scored = Vec::new();
+    let (best, cost) = plans()
+        .select(&Bindings::new(), |v| {
+            scored.push(*v);
+            Ok(*v)
+        })
+        .unwrap();
+    assert_eq!(scored, [20, 40, 6, 20, 8]);
+    assert_eq!(starts.get(), 3);
+    assert_eq!(cost, 6);
+    assert_eq!(
+        best,
+        bindings(&[
+            ("storage", "runs"),
+            ("runs::fanout", "four"),
+            ("scan", "reverse")
+        ])
+    );
+    assert_eq!(plans().replay(&best), Ok(cost));
+    assert_eq!(starts.get(), 4);
+    let (pinned, _) = plans()
+        .select(&bindings(&[("scan", "forward")]), |v| Ok(*v))
+        .unwrap();
+    assert_eq!(pinned["runs::fanout"], "two");
+    for receipt in [
+        bindings(&[("storage", "heap"), ("scan", "forward")]),
+        bindings(&[("storage", "runs"), ("runs::fanout", "two")]),
+        bindings(&[("scan", "reverse"), ("runs::fanout", "four")]),
+        bindings(&[("storage", "heap"), ("typo", "two")]),
+    ] {
+        assert!(matches!(plans().replay(&receipt), Err(Error::Binding(_))));
+    }
+    let invalid = bindings(&[("scan", "absent")]);
+    assert!(matches!(
+        plans().select(&invalid, |_| -> Result<u8, _> {
+            panic!("priced a path missing its pin")
+        }),
+        Err(Error::Binding(_))
+    ));
+}
+
+#[test]
+fn binds_preserve_receipts_and_propagate_errors() {
+    fn next(n: u32) -> Search<'static, u32, &'static str> {
+        scans()
+            .then(move |forward| Ok(if forward { n } else { n + 1 }))
+            .into()
+    }
+    fn finish(n: u32) -> Search<'static, u32, &'static str> {
+        Search::lift(if n == 3 {
+            Err("failed check")
+        } else {
+            Ok(n * 10)
+        })
+    }
+    let static_space = layout().pair(scans()).constrain(Bindings::new()).unwrap();
+    for b in static_space.candidates() {
+        let (n, _) = static_space.replay(&b).unwrap();
+        let scan = bindings(&[("scan", &b["scan"])]);
+        assert_eq!(
+            Search::pure(n).bind(next).replay(&scan),
+            next(n).replay(&scan)
+        );
+        let p = || layout().bind(next);
+        assert_eq!(p().bind(Search::pure).replay(&b), p().replay(&b));
+        assert_eq!(
+            p().bind(finish).replay(&b),
+            layout().bind(|n| next(n).bind(finish)).replay(&b)
+        );
+    }
+    assert_eq!(
+        layout()
+            .bind(next)
+            .bind(finish)
+            .select(&Bindings::new(), |n| Ok(*n)),
+        Err(Error::Evaluation("failed check"))
+    );
+    assert!(matches!(
+        layout()
+            .bind(|_| layout().into())
+            .select(&Bindings::new(), |x| Ok(*x)),
+        Err(Error::Binding(_))
+    ));
+    let winner = layout()
+        .bind(next)
+        .select(&Bindings::new(), |_| Ok(0))
+        .unwrap();
+    // The canonical receipt order is independent of depth-first traversal.
+    assert_eq!(winner.0, static_space.candidates().min().unwrap());
+}
+
+#[test]
+fn checked_failures_are_not_discarded_by_ranking() {
+    let plans = layout()
+        .then(|n| if n == 2 { Err("unsupported") } else { Ok(n) })
+        .constrain(Bindings::new())
+        .unwrap();
+    assert_eq!(
+        plans.select(plans.candidates(), |n| Ok(*n)),
+        Err(Error::Evaluation("unsupported"))
+    );
+    let only = plans
+        .select(plans.candidates().take(1), |n| Ok(*n))
+        .unwrap();
+    assert_eq!(only.1, 20);
+    assert_eq!(
+        plans.select([only.0], |_| Err::<u32, _>("missing measurement")),
+        Err(Error::Evaluation("missing measurement"))
+    );
+}

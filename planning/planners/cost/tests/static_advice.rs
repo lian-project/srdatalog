@@ -5,6 +5,9 @@ use cq_evidence::{self as ev, Claim, DatasetEvidence, Fact, Provenance, Rational
 use quote::{ToTokens, quote};
 use std::{path::PathBuf, sync::atomic::{AtomicUsize, Ordering}};
 
+#[path = "support/native.rs"]
+mod native;
+
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
@@ -110,7 +113,7 @@ fn formula_cli_replays_without_a_program_attachment_and_fails_closed_on_stale_so
     std::fs::write(files.0.join("input"), input.to_stored().unwrap()).unwrap();
     std::fs::write(files.0.join("facts"), evidence.canonical_json().unwrap()).unwrap();
     let result = std::process::Command::new(env!("CARGO_BIN_EXE_cq-cost")).current_dir(&files.0)
-        .args(["formula", "--plans", "input", "--evidence", "facts", "--out", "report", "--pipeline", "route"])
+        .args(["plan", "--plans", "input", "--evidence", "facts", "--out", "report", "--pipeline", "route"])
         .output().unwrap();
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
     let formula = std::fs::read_to_string(files.0.join("route")).unwrap();
@@ -127,23 +130,256 @@ fn formula_cli_replays_without_a_program_attachment_and_fails_closed_on_stale_so
 }
  
 #[test]
+fn schedule_restrictions_compose_and_checked_search_replays() {
+    use cost::formula::{self, ExecutionModel, schedule::{self, Library, Statement}};
+    let files = Fixture::new();
+    let facts = evidence(&files);
+    let input = program(&facts);
+    let mut library = Library::standard().unwrap();
+    library.define("from_zero", |_, args| {
+        syn::parse2::<syn::parse::Nothing>(args)?;
+        Ok(Statement::focus(|o| matches!(o, record::Origin::Rule { source_rule: 0, .. })))
+    }).unwrap();
+    assert!(library.define("rule", |_, _| Ok(Statement::focus(|_| false))).is_err());
+    let parse = |s| library.parse(s).unwrap();
+    for invalid in [
+        "rule(Missing) { execution_model(push); }",
+        "recursive { original(valuation); }",
+        "rule(Seed) { delta(Reach@0) { original(valuation); } }",
+        "execution_model(push); rule(Seed) { execution_model(pull); }",
+        "rule(0);", "execution_model(push) { original(valuation); }", "unknown;",
+        "rule(Seed) { recursion(sweep); }", "grain_size(8);", "original(rule);",
+        "original(valuation,join_order);", "original(execution_model); execution_model(push);",
+    ] {
+        assert!(library.compile(&input, invalid).is_err(), "{invalid}");
+    }
+    let free = formula::plan(&input, &facts, None, Default::default()).unwrap();
+    let auto = library.compile(&input, "").unwrap().plan(&input, &facts, None, Default::default()).unwrap();
+    assert_eq!(serde_json::to_vec(&free).unwrap(), serde_json::to_vec(&auto).unwrap());
+    let saved = formula::native::schedule(&input, &auto).unwrap();
+    let replay = |text: &str| library.compile(&input, text)?.plan(&input, &facts, None, Default::default());
+    assert_eq!(replay(&saved).unwrap().pipeline, auto.pipeline);
+    let use_recorded = replay("rule(Seed) { join_order(R, S); execution_model(push); }").unwrap();
+    assert_eq!(use_recorded.report.holes[0].candidates[use_recorded.report.holes[0].selected].plan.order, [0, 1]);
+    assert_eq!(use_recorded.serial[&0].execution_model, ExecutionModel::Push);
+    assert_eq!(replay("rule(Seed) { join_order(S, R); }").unwrap().pipeline, auto.pipeline);
+    for invalid in [
+        "join_order();", "join_order(R, R);", "join_order(R, S@0);",
+        "join_order(R);", "join_order(Unknown, S);", "join_order(R,S); join_order(S,R);",
+        "original(valuation); join_order(S,R);", "join_order(S,R); original(join_order);",
+    ] {
+        assert!(replay(invalid).is_err(), "unexpectedly accepted {invalid}");
+    }
+
+    let projected = replay("original(join_order); original(execution_model);").unwrap();
+    assert_eq!(projected.serial[&0].execution_model, ExecutionModel::Pull);
+    assert_eq!(projected.tuning.join_orders[&0], [0, 1]);
+    let order = parse("rule(Seed) { original(valuation); }");
+    let push = parse("from_zero { execution_model(push); }");
+    let combined = schedule::sequence(vec![push, order.clone()]);
+    let alternatives = [order, combined];
+    let (proof, chosen) = schedule::search(&input, &facts, None, Default::default(), alternatives, |f| {
+        Ok(match f.serial[&0].execution_model { ExecutionModel::Push => 1, ExecutionModel::Pull => 3 })
+    }).unwrap().unwrap();
+    let policy = schedule::check(&input, &proof).unwrap();
+    let replay = policy.plan(&input, &facts, None, Default::default()).unwrap();
+    let manual = library.compile(&input, "seed { original(valuation); execution_model(push); }").unwrap()
+        .plan(&input, &facts, None, Default::default()).unwrap();
+    assert_eq!(chosen.pipeline, replay.pipeline);
+    assert_eq!(chosen.pipeline, manual.pipeline);
+    let recipe: cq_datalog_configuration::DatalogConfiguration = syn::parse_str(&chosen.pipeline).unwrap();
+    let round = cq_datalog_configuration::compile_round(&recipe.resolve_entry(false).unwrap(), input.source.parse().unwrap()).unwrap();
+    assert_eq!(round.holes[0].interface, cq_lang_datalog_round::HoleInterface::Push);
+    assert_eq!(round.storage.incremental.variants[0].order, [0, 1]);
+    let other = export::compile_datalog(&input.source.replace("Seed", "Other"), config()).unwrap();
+    assert!(policy.plan(&other, &facts, None, Default::default()).is_err());
+}
+
+#[test]
+fn schedule_package_linking_is_atomic_and_cannot_rebind_an_export() {
+    use cost::formula::schedule::{Library, Statement, packages};
+    let files = Fixture::new();
+    let facts = evidence(&files);
+    let input = program(&facts);
+    let mut lib = packages::core().unwrap();
+    assert!(lib.parse("execution_model(push);").is_err());
+    lib.install("cpu", packages::serial().unwrap()).unwrap();
+    let mut conflict = packages::serial().unwrap();
+    conflict.define("before", |_, _| Ok(Statement::focus(|_| true))).unwrap();
+    assert!(lib.install("cpu", conflict).is_err());
+    assert!(lib.parse("cpu::before { original(join_order); }").is_err());
+    assert!(lib.compile(&input, "original(cpu::execution_model); cpu::execution_model(push);").is_err());
+    assert!(lib.install("choose", packages::serial().unwrap()).is_err());
+    assert!(lib.install("bad::namespace", packages::serial().unwrap()).is_err());
+    assert!(lib.parse("cpu::execution_model(null);").is_err());
+    let closed = lib.compile(&input, "seed { cpu::execution_model(push); }").unwrap();
+    let stock = Library::standard().unwrap().compile(&input, "seed { execution_model(push); }").unwrap();
+    let plan = |p: &cost::formula::schedule::Schedule| p.plan(&input, &facts, None, Default::default()).unwrap();
+    assert_eq!(plan(&closed).pipeline, plan(&stock).pipeline);
+    // An unqualified argument resolves with its operator, never by
+    // ambient lookup or the serialized enum's spelling.
+    use cost::formula::ExecutionModel;
+    lib.constant("push", ExecutionModel::Pull).unwrap();
+    let mut alt = Library::default();
+    alt.constant("sort", ExecutionModel::Push).unwrap();
+    alt.constant("push", 1_u32).unwrap();
+    lib.install("lab", alt).unwrap();
+    let aliased = lib.compile(&input, "cpu::execution_model(lab::sort);").unwrap();
+    assert_eq!(plan(&aliased).pipeline, plan(&stock).pipeline);
+    assert_eq!(plan(&lib.compile(&input, "cpu::execution_model(push);").unwrap()).pipeline,
+        plan(&stock).pipeline);
+    for invalid in [
+        "cpu::execution_model(lab::push);", "cpu::execution_model(sort);",
+        "cpu::execution_model(cpu::execution_model);", "cpu::execution_model(push, pull);",
+        "cpu::push;", "lab::sort;", "original(cpu::push);",
+        "choose(mode) { valid {} other { cpu::execution_model(lab::push); } }",
+    ] {
+        assert!(lib.strategy(invalid).is_err(), "{invalid}");
+    }
+    assert!(lib.constant("push", ExecutionModel::Push).is_err());
+    assert!(lib.constant("rule", ExecutionModel::Push).is_err());
+    lib.define("other_export", |_, _| Ok(Statement::global::<packages::InputHash>((), "stale".into()))).unwrap();
+    assert!(lib.compile(&input, "other_export;").is_err());
+    assert!(lib.compile(&input, "seed { other_export; }").is_err());
+}
+
+#[test]
+fn schedule_graph_moves_each_owner_once_and_emits_a_typed_backend_artifact() {
+    use cost::formula::schedule::{TargetContext, Decisions, Library};
+    use cq_schedule::contract::{Pass, Observation};
+    use record::ExportError;
+
+    // A private representation and a compact count-prefixed variant index.
+    // Neither the lowering nor the result is a CQ queue.
+    struct Variants(Vec<usize>);
+    struct Index(Vec<u8>);
+    let mut lib = Library::standard().unwrap();
+    lib.analysis("count", |_, args| {
+        syn::parse2::<syn::parse::Nothing>(args)?;
+        Ok(|_: &TargetContext, _: &mut Decisions| Ok(Observation::<Variants, u8, TargetContext, ExportError>::checked(
+            |_, xs| u8::try_from(xs.0.len()).map_err(|_| ExportError("too many variants".into())),
+            |_, xs, &count| if count as usize == xs.0.len() { Ok(()) } else { Err(ExportError("lost variant".into())) },
+        )))
+    }).unwrap();
+    lib.pass("encode", |_, args| {
+        let limit = syn::parse2::<syn::LitInt>(args)?.base10_parse::<usize>()?;
+        Ok(move |_: &TargetContext, _: &mut Decisions| Ok(Pass::<Variants, Vec<u8>, TargetContext, ExportError>::checked(
+            move |_, xs| if xs.0.len() <= limit { Ok(xs.0.len()) } else { Err(ExportError("index overflow".into())) },
+            |xs, _| xs.0.into_iter().map(|i| u8::try_from(i).map_err(|_| ExportError("out of range".into()))).collect(),
+            |_, &n, bytes| if n == bytes.len() { Ok(()) } else { Err(ExportError("lost byte".into())) },
+        )))
+    }).unwrap();
+    lib.binary_pass("pack", |_, args| {
+        syn::parse2::<syn::parse::Nothing>(args)?;
+        Ok(|_: &TargetContext, _: &mut Decisions| Ok(Pass::<(Vec<u8>,u8), Index, TargetContext, ExportError>::checked(
+            |_, (xs, n)| if xs.len() == *n as usize { Ok(*n) } else { Err(ExportError("count mismatch".into())) },
+            |(mut xs, n), _| { xs.insert(0, n); Ok(Index(xs)) },
+            |_, &n, out| if out.0.len() == n as usize + 1 && out.0[0] == n { Ok(()) } else { Err(ExportError("invalid index".into())) },
+        )))
+    }).unwrap();
+    let files = Fixture::new();
+    let facts = evidence(&files);
+    let input = program(&facts);
+    let pins = lib.parse("seed { original(valuation); }").unwrap();
+    let compile = |s: &str| lib.backend::<Variants, Index>(&input, &pins, s);
+    let valid = "graph(x) { let n = count(&x); let data = encode[255](x); let result = pack(data,n); return result; }";
+    let backend = compile(valid).unwrap();
+    let (report, index) = backend.plan_with(&input, &facts, None, Default::default(), |env| {
+        assert_eq!(env.tuning.valuations[&0], input.holes[0].vo_hash);
+        Ok(Variants(env.report.holes.iter().filter_map(|h| match h.origin {
+            record::Origin::Rule { variant, .. } => Some(variant), _ => None,
+        }).collect()))
+    }).unwrap();
+    assert_eq!(report.input_hash, input.input_hash);
+    assert_eq!(index.0, [1,0]);
+    assert!(backend.plan_with(&input, &facts, None, Default::default(), |_| Ok(Variants(vec![256]))).is_err());
+    let other = export::compile_datalog(&input.source.replace("Seed", "Other"), config()).unwrap();
+    assert!(backend.plan_with(&other, &facts, None, Default::default(), |_| panic!("stale input reached lowering")).is_err());
+    let empty = lib.parse("").unwrap();
+    let unpinned = lib.backend::<Variants, Index>(&input, &empty, valid).unwrap();
+    assert!(unpinned.plan_with(&other, &facts, None, Default::default(), |_| panic!("unbound graph")).is_err());
+    assert!(lib.strategy(valid).is_err()); // whole-program goal in a variant scope
+    assert!(lib.backend::<Variants, Vec<u8>>(&input, &pins, valid).is_err());
+    for (invalid, reason) in [
+        (valid.replace("count(&x)", "count(&unknown)"), "undefined"),
+        (valid.replace("let n =", "let x ="), "duplicate"),
+        (valid.replace("pack(data,n)", "pack(data,data)"), "already moved"),
+        (valid.replace("pack(data,n)", "pack(n,data)"), "expects"),
+        (valid.replace("let result", "let late = count(&x); let result"), "already moved"),
+        (valid.replace("let n =", "let extra = count(&x); let n ="), "unconsumed"),
+        (valid.replace("return result", "return data"), "already moved"),
+        (valid.replace("pack(data,n)", "pack(data,n,x)"), "unexpected graph operand"),
+    ] {
+        let err = compile(&invalid).err().unwrap();
+        assert!(err.0.contains(reason), "{invalid}: {err}");
+    }
+    assert!(compile(&valid.replace("count(&x)", "count(x)")).is_err());
+    assert!(compile(&valid.replace("encode[255](x)", "encode[255](&x)")).is_err());
+    assert!(compile(&valid.replace("encode[255](x)", "encode(255)[x]")).is_err());
+    let narrow = compile(&valid.replace("[255]", "[0]")).unwrap();
+    let err = narrow.plan_with(&input, &facts, None, Default::default(), |_| Ok(Variants(vec![0]))).err().unwrap();
+    assert!(err.0.contains("index overflow"));
+    assert!(compile(&valid.replace("let data =", "data =")).is_err());
+}
+
+#[test]
+fn schedule_symbolic_search_checks_conditional_pins_and_replays_a_custom_ranking() {
+    use cost::formula::{ExecutionModel, schedule::{self, Library}};
+    use cq_schedule::symbolic::Bindings;
+    let files = Fixture::new();
+    let facts = evidence(&files);
+    let input = program(&facts);
+    let library = Library::standard().unwrap();
+    let strategy = library.strategy(r#"
+        choose(mode) {
+            auto {}
+            manual {
+                rule(Seed) {
+                    choose(join::order) { recorded { original(valuation); } costed {} }
+                    choose(join::execution_model) { stream { execution_model(push); } iter { execution_model(pull); } }
+                }
+            }
+        }
+    "#).unwrap();
+    let plans = strategy.then(|p| schedule::check(&input, &p))
+        .then(|policy| policy.plan(&input, &facts, None, Default::default()))
+        .constrain(Bindings::from([("join::order".into(), "recorded".into())])).unwrap();
+    // The proposer can change traversal and pricing but cannot supply a PhysicalPlan.
+    let candidates: Vec<_> = plans.candidates().collect();
+    assert_eq!(candidates.len(), 2);
+    let (receipt, winner) = plans.select(candidates.into_iter().rev(), |f| {
+        Ok(match f.serial[&0].execution_model { ExecutionModel::Push => 1, ExecutionModel::Pull => 3 })
+    }).unwrap();
+    assert_eq!(receipt["mode"], "manual");
+    assert_eq!(receipt["join::execution_model"], "stream");
+    let exact = plans.replay(&receipt).unwrap();
+    let direct = library.compile(&input, "rule(Seed) { execution_model(push); original(valuation); }").unwrap()
+        .plan(&input, &facts, None, Default::default()).unwrap();
+    assert_eq!(exact.pipeline, direct.pipeline);
+    assert_eq!(exact.pipeline, winner.pipeline);
+    let conflicting = library.strategy("execution_model(push); choose(other) { bad { execution_model(pull); } ok {} }").unwrap()
+        .then(|p| schedule::check(&input, &p)).constrain(Bindings::new()).unwrap();
+    assert!(conflicting.select(conflicting.candidates(), |_| Ok(0)).is_err());
+}
+
+#[test]
 fn unnamed_rules_can_reorder_and_delivery_is_independent_of_an_order_pin() {
-    use cost::formula::{self, Delivery, HostRates, Price, Tuning, Variant};
+    use cost::formula::{self, ExecutionModel, HostRates, Price, PlanConstraints, RuleConstraints};
     let files = Fixture::new();
     let evidence = evidence(&files);
     let source = program(&evidence).source.replace("Seed :", "");
     let input = export::compile_datalog(&source, config()).unwrap();
-    let mut t = Tuning {
+    let mut t = PlanConstraints {
         input_hash: Some(input.input_hash.clone()),
         host_rates: Some(HostRates {
             pull: Price { startup: 0, per_work: 3 },
             push: Price { startup: 1, per_work: 1 },
         }), ..Default::default()
     };
-    let compile = |t: &Tuning| formula::plan_constrained(&input, &evidence, None, Default::default(), t, |env| env.standard()).unwrap();
+    let compile = |t: &PlanConstraints| formula::plan_constrained(&input, &evidence, None, Default::default(), t, |env| env.standard()).unwrap();
     let free = compile(&t);
     assert_eq!(free.report.holes[0].decision, Decision::Changed);
-    assert_eq!(free.serial[&0].delivery, Delivery::Push);
+    assert_eq!(free.serial[&0].execution_model, ExecutionModel::Push);
     let replay = |text: &str| {
         let program: cq_datalog_configuration::DatalogConfiguration = syn::parse_str(text).unwrap();
         cq_datalog_configuration::compile_round(&program.resolve_entry(false).unwrap(), source.parse().unwrap()).unwrap()
@@ -151,11 +387,11 @@ fn unnamed_rules_can_reorder_and_delivery_is_independent_of_an_order_pin() {
     let result = replay(&free.pipeline);
     assert_eq!(result.holes[0].interface, cq_lang_datalog_round::HoleInterface::Push);
     assert_eq!(result.storage.incremental.variants[0].order, [1, 0]);
-    t.restrict(&input, |_| true, Variant { keep_order: true, ..Default::default() }).unwrap();
+    t.valuations.insert(0, input.holes[0].vo_hash.clone());
     let pinned = compile(&t);
-    assert_eq!(pinned.serial[&0].delivery, Delivery::Push);
+    assert_eq!(pinned.serial[&0].execution_model, ExecutionModel::Push);
     assert_eq!(replay(&pinned.pipeline).storage.incremental.variants[0].order, [0, 1]);
-    assert!(t.restrict(&input, |_| false, Variant::default()).is_err());
+    assert!(t.restrict(&input, |_| false, RuleConstraints::default()).is_err());
 }
 
 #[test]
@@ -954,6 +1190,24 @@ fn a_schedule_the_search_does_not_generate_is_priced_and_replaced() {
     assert_eq!(advised_reads(&report)[..2], ["D", "E"]);
     let parsed: AdviceList = syn::parse_str(&report.advice).unwrap();
     cost::advice::check_datalog_advice(&input, &report, &parsed.0).unwrap();
+
+    // The compiler can realize a third order even when ranking never
+    // proposed it. Repeated Z occurrences must keep their source identity.
+    let lib = cost::formula::schedule::Library::standard().unwrap();
+    let run = |source| lib.compile(&input, source).unwrap().plan(&input, &evidence, None, Default::default()).unwrap();
+    let manual = run("rule(Seed) { join_order(Z@2, D, E, Z@1); }");
+    let requested = [2, 0, 3, 1];
+    assert!(hole.candidates.iter().all(|c| c.plan.order != requested));
+    let choice = &manual.report.holes[0];
+    let selected = &choice.candidates[choice.selected];
+    assert_eq!(selected.plan.order, requested);
+    assert!(!selected.plan.current);
+    assert!(selected.estimate.is_some());
+    let advice: AdviceList = syn::parse_str(&manual.report.advice).unwrap();
+    let round = cost::advice::check_datalog_advice(&input, &manual.report, &advice.0).unwrap();
+    assert_eq!(round.storage.incremental.variants[0].order, requested);
+    let printed = cost::formula::native::schedule(&input, &manual).unwrap();
+    assert_eq!(run(&printed).pipeline, manual.pipeline);
 }
 
 /// RK-Robust: two orders of estimates within the margin are told apart by

@@ -1,0 +1,73 @@
+//! Prepare the tiny CPU dataset for check_schedule_expansion.py with the same
+//! loader and declared row-work policy as the planner's static advice tests.
+use cq_cost_model::record;
+use cq_evidence as ev;
+use cq_load::{
+    stats::{ColumnSpec, DistinctMode, RelationSpec},
+    stats_manifest::{DatasetRequest, REQUEST_SCHEMA, RelationInput},
+    stats_source::SourceOptions,
+};
+use std::{fs, path::Path};
+
+fn main() {
+    let plan = record::from_stored(&fs::read_to_string("unbound.json").unwrap()).unwrap();
+    let request = DatasetRequest {
+        schema: REQUEST_SCHEMA.into(),
+        name: "chain".into(),
+        date: "2026-12-16".into(),
+        formulation: "transitive closure".into(),
+        hash_mode: ev::HASH_MODE.into(),
+        distinct: DistinctMode::Exact,
+        metadata: vec![],
+        relations: vec![RelationInput {
+            relation: RelationSpec {
+                name: "Edge".into(),
+                semantics: ev::RelationSemantics::Set,
+                columns: ["x", "y"]
+                    .map(|name| ColumnSpec {
+                        name: name.into(),
+                        domain: ev::ScalarDomain::SignedInteger,
+                    })
+                    .into(),
+                key_sets: vec![],
+            },
+            path: "Edge.csv".into(),
+            options: SourceOptions::default(),
+            missing_as_empty: false,
+        }],
+    };
+    let mut facts = request.collect(Path::new(".")).unwrap();
+    let price = |id: &str| ev::Fact {
+        id: id.into(),
+        source: ev::Source::Declared,
+        claim: ev::Claim::Equal,
+        value: Some(ev::Rational {
+            numerator: "1".into(),
+            denominator: "1".into(),
+        }),
+        lower: None,
+        upper: None,
+        dataset_hash: facts.dataset.hash.clone(),
+        unit: ev::Unit::DeclaredRowWork,
+        provenance: ev::Provenance {
+            producer: "schedule expansion fixture".into(),
+            method: "declared h=m=1, not measured hardware cost".into(),
+            locator: "schedule_evidence.rs".into(),
+            run: None,
+            artifact_hash: None,
+        },
+    };
+    facts.targets.insert(
+        "cpu".into(),
+        ev::TargetEvidence {
+            configuration_hash: plan.identity.configuration_hash,
+            unit: ev::Unit::DeclaredRowWork,
+            build_per_row_h: price("cpu.h"),
+            merge_per_row_m: price("cpu.m"),
+            index_per_group_g: None,
+            scan_per_row_s: None,
+            partition: None,
+        },
+    );
+    fs::write("facts.json", facts.canonical_json().unwrap()).unwrap();
+}

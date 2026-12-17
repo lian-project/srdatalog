@@ -11,6 +11,7 @@ pub mod estimate;
 pub mod formula;
 pub mod inferred;
 pub mod invariant_bridges;
+mod orders;
 pub mod shared_filters;
 
 fn error(message: impl Into<String>) -> ExportError { ExportError(message.into()) }
@@ -104,7 +105,7 @@ fn analyze_inner(
     space: Space,
     profile: Option<&Profile>,
 ) -> Result<AdviceReport> {
-    solve(input, evidence, target, space, profile, &[], |report, _, _, _| Ok(report))
+    solve(input, evidence, target, space, profile, &Default::default(), |report, _, _, _| Ok(report))
 }
 
 /// Keep the winning valuation, its physical witness and the production
@@ -115,17 +116,26 @@ fn solve<T>(
     target: &str,
     space: Space,
     profile: Option<&Profile>,
-    pins: &[usize],
+    requirements: &orders::Requirements<'_>,
     finish: impl FnOnce(AdviceReport, &cq_cost_model::Proposals<'_>, Option<&round::Program>, Option<&advice::Compiled>) -> Result<T>,
 ) -> Result<T> {
-    with_model(input, evidence, target, space, profile, |model, recorded| {
-        let mut proposals = model.proposals()?;
-        for &at in pins {
-            proposals.excluded[at].keep_order = true;
-        }
-        let (mut report, compiled) = loop {
-            let mut report = proposals.propose()?;
-            advice::record_admission_constraints(input, recorded, &mut report)?;
+    let mut search = requirements.search();
+    let mut valuation = None;
+    let mut finish = Some(finish);
+    loop {
+        let result = with_model(valuation.as_ref().unwrap_or(input), evidence, target, space, profile, |model, recorded| {
+            let mut proposals = model.proposals()?;
+            let (mut report, compiled) = loop {
+                search.restrict(&mut proposals);
+                let mut report = proposals.propose()?;
+                if let Some(program) = recorded {
+                    match search.check(input, program, &mut report)? {
+                        orders::Step::Accepted => (),
+                        orders::Step::Reprice => continue,
+                        orders::Step::Revalue(next) => return Ok(Err(next)),
+                    }
+                }
+                advice::record_admission_constraints(input, recorded, &mut report)?;
             let Some(program) = recorded else { break (report, None) };
             let changed: Vec<usize> = (0..report.holes.len()).filter(|&at| report.holes[at].decision == Decision::Changed).collect();
             let compiled = match advice::compile_report(input, program, &report) {
@@ -137,6 +147,7 @@ fn solve<T>(
                     let mut attributed = false;
                     for (&at, alone) in changed.iter().zip(alone) {
                         if let Err(reason) = alone {
+                            search.reject(at, &reason)?;
                             proposals.excluded[at].rejected = Some(reason);
                             attributed = true;
                         }
@@ -153,16 +164,23 @@ fn solve<T>(
                 let plan = &report.holes[at].candidates[report.holes[at].selected].plan;
                 let missing: Vec<IndexDemand> = plan.demands.iter().filter(|demand| !actual.contains(*demand)).cloned().collect();
                 let Some(first) = missing.first() else { continue };
+                search.reject(at, &format!("missing index {first:?}"))?;
                 gap = true;
                 // Step advice keeps the written atom permutation, from which
                 // Storage derives layouts: a gap there rules out partial reads.
                 if plan.is_atom_order() { proposals.excluded[at].indexes.extend(missing); } else { proposals.excluded[at].partial = Some(first.clone()); }
             }
-            if !gap { break (report, Some(compiled)); }
-        };
-        let (text, validation) = advice::render(input, &report, compiled.as_ref())?;
-        report.advice = text;
-        report.validation = validation;
-        finish(report, &proposals, recorded, compiled.as_ref())
-    })
+                if !gap { break (report, Some(compiled)); }
+            };
+            let (text, validation) = advice::render(input, &report, compiled.as_ref())?;
+            report.advice = text;
+            report.validation = validation;
+            let finish = finish.take().expect("only the accepted solution is lowered");
+            Ok(Ok(finish(report, &proposals, recorded, compiled.as_ref())?))
+        })?;
+        match result {
+            Ok(solution) => return Ok(solution),
+            Err(next) => valuation = Some(next),
+        }
+    }
 }

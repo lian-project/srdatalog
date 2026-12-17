@@ -26,14 +26,14 @@
 //!     storage_rewrites = [cq_datalog_canonical::canonical(ordered), /* realization */];
 //! }
 //! ```
-mod rewrite;
 
 /// Select each unread canonical layout's order among the relation's read
 /// orders (rule DL-CanonicalOrder). The only index kind is `ordered`.
 #[proc_macro]
 pub fn canonical(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
-    cq_stage::rewrite::<cq_lang_datalog_storage::Program>(input.into(), |source, args| {
-        rewrite::storage(source, syn::parse2(args)?)
-    })
+    cq_stage::rewrite::<cq_lang_datalog_storage::Program>(
+        input.into(),
+        cq_datalog_optimizations::canonical,
+    )
     .into()
 }

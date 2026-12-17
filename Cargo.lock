@@ -202,6 +202,7 @@ dependencies = [
  "cq-pipeline",
  "cq-planners",
  "cq-planning",
+ "cq-schedule",
  "cq-sequence-lowering",
  "cq-stage",
  "cq-storage",
@@ -277,17 +278,11 @@ name = "cq-datalog-canonical"
 version = "0.0.0"
 dependencies = [
  "cq-datalog",
- "cq-datalog-incremental",
- "cq-datalog-storage",
- "cq-datalog-stratify",
- "cq-datalog-support",
+ "cq-datalog-optimizations",
  "cq-lang-datalog-storage",
  "cq-stage",
  "cq-storage",
- "cq-syntax",
  "mini-linq",
- "proc-macro2",
- "syn 2.0.119",
 ]
 
 [[package]]
@@ -343,18 +338,11 @@ name = "cq-datalog-hasher"
 version = "0.0.0"
 dependencies = [
  "cq-datalog",
- "cq-datalog-fork",
- "cq-datalog-incremental",
- "cq-datalog-storage",
- "cq-datalog-stratify",
- "cq-datalog-support",
+ "cq-datalog-optimizations",
  "cq-lang-datalog-storage",
  "cq-stage",
  "cq-storage",
  "mini-linq",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
 ]
 
 [[package]]
@@ -398,6 +386,25 @@ dependencies = [
  "proc-macro2",
  "quote",
  "serde_json",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "cq-datalog-optimizations"
+version = "0.0.0"
+dependencies = [
+ "cq-datalog-fork",
+ "cq-datalog-incremental",
+ "cq-datalog-storage",
+ "cq-datalog-stratify",
+ "cq-datalog-support",
+ "cq-datalog-testkit",
+ "cq-lang-datalog-round",
+ "cq-lang-datalog-storage",
+ "cq-stage",
+ "cq-syntax",
+ "proc-macro2",
+ "quote",
  "syn 2.0.119",
 ]
 
@@ -523,16 +530,31 @@ name = "cq-datalog-schedule"
 version = "0.0.0"
 dependencies = [
  "cq-datalog",
- "cq-datalog-fork",
- "cq-datalog-incremental",
- "cq-datalog-storage",
- "cq-datalog-stratify",
+ "cq-datalog-optimizations",
  "cq-datalog-testkit",
  "cq-lang-datalog-round",
- "cq-lang-datalog-storage",
  "cq-stage",
  "cq-storage",
  "mini-linq",
+]
+
+[[package]]
+name = "cq-datalog-schedules"
+version = "0.5.0-alpha.1"
+dependencies = [
+ "cq-cost",
+ "cq-cost-model",
+ "cq-datalog-configuration",
+ "cq-datalog-fork",
+ "cq-datalog-optimizations",
+ "cq-datalog-partition",
+ "cq-datalog-storage",
+ "cq-gpu-datalog-core",
+ "cq-lang-datalog-round",
+ "cq-lang-structures",
+ "cq-schedule",
+ "cq-stage",
+ "cq-structure-selection",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -1071,6 +1093,10 @@ dependencies = [
  "proc-macro2",
  "syn 2.0.119",
 ]
+
+[[package]]
+name = "cq-schedule"
+version = "0.5.0-alpha.1"
 
 [[package]]
 name = "cq-sequence-lowering"

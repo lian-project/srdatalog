@@ -445,6 +445,44 @@ pub fn export_datalog(source: &str, program: &round::Program, plans: &[(cq::Prog
         checked_ir: CheckedIr::Datalog { round: text(program), source_form }, holes, layouts, input_hash: String::new() })
 }
 
+/// Produce a checked valuation environment for explicit orders. Keep the
+/// recorded Round (including the target, layouts and variant identities).
+/// Only Fork knows the CQ spelling; user selectors never see these names.
+pub(crate) fn with_orders(
+    input: &PlannerInput,
+    program: &round::Program,
+    orders: &std::collections::BTreeMap<usize, &[usize]>,
+) -> Result<PlannerInput> {
+    let plans = input.holes.iter().map(|hole| {
+        let Some(order) = orders.get(&hole.id) else { return checked_plan(hole) };
+        let source = &program.holes[hole.id].cq;
+        // map_occurrences preserves source traversal order, even when
+        // normalization introduces clauses or Fork removes view guards.
+        let reads = source.query.body.iter().enumerate().filter_map(|(i, item)| {
+            let cq::BodyItem::Positive { atom } = item else { return None };
+            Some((i, &atom.relation))
+        }).zip(&hole.occurrences).map(|(read, o)| (o.source_path[0], read))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        let selectors = order.iter().map(|position| {
+            let &(i, name) = reads.get(position).ok_or_else(|| ExportError("missing source read".into()))?;
+            let clause = syn::Index::from(i);
+            Ok(quote::quote!(#name @ #clause))
+        }).collect::<Result<Vec<_>>>()?;
+        let mut options: cq_planning::PlanOptions = syn::parse2(quote::quote!(order(#(#selectors),*)))?;
+        options.ordering = hole.ordering_ir.as_deref().map(syn::parse_str).transpose()?;
+        Ok(cq_planning::prefix_valuation(source, &options)?)
+    }).collect::<Result<Vec<_>>>()?;
+    export_datalog(&input.source, program, &plans, input.configuration.clone())
+}
+
+fn checked_plan(hole: &Hole) -> Result<(cq::Program, vo::Program)> {
+    let normal = syn::parse_str(&hole.normalized_cq)?;
+    let valuation = syn::parse::Parser::parse_str(
+        |input: syn::parse::ParseStream| vo::Program::parse(input, &normal), &hole.checked_vo,
+    )?;
+    Ok((normal, valuation))
+}
+
 /// Recheck serialized records against the compiler's complete language contracts.
 pub trait CheckInput {
     fn check(&self) -> Result<()>;
@@ -455,13 +493,7 @@ impl CheckInput for PlannerInput {
     /// Recheck full IR and every projection, without rerunning any producer.
     fn check(&self) -> Result<()> {
         require(self.schema == SCHEMA, "unsupported planner-input version")?;
-        let plans = self.holes.iter().map(|hole| {
-            let normal = syn::parse_str(&hole.normalized_cq)?;
-            let valuation = syn::parse::Parser::parse_str(
-                |input: syn::parse::ParseStream| vo::Program::parse(input, &normal), &hole.checked_vo,
-            )?;
-            Ok((normal, valuation))
-        }).collect::<syn::Result<Vec<_>>>()?;
+        let plans = self.holes.iter().map(checked_plan).collect::<Result<Vec<_>>>()?;
         let expected = match &self.checked_ir {
             CheckedIr::Cq {} => {
                 require(plans.len() == 1, "CQ requires exactly one complete checked VO")?;

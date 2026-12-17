@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use cq_cost::artifacts::publish;
 use std::path::Path;
 
+mod selection;
+
 const USAGE: &str = "cq-cost export --language cq|datalog --source INPUT --compiler-hash sha256:HEX --out plans.json\n  [--target cpu|cpu-par|gpu]                            (default cpu)\n  [--plan-options 'order(...)']                        (CPU CQ compilation only)\n  [--cq NORMAL.cq --vo CHECKED.vo]                      (consumed backend-neutral CQ)\n  [--round CHECKED.round --cq HOLE0.cq --vo HOLE0.vo ...] (consumed target Datalog)\n\nEach consumed valuation requires its separately recorded normalized CQ, in the\nsame hole order. Without checked records, compile the common CPU route once\nusing the production parsers/passes. Non-CPU targets require consumed records.\nCQ VO is backend-neutral; Datalog targets must agree with recorded device,\nbatch and parallel execution facts. No dataset is opened and no cost/advice is\ngenerated. Evidence is the source's separate declared_evidence attachment, not\nplan evidence. The compiler hash is the caller's build identity; retain\ninput_hash and full Identity for later check_against. A self-hash is not\nauthentication.";
 
 type Result<T, E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
@@ -18,7 +20,8 @@ fn run() -> Result<()> {
         println!("{USAGE}\n\ncq-cost check --plans plans.json\ncq-cost advise --plans plans.json --evidence evidence.json --target cpu|cpu-par|gpu --out costs.json --advice orders.dl\n  [--partial-reads rows|distinct]                      (default rows: a sub-atom read visits one frame per row;\n                                                         distinct declares that the adopting target enumerates each key once)\n  [--phased N]                                         (default 1: the most occurrences a candidate reads in phases;\n                                                         0 searches atom orders only)\ncq-cost bound --plans plans.json --evidence evidence.json --out bounds.json\n  Structural upper bounds of every derived Datalog relation from exact input facts; a worst case, not an estimate.");
         println!("cq-cost profile --plans plans.json --evidence evidence.json [--observed observed.json] [--calibrated facts.json] --out profile.json [--into profile0.json]\n  Add one example to a profile: what a completed run produced, beside the structural bounds of the same dataset.\n  --calibrated: the degree facts that run measured (the facts a calibrated run writes); advise --profile carries\n  them to a dataset it holds none of and plans its variable orders from them.\ncq-cost advise ... --profile profile.json\n  Read derived relations the evidence does not bind through estimates: this dataset's structural bound times the\n  profile's median observed/bound ratio. Decisions that rest on an estimate are marked predicted.");
         println!("cq-cost orders --plans plans.json --evidence facts.json [--advice orders.dl] [--requests requests.json]\n  Plan every rule as a variable order from the evidence's degree facts and print the directives production accepts;\n  --requests lists the degree facts planning this program asks for (a calibrated run collects them).");
-        println!("cq-cost formula --plans plans.json --evidence evidence.json [--profile history.json] [--tuning restrictions.json] --out decisions.json --pipeline pipeline.rs\n  Generate a complete Datalog program of passes for the consumed target. Replay with the authored Source.");
+        println!("cq-cost plan --plans plans.json --evidence evidence.json [--profile history.json] [--schedule strategy.dl | --tuning restrictions.json] [--save-schedule selected.dl] --out decisions.json --pipeline pipeline.rs\n  --save-schedule writes editable rule execution plans for --schedule.\n  Replay pipeline.rs with the authored Source.\n  Example schedule: rule(Transitive) {{ delta(Reach@1) {{ execution_model(push); }} }}");
+        println!("  With --schedule: [--bind SITE=ARM ...] [--max-plans N] [--save-selection FILE] [--replay-selection FILE]\n  choose(extend::execution_model) {{ stream {{ execution_model(push); }} pull {{ execution_model(pull); }} }}\n  Exhaustive search is limited to 64 plans by default. Exact replay checks input and pipeline identities.");
         return Ok(());
     }
     if command == "check" {
@@ -36,11 +39,11 @@ fn run() -> Result<()> {
     }
     if command == "compare" { return compare(args); }
     if command == "separate" { return separate(args); }
-    if command == "advise" || command == "formula" { return advise(args, command == "formula"); }
+    if command == "advise" || command == "plan" { return advise(args, command == "plan"); }
     if command == "bound" { return bound(args); }
     if command == "profile" { return profile(args); }
     if command == "orders" { return orders(args); }
-    if command != "export" { return Err(format!("expected export, check, compare, separate, advise, formula, orders, bound or profile\n{USAGE}").into()); }
+    if command != "export" { return Err(format!("expected export, check, compare, separate, advise, plan, orders, bound or profile\n{USAGE}").into()); }
     let mut flags = BTreeMap::new();
     let mut vos = Vec::new();
     let mut cqs = Vec::new();
@@ -160,11 +163,18 @@ fn compare(mut args: impl Iterator<Item = String>) -> Result<()> {
     Ok(())
 }
 
-fn advise(mut args: impl Iterator<Item = String>, formula: bool) -> Result<()> {
+fn advise(mut args: impl Iterator<Item = String>, emit_plan: bool) -> Result<()> {
     let mut flags = BTreeMap::new();
+    let mut pins = BTreeMap::new();
     while let Some(flag) = args.next() {
+        if emit_plan && flag == "--bind" {
+            let value = args.next().ok_or("missing SITE=ARM for --bind")?;
+            let (site, arm) = value.split_once('=').ok_or("--bind requires SITE=ARM")?;
+            selection::bind(&mut pins, site.into(), arm.into())?;
+            continue;
+        }
         if !matches!(flag.as_str(), "--plans" | "--evidence" | "--out" | "--expected-input-hash" | "--partial-reads" | "--phased" | "--profile")
-            && !(if formula { matches!(flag.as_str(), "--pipeline" | "--tuning") } else { matches!(flag.as_str(), "--advice" | "--target") }) {
+            && !(if emit_plan { matches!(flag.as_str(), "--pipeline" | "--tuning" | "--schedule" | "--save-schedule" | "--save-selection" | "--replay-selection" | "--max-plans") } else { matches!(flag.as_str(), "--advice" | "--target") }) {
             return Err(format!("unknown planning option {flag}").into());
         }
         let value = args.next().ok_or_else(|| format!("missing value for {flag}"))?;
@@ -173,6 +183,13 @@ fn advise(mut args: impl Iterator<Item = String>, formula: bool) -> Result<()> {
     let required = |flag: &str| -> Result<&str> {
         flags.get(flag).map(String::as_str).ok_or_else(|| format!("missing {flag}").into())
     };
+    if !flags.contains_key("--schedule") && (!pins.is_empty()
+        || ["--save-selection", "--replay-selection", "--max-plans"].iter().any(|k| flags.contains_key(*k))) {
+        return Err("selection options require --schedule".into());
+    }
+    if flags.contains_key("--replay-selection") && flags.contains_key("--max-plans") {
+        return Err("exact replay does not search; remove --max-plans".into());
+    }
     // analyze establishes the complete compiler-record contract once.
     let input = record::from_stored(&std::fs::read_to_string(required("--plans")?)?)?;
     if flags.get("--expected-input-hash").is_some_and(|hash| hash != &input.input_hash) {
@@ -180,15 +197,21 @@ fn advise(mut args: impl Iterator<Item = String>, formula: bool) -> Result<()> {
     }
     let evidence = cq_evidence::parse_bytes(&std::fs::read(required("--evidence")?)?)?;
     let output = Path::new(required("--out")?);
-    let advice = Path::new(required(if formula { "--pipeline" } else { "--advice" })?);
+    let advice = Path::new(required(if emit_plan { "--pipeline" } else { "--advice" })?);
     let identity = |path: &Path| -> Result<std::path::PathBuf> {
         if path.exists() { return Ok(path.canonicalize()?); }
         let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
         Ok(parent.canonicalize()?.join(path.file_name().ok_or("output must name a file")?))
     };
-    let outputs = [identity(output)?, identity(advice)?];
+    let mut outputs = vec![identity(output)?, identity(advice)?];
     if outputs[0] == outputs[1] { return Err("report and advice need distinct output paths".into()); }
-    for flag in ["--plans", "--evidence", "--profile", "--tuning"] {
+    for flag in ["--save-selection", "--save-schedule"] {
+        let Some(path) = flags.get(flag) else { continue };
+        let path = identity(Path::new(path))?;
+        if outputs.contains(&path) { return Err(format!("{flag} needs a distinct output path").into()); }
+        outputs.push(path);
+    }
+    for flag in ["--plans", "--evidence", "--profile", "--tuning", "--schedule", "--replay-selection"] {
         if flags.contains_key(flag) && outputs.contains(&Path::new(required(flag)?).canonicalize()?) {
             return Err("advice output would overwrite an input".into());
         }
@@ -201,12 +224,26 @@ fn advise(mut args: impl Iterator<Item = String>, formula: bool) -> Result<()> {
     let profile = flags.get("--profile").map(|path| -> Result<cq_cost_model::estimate::Profile> {
         Ok(serde_json::from_slice(&std::fs::read(path)?)?)
     }).transpose()?;
-    if formula {
-        let tuning = match flags.get("--tuning") {
-            Some(path) => serde_json::from_slice(&std::fs::read(path)?)?,
-            None => cost::formula::Tuning::default(),
+    if emit_plan {
+        let result = match (flags.get("--schedule"), flags.get("--tuning")) {
+            (Some(_), Some(_)) => return Err("choose either --schedule or --tuning".into()),
+            (Some(_), None) => {
+                let (result, receipt) = selection::plan(&input, &evidence, profile.as_ref(), space, &flags, pins)?;
+                if let Some(path) = flags.get("--save-selection") {
+                    publish(Path::new(path), &serde_json::to_vec_pretty(&receipt)?)?;
+                }
+                result
+            }
+            (None, Some(path)) => {
+                let tuning = serde_json::from_slice(&std::fs::read(path)?)?;
+                cost::formula::plan_constrained(&input, &evidence, profile.as_ref(), space, &tuning, |env| env.standard())?
+            }
+            (None, None) => cost::formula::plan(&input, &evidence, profile.as_ref(), space)?,
         };
-        let result = cost::formula::plan_constrained(&input, &evidence, profile.as_ref(), space, &tuning, |env| env.standard())?;
+        if let Some(path) = flags.get("--save-schedule") {
+            let source = cost::formula::native::schedule(&input, &result)?;
+            publish(Path::new(path), source.as_bytes())?;
+        }
         publish(output, &serde_json::to_vec_pretty(&result)?)?;
         publish(advice, result.pipeline.as_bytes())?;
         return Ok(());

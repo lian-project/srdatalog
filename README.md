@@ -2,7 +2,7 @@
 <h1 align="center">SRDatalog</h1>
 <p align="center">Compile recursive rules over Rust data. Run them until no new facts appear.</p>
 
-**0.5.0-alpha.1 · Rust** — [Quick start](#quick-start) · [Rust API](#use-it-from-rust) · [Planner](#planner-usage) · [GPU](backends/gpu/README.md) · [Specification](doc/formal/compiler.tex)
+**0.5.0-alpha.1 · Rust** — [Quick start](#quick-start) · [Rust API](#use-it-from-rust) · [Planner](#planner-usage) · [Pipeline DSL](doc/pipeline.md) · [GPU](backends/gpu/README.md) · [Specification](doc/formal/compiler.tex)
 
 SRDatalog is an insert-only Datalog engine. Its compiler checks stratification, builds semi-naive rounds and asks [MiniLinq](https://github.com/lian-project/mini-linq) to compile the relational queries inside each rule. The default backend runs on a single CPU thread. Parallel CPU and experimental CUDA pipelines are explicit choices.
 
@@ -57,13 +57,27 @@ Input declarations bind Rust collections of tuples. The first rule seeds `Reach`
 | Read analysis rules and find runners | [Applications](applications/README.md) · [Query Catalog](https://github.com/lian-project/queries/blob/main/catalog/README.md) |
 | Run CodeQL predicate ports | [Blocks and dominance](applications/codeql-blocks) · [SSA and Stage 1](https://github.com/lian-project/queries/tree/main/codeql) |
 | Inspect compiler contracts | [Source, Strata, Incremental, Storage and Round](frontends/datalog/languages) |
-| Compare execution strategies | [Paired cycle example](backends/parallel/examples/paired_cycle.rs) · [Evaluation harness and paper](https://github.com/lian-project/evaluation) |
+| Compare execution strategies | [Paired cycle example](backends/parallel/examples/paired_cycle.rs) · [Evaluation harness](https://github.com/lian-project/evaluation) |
 
 ## Planner usage
 
 **Just run the query:** use `datalog!` as above. Supply the rules and input tuples, including any starting facts such as `Seed`. The compiler plans the joins and schedules the rounds. Change `edges` or `seeds` between calls without writing `plan(...)`, choosing passes or running a planner command.
 
 **Optimize for a dataset:** use `cq-cost` offline. It generates a pipeline for the whole program, not every possible executable. It does not load raw tuples, run the query or automatically replan when the inputs change. A *seed run* here means a completed example run of the same program, not the `Seed` relation.
+
+**Control compilation directly:** the planner emits the same `pipeline { ... }` language you can write before `struct` in `datalog!`. For example, to prioritize the changing input in recursive rules and stream results into admission, insert this block before `struct Reachability;`:
+
+```rust
+pipeline {
+    incremental = ::cq_datalog::passes::incremental(driver(delta_first););
+    cq = pipeline {
+        print_input = structures;
+        print = ::cq_datalog::passes::print_push;
+    };
+}
+```
+
+The [pipeline DSL guide](doc/pipeline.md) covers every outer and nested phase, rule and delta selectors, per-variant routes, scheduling, target-specific knobs and the Rust API for composing new planner policies.
 
 ### Generate a pipeline from input statistics
 
@@ -82,17 +96,53 @@ For cost-based decisions, use a **matching pair** of `plans.json` and `evidence.
 
 ```sh
 mkdir -p formulas
-"$cost" formula --plans plans.json --evidence evidence.json \
+"$cost" plan --plans plans.json --evidence evidence.json \
   --out formulas/reach.json --pipeline pipeline.rs
 ```
 
-`formula` generates the whole pipeline, including rule orders. No separate advice step is required. To inspect the decisions or list the degree statistics needed for variable ordering:
+`plan` generates the whole pipeline, including rule orders. No separate advice step is required. To inspect the decisions or list the degree statistics needed for variable ordering:
 
 ```sh
 "$cost" advise --plans plans.json --evidence evidence.json --target cpu \
   --out costs.json --advice orders.dl
 "$cost" orders --plans plans.json --evidence evidence.json --requests requests.json
 ```
+
+### Schedule selected rules and let the planner fill the rest
+
+Write a separate `strategy.dl` file. For a recursive rule `Transitive: Reach(*x,*z) :- Reach(x,y), Reach(y,z);`, stream just the version driven by the **second** occurrence:
+
+```text
+rule(Transitive) {
+    delta(Reach@1) { execution_model(push); }
+}
+```
+
+```sh
+"$cost" plan --plans plans.json --evidence evidence.json \
+  --schedule strategy.dl --out formulas/reach.json --pipeline pipeline.rs
+```
+
+`delta(Reach@1)` names the second occurrence of `Reach` in the rule body. `@1` is its zero-based clause index. For a relation that appears only once, write its name alone. `delta` selects **which input supplies new rows**, not which input is read first. `execution_model(push)` sends each result to its consumer; `pull` lets the consumer request the next row.
+
+To **edit a generated plan**, run `plan` with `--save-schedule selected.dl`, then edit the file and pass it back with `--schedule selected.dl`. For example, a rule `Path(x,z) :- Edge(x,y), Reach(y,z)` can specify `join_order(Reach, Edge);`. The planner can check and price a complete positive-atom permutation even when its search did not propose it. Use `original(join_order);` to retain first reads or `original(valuation);` to retain partial reads as well. Delete a constraint to let the planner choose. No compiler passes are required in a query plan. See [scheduling and extending the planner](doc/pipeline.md#offline-schedules).
+
+To let the planner choose between named alternatives, use a `choose` block in `strategy.dl`:
+
+```text
+rule(Transitive) {
+    delta(Reach@0) { choose(reach::left)  { iter { execution_model(pull); } stream { execution_model(push); } } }
+    delta(Reach@1) { choose(reach::right) { iter { execution_model(pull); } stream { execution_model(push); } } }
+}
+```
+
+```sh
+"$cost" plan --plans plans.json --evidence evidence.json --schedule strategy.dl \
+  --bind reach::right=stream --save-selection selection.json \
+  --out formulas/reach.json --pipeline pipeline.rs
+```
+
+Omit `--bind` for both choices to be automatic. Replace `--bind … --save-selection …` with `--replay-selection selection.json` to resolve those same names without searching alternatives again. Reordering arms is safe; a changed input or residual pipeline fails replay. To execute without invoking the planner at all, use `pipeline.rs`. See [selection and scoring](doc/pipeline.md#named-choices-and-replay) before comparing implementations: the default score is a work bound, not elapsed time.
 
 ### Plan from a seed run
 
@@ -101,7 +151,7 @@ Run the same rules on representative data with the `planner-calibration` feature
 ```sh
 "$cost" profile --plans seed/plans.json --evidence seed/evidence.json \
   --calibrated seed/calibration/calibration.facts.json --out profile.json
-"$cost" formula --plans plans.json --evidence evidence.json \
+"$cost" plan --plans plans.json --evidence evidence.json \
   --profile profile.json --out formulas/reach.json --pipeline pipeline.rs
 ```
 
@@ -117,11 +167,11 @@ cq_datalog::with_plan! {
     cq_datalog::datalog() pipeline {}
 ```
 
-Build your application with `CQ_DATALOG_FORMULAS="$PWD/formulas" cargo run`. The slot `reach` selects `reach.json` at compile time. Keep only trusted formula reports in this directory, not `plans.json`, profiles or raw pipeline files. With no matching report, `pipeline {}` uses the defaults. A selected report for the wrong target or source fails compilation. Plain `datalog!` does not look up reports.
+Build your application with `CQ_DATALOG_FORMULAS="$PWD/formulas" cargo run`. The slot `reach` selects `reach.json` at compile time. Keep only trusted formula reports in this directory, not `plans.json`, profiles or raw pipeline files. A matching report **replaces** the entire inline pipeline; without one, `with_plan!` uses the inline fallback. A selected report for the wrong target or source fails compilation. Plain `datalog!` does not look up reports.
 
 ### Tune one decision and compare
 
-Keep the generated pipeline as a baseline. Edit a copy of its **tuning settings**, not the query or emitted pass text. For example, inspect the rule variants with `jq`, then force push delivery for CPU variant `1` while leaving join order to the planner:
+Use the schedule above for source-level tuning. The lower-level `--tuning` JSON interface uses the existing serialized field names and numeric version IDs. For example, force push execution for CPU version `1` while leaving join order to the planner:
 
 ```sh
 jq '.report.holes[].origin | select(.kind == "rule") |
@@ -131,7 +181,7 @@ jq '.report.input_hash as $hash | .tuning |
     formulas/reach.json > tuning.json
 
 mkdir -p tuned
-"$cost" formula --plans plans.json --evidence evidence.json \
+"$cost" plan --plans plans.json --evidence evidence.json \
   --tuning tuning.json --out tuned/reach.json --pipeline tuned.rs
 jq '.serial["1"]' tuned/reach.json
 ```
@@ -140,12 +190,11 @@ Use the `variant` from the first command, not a rule number or array index. If t
 
 | Setting in `variants["1"]` | Effect |
 | --- | --- |
-| `"keep_order": true` | Retain the order recorded in `plans.json`, not the previous optimizer winner |
 | `"delivery": "pull"` or `"push"` | Select how a serial CPU rule delivers rows |
 | `"grain": 64`, `"inline_below": 128` | Set parallel CPU scan grain and inline threshold |
 | `"spread": true`, `"reserve_previous": false` | Control GPU root distribution and reservation from the previous publication |
 
-Remove a pin to let the planner decide again. See the [tuning schema](planning/planners/cost/src/cost/formula/tuning.rs) for all settings.
+Orders are separate from `variants`: `join_orders["1"]` lists zero-based source clause positions; `valuations["1"]` requires the recorded valuation hash. Remove a pin to let the planner decide again. See the [tuning schema](planning/planners/cost/src/cost/formula/tuning.rs) for all settings.
 
 To compare both builds, use identical inputs and execution conditions, verify their answers and record timings in a [campaign](planning/planners/cost/src/cost/formula/feedback.rs). Hash the exact bytes of each candidate file, including any final newline. `compare` reads those measurements; it does not benchmark the candidates. Pass the baseline first:
 
@@ -155,6 +204,8 @@ To compare both builds, use identical inputs and execution conditions, verify th
 ```
 
 ## Where planning happens
+
+To develop a compiler optimization rather than tune a rule, see [scheduling compiler passes](doc/pipeline.md#scheduling-compiler-passes). An offline graph can introduce a private IR and return to the same checked interface. Ordinary queries do not need a graph or a new dependency.
 
 SRDatalog decides which rule variants run, which delta drives them and which layouts survive between rounds. [Fork](frontends/datalog/passes/fork/src/lib.rs) records a separate MiniLinq query and pipeline for each rule variant. A pipeline can select a different relational planner or supply checked order advice for that query only. Conflicting advice is rejected, not silently merged.
 

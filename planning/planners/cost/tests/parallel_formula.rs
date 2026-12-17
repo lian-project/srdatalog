@@ -113,35 +113,50 @@ fn scan_choice_tracks_target_cost_and_one_manual_pin_survives_replay() {
         assert_eq!(large.driver_rows_per_call, Some(256));
         match phase {
             None => {
-                assert_eq!((small.grain, small.inline_below), (64, 64));
+                assert_eq!((small.grain_size, small.sequential_threshold), (64, 64));
                 assert!(large.cost.is_none());
             }
             Some(1) => {
-                assert!(small.grain < 32 && small.inline_below <= 32);
+                assert!(small.grain_size < 32 && small.sequential_threshold <= 32);
                 assert!(small.cost.unwrap() < small.incumbent_cost.unwrap());
             }
             Some(_) => {
-                assert!(large.inline_below > 256);
+                assert!(large.sequential_threshold > 256);
                 assert!(large.cost.unwrap() < large.incumbent_cost.unwrap());
             }
         }
-        let tuned = formula::plan_with(&input, &evidence, None, Default::default(), |env| {
-            let mut a = env.standard()?;
-            assert!(a.tune_parallel_scan(2, Some(8), None).is_err());
-            assert!(a.tune_parallel_scan(0, Some(0), None).is_err());
-            a.tune_parallel_scan(0, Some(8), None)?;
-            assert!(a.tune_parallel_chunks(2, 2).is_err());
-            assert!(a.tune_parallel_chunks(0, 0).is_err());
-            a.tune_parallel_chunks(0, 3)?;
-            Ok(a)
-        }).unwrap();
+        let tune = |id, grain_size, chunks_per_worker| {
+            let mut pins = formula::PlanConstraints { input_hash: Some(input.input_hash.clone()), ..Default::default() };
+            pins.variants.insert(id, formula::RuleConstraints { grain_size, chunks_per_worker, ..Default::default() });
+            formula::plan_constrained(&input, &evidence, None, Default::default(), &pins, |env| env.standard())
+        };
+        assert!(tune(2, Some(8), None).is_err());
+        assert!(tune(0, Some(0), None).is_err());
+        assert!(tune(2, None, Some(2)).is_err());
+        assert!(tune(0, None, Some(0)).is_err());
+        let tuned = tune(0, Some(8), Some(3)).unwrap();
+        let lib = formula::schedule::Library::standard().unwrap();
+        let scheduled = lib.compile(&input, "rule(Small) { grain_size(8); chunks_per_worker(3); }").unwrap()
+            .plan(&input, &evidence, None, Default::default()).unwrap();
+        assert_eq!(scheduled.pipeline, tuned.pipeline);
+        assert_eq!(scheduled.pipeline_hash, tuned.pipeline_hash);
+        assert!(lib.compile(&input, "rule(Small) { chunks_per_worker(2); chunks_per_worker(3); }").is_err());
+        let saved = formula::native::schedule(&input, &scheduled).unwrap();
+        let (compiler, strategy) = formula::native::parse(input.configuration.target, &saved).unwrap();
+        let pins = Default::default();
+        let program = strategy.constrain(pins).unwrap().replay(&Default::default()).unwrap();
+        let restored = formula::schedule::check(&input, &program).unwrap().plan_with(
+            &input, &evidence, None, Default::default(), |env| {
+                compiler.lower(&env.lowering(), formula::native::select(env)?)
+            }).unwrap();
+        assert_eq!(restored.pipeline, tuned.pipeline);
         let program = replay(&plain, &tuned.pipeline);
         assert_eq!(program.certificate.threshold, 64);
         assert_eq!(program.certificate.chunks[0].per_worker, 3);
         assert_eq!(program.certificate.chunks[1].per_worker, large.chunks_per_worker);
         let policies = &program.round.schedule.strata[0].policy;
-        assert_eq!((policies[0].grain, policies[0].inline_below), (Some(8), Some(small.inline_below)));
-        assert_eq!((policies[1].grain, policies[1].inline_below), (Some(large.grain), Some(large.inline_below)));
+        assert_eq!((policies[0].grain, policies[0].inline_below), (Some(8), Some(small.sequential_threshold)));
+        assert_eq!((policies[1].grain, policies[1].inline_below), (Some(large.grain_size), Some(large.sequential_threshold)));
         assert!(tuned.parallel.unwrap().variants[&0].manual);
     }
 }

@@ -53,7 +53,7 @@ pub(super) fn selector(query: &round::cq::Query, authored: Option<&round::cq::Qu
     Ok(OrderAtom { relation: atom.relation.clone(), occurrence: Some(position), columns: None })
 }
 /// The program with DL-Specialize erased, where a rule reads a view.
-fn erased(program: &round::Program) -> Result<Option<strata::Program>> {
+pub(super) fn erased(program: &round::Program) -> Result<Option<strata::Program>> {
     let specialized = &program.storage.incremental.strata;
     Ok(if specialized.source.specialized() { Some(strata::views::erase(specialized)?) } else { None })
 }

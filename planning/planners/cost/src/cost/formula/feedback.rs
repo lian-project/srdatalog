@@ -1,6 +1,7 @@
 //! Compare complete residuals, never a collage of locally fastest operators.
 //! The run log can name candidates by digest but cannot supply Rust code.
-use super::{DatalogConfiguration, PlannerInput, Result, Target, error, passes, round};
+use super::{DatalogConfiguration, PlannerInput, Result, Target, error, round};
+use cq_datalog_configuration::passes;
 use crate::export::CheckInput;
 use cq_cost_model::record::{CheckedIr, DatasetIdentity, SourceForm, check_hash, sha256};
 use cq_stage::route::Choice;

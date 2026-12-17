@@ -7,68 +7,95 @@ use cq_cost_model::{
     estimate::Profile,
     record::{CheckedIr, DatasetIdentity, Origin, PlannerInput, Result, SourceForm, Target},
 };
-use cq_datalog_configuration::{DatalogConfiguration, passes};
+use cq_datalog_configuration::DatalogConfiguration;
 use cq_evidence::DatasetEvidence;
 use cq_pipeline::Configuration;
 use quote::{ToTokens, quote};
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, rc::Rc};
 
 mod device;
+mod emit;
+pub mod native;
 pub mod feedback;
 mod parallel;
+pub mod schedule;
 mod tuning;
-pub use device::{Maintenance, Recursion, Scheduling};
-pub use parallel::Parallel;
-pub use tuning::{Delivery, HostRates, Pool, Price, Serial, Tuning, Variant};
+pub use device::{MergePolicy, Recursion, GpuRulePlan};
+pub use parallel::{ParallelPlan, Scan};
+pub use tuning::{ExecutionModel, HostRates, ExpansionPolicy, Price, SerialPlan, PlanConstraints, RuleConstraints};
 
 #[derive(Serialize)]
-pub struct Formula {
+pub struct PhysicalPlan {
     pub report: AdviceReport,
     /// Replayable named program, without source or an evidence attachment.
     pub pipeline: String,
     pub pipeline_hash: String,
-    pub tuning: Tuning,
-    pub scheduling: BTreeMap<usize, Scheduling>,
-    pub maintenance: BTreeMap<String, Maintenance>,
-    pub parallel: Option<Parallel>,
-    pub serial: BTreeMap<usize, Serial>,
+    pub tuning: PlanConstraints,
+    pub scheduling: BTreeMap<usize, GpuRulePlan>,
+    pub maintenance: BTreeMap<String, MergePolicy>,
+    pub parallel: Option<ParallelPlan>,
+    pub serial: BTreeMap<usize, SerialPlan>,
 }
 
 /// One environment for the whole fork. `recorded` owns the target ABI;
 /// `planned` owns the new demand and order witnesses, not yet device layouts.
-pub struct Environment<'a, 'm> {
+pub struct PlanningContext<'a, 'm> {
     pub input: &'a PlannerInput,
     pub report: &'a AdviceReport,
     pub proposals: &'a Proposals<'m>,
     pub recorded: &'a round::Program,
     pub planned: &'a round::Program,
     pub orders: &'a [cq_datalog_incremental::RulePlan],
-    pub tuning: &'a Tuning,
+    pub tuning: &'a PlanConstraints,
+    // One identity per solution, not per export: two constraint sets can
+    // produce different orders and physical obligations for the same input.
+    solution: Rc<()>,
+}
+
+/// The compiler sees only the source, the recorded ABI and the solved
+/// logical program. Evidence, costs and search constraints stay upstream.
+pub struct LoweringContext<'a> {
+    source: &'a str,
+    target: Target,
+    recorded: &'a round::Program,
+    planned: &'a round::Program,
+    orders: &'a [cq_datalog_incremental::RulePlan],
+    solution: &'a Rc<()>,
+}
+
+impl<'a> LoweringContext<'a> {
+    pub fn source(&self) -> &'a str { self.source }
+    pub fn target(&self) -> Target { self.target }
+    pub fn recorded(&self) -> &'a round::Program { self.recorded }
+    pub fn planned(&self) -> &'a round::Program { self.planned }
+    pub fn orders(&self) -> &'a [cq_datalog_incremental::RulePlan] { self.orders }
 }
 
 /// A composition crate may replace the entire program or individual queues.
 /// Routes are complete CQ programs indexed by Incremental variant, never by
 /// the changing position of a rule among key and view holes.
 #[derive(Default)]
-pub struct Assembly {
+pub struct CodegenPlan {
     pub program: DatalogConfiguration,
     pub routes: BTreeMap<usize, Configuration>,
-    pub scheduling: BTreeMap<usize, Scheduling>,
-    pub maintenance: BTreeMap<String, Maintenance>,
-    pub parallel: Option<Parallel>,
-    pub serial: BTreeMap<usize, Serial>,
+    /// Global device driver request: sweep, rounds, or a per-variant adaptive set.
+    pub sweep: Option<bool>,
+    pub scheduling: BTreeMap<usize, GpuRulePlan>,
+    pub maintenance: BTreeMap<String, MergePolicy>,
+    pub parallel: Option<ParallelPlan>,
+    pub serial: BTreeMap<usize, SerialPlan>,
 }
 
-impl Assembly {
+impl CodegenPlan {
     /// Copy the fallback only on the first edit to this particular branch.
-    pub fn branch(&mut self, variant: usize) -> &mut Configuration {
+    pub fn rule_pipeline(&mut self, variant: usize) -> &mut Configuration {
         self.routes
             .entry(variant)
             .or_insert_with(|| self.program.cq.clone().unwrap_or_default())
     }
 
-    fn residual(mut self, report: AdviceReport, variants: usize, tuning: &Tuning) -> Result<Formula> {
+    fn emit(mut self, report: AdviceReport, variants: usize, tuning: &PlanConstraints) -> Result<PhysicalPlan> {
         if !self.routes.is_empty() {
             let mut entries = Vec::with_capacity(self.routes.len());
             let terminals = self.program.terminals.clone().unwrap_or_default();
@@ -102,7 +129,7 @@ impl Assembly {
         }
         let pipeline = self.program.to_token_stream().to_string();
         syn::parse_str::<DatalogConfiguration>(&pipeline)?.resolve_entry(false)?;
-        Ok(Formula {
+        Ok(PhysicalPlan {
             report,
             pipeline_hash: cq_cost_model::record::sha256(&pipeline),
             tuning: tuning.clone(),
@@ -115,38 +142,31 @@ impl Assembly {
     }
 }
 
-impl Environment<'_, '_> {
-    /// The stock family is just one client of the open composition interface.
-    pub fn standard(&self) -> Result<Assembly> {
-        let mut source: round::incremental::source::Program = syn::parse_str(&self.input.source)?;
-        source.declared_evidence = None;
-        let hash = passes::shared_filter_hash(&source);
-        let inc = &self.recorded.storage.incremental;
-        let mut packet = passes::incremental_packet(inc.driver, self.orders);
-        if !inc.strata.source.invariants.is_empty() {
-            packet.extend(quote!(hoist_invariants;));
+impl PlanningContext<'_, '_> {
+    pub fn lowering(&self) -> LoweringContext<'_> {
+        LoweringContext {
+            source: &self.input.source,
+            target: self.input.configuration.target,
+            recorded: self.recorded,
+            planned: self.planned,
+            orders: self.orders,
+            solution: &self.solution,
         }
-        let mut program = DatalogConfiguration::defaults();
-        program.stratify.as_mut().unwrap().arguments = quote!(source_hash(#hash));
-        program.incremental.as_mut().unwrap().arguments = packet;
-        program.cq = Some(cq_datalog_fork::cq_defaults());
-        let mut assembly = Assembly {
-            program,
-            ..Assembly::default()
-        };
-        match self.input.configuration.target {
-            Target::Gpu => device::assemble(self, &mut assembly)?,
-            Target::CpuPar => {
-                parallel::assemble(self, &mut assembly)?;
-                for (&variant, pin) in &self.tuning.variants {
-                    if pin.grain.is_some() || pin.inline_below.is_some() {
-                        assembly.tune_parallel_scan(variant, pin.grain, pin.inline_below)?;
-                    }
-                }
-            }
-            Target::Cpu => tuning::serial(self, &mut assembly)?,
-        }
-        Ok(assembly)
+    }
+
+    /// A trusted provider may use a private decision type. Only the selector
+    /// receives the planning environment; the lowerer consumes its result.
+    pub fn compose<A>(
+        &self,
+        select: impl FnOnce(&Self) -> Result<A>,
+        lower: impl FnOnce(&LoweringContext<'_>, A) -> Result<CodegenPlan>,
+    ) -> Result<CodegenPlan> {
+        lower(&self.lowering(), select(self)?)
+    }
+
+    pub fn standard(&self) -> Result<CodegenPlan> {
+        let compiler = native::Compiler::standard(self.input.configuration.target)?;
+        self.compose(native::select, |context, selected| compiler.lower(context, selected))
     }
 }
 
@@ -157,9 +177,9 @@ pub fn plan_with(
     evidence: &DatasetEvidence,
     profile: Option<&Profile>,
     space: Space,
-    compose: impl FnOnce(&Environment<'_, '_>) -> Result<Assembly>,
-) -> Result<Formula> {
-    plan_constrained(input, evidence, profile, space, &Tuning::default(), compose)
+    compose: impl FnOnce(&PlanningContext<'_, '_>) -> Result<CodegenPlan>,
+) -> Result<PhysicalPlan> {
+    plan_constrained(input, evidence, profile, space, &PlanConstraints::default(), compose)
 }
 
 /// Constraints restrict the search; they cannot change the input program,
@@ -169,9 +189,28 @@ pub fn plan_constrained(
     evidence: &DatasetEvidence,
     profile: Option<&Profile>,
     space: Space,
-    tuning: &Tuning,
-    compose: impl FnOnce(&Environment<'_, '_>) -> Result<Assembly>,
-) -> Result<Formula> {
+    tuning: &PlanConstraints,
+    compose: impl FnOnce(&PlanningContext<'_, '_>) -> Result<CodegenPlan>,
+) -> Result<PhysicalPlan> {
+    let (report, (assembly, variants)) = with_solution(
+        input, evidence, profile, space, tuning, |env| {
+            Ok((compose(env)?, env.planned.storage.incremental.variants.len()))
+        },
+    )?;
+    assembly.check_constraints(input.configuration.target, tuning)?;
+    assembly.emit(report, variants, tuning)
+}
+
+/// Stock and external residualizers consume exactly one checked solution.
+/// The report remains owned by the planner, not supplied by the backend.
+pub fn with_solution<A>(
+    input: &PlannerInput,
+    evidence: &DatasetEvidence,
+    profile: Option<&Profile>,
+    space: Space,
+    tuning: &PlanConstraints,
+    lower: impl FnOnce(&PlanningContext<'_, '_>) -> Result<A>,
+) -> Result<(AdviceReport, A)> {
     if !matches!(
         input.checked_ir,
         CheckedIr::Datalog {
@@ -197,12 +236,12 @@ pub fn plan_constrained(
         target,
         space,
         profile,
-        &tuning.order_pins(input)?,
+        &tuning.validate(input)?,
         |report, proposals, recorded, compiled| {
             let (Some(recorded), Some((orders, planned))) = (recorded, compiled) else {
                 return Err(error("missing production Datalog compilation"));
             };
-            let assembly = compose(&Environment {
+            let artifact = lower(&PlanningContext {
                 input,
                 report: &report,
                 proposals,
@@ -210,8 +249,9 @@ pub fn plan_constrained(
                 planned,
                 orders,
                 tuning,
+                solution: Rc::new(()),
             })?;
-            assembly.residual(report, planned.storage.incremental.variants.len(), tuning)
+            Ok((report, artifact))
         },
     )
 }
@@ -221,15 +261,15 @@ pub fn plan(
     evidence: &DatasetEvidence,
     profile: Option<&Profile>,
     space: Space,
-) -> Result<Formula> {
-    plan_with(input, evidence, profile, space, |env| env.standard())
+) -> Result<PhysicalPlan> {
+    schedule::Schedule::default().plan(input, evidence, profile, space)
 }
 
 pub fn gpu(
     input: &PlannerInput,
     evidence: &DatasetEvidence,
     profile: Option<&Profile>,
-) -> Result<Formula> {
+) -> Result<PhysicalPlan> {
     if input.configuration.target != Target::Gpu {
         return Err(error("GPU formula requires a consumed GPU record"));
     }

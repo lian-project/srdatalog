@@ -72,8 +72,7 @@ fn planned_source(program: &Program, evidence: &DatasetEvidence) -> String {
     program.source_with(&attachment)
 }
 
-// Exercise the GPU host passes without requiring the CUDA runtime. The
-// canonical-order optimization is a separate proc macro, not a host pass.
+// Exercise the GPU host passes without requiring the CUDA runtime.
 fn device_round(source: &str, program: cq_datalog_configuration::DatalogConfiguration) -> syn::Result<cq_lang_datalog_round::Program> {
     use cq_datalog_configuration::passes;
     let queue = program.resolve_entry(false)?;
@@ -130,7 +129,7 @@ fn gpu_input_with(p: &Program, db: &Database, source_text: impl Fn(String) -> St
 
 #[test]
 fn private_diagonal_requires_both_writers_and_preserves_the_rounds_control() {
-    use cq_cost::cost::formula::{self, Recursion, Tuning, Variant};
+    use cq_cost::cost::formula::{self, Recursion, PlanConstraints, RuleConstraints};
     let (x, y, z) = (Var("x"), Var("y"), Var("z"));
     let p = Program {
         inputs: vec![("E", 2)],
@@ -149,11 +148,19 @@ fn private_diagonal_requires_both_writers_and_preserves_the_rounds_control() {
     let replay = device_round(&plain, syn::parse_str(&plan.pipeline).unwrap()).unwrap();
     let cycle = cq_lang_datalog_round::cycle::recognize(&replay, 0).unwrap();
     assert_eq!(plan.scheduling[&cycle.variant].recursion, Some(Recursion::CycleMembers));
+    let saved = formula::native::schedule(&input, &plan).unwrap();
+    let (compiler, strategy) = formula::native::parse(input.configuration.target, &saved).unwrap();
+    let program = strategy.constrain(Default::default()).unwrap().replay(&Default::default()).unwrap();
+    let restored = formula::schedule::check(&input, &program).unwrap().plan_with(
+        &input, &evidence, None, Default::default(), |env| {
+            compiler.lower(&env.lowering(), formula::native::select(env)?)
+        }).unwrap();
+    assert_eq!(restored.pipeline, plan.pipeline);
     for pin in [None, Some(0), Some(1)] {
-        let mut tuning = Tuning { input_hash: Some(input.input_hash.clone()), ..Default::default() };
+        let mut tuning = PlanConstraints { input_hash: Some(input.input_hash.clone()), ..Default::default() };
         match pin {
             None => tuning.sweep = Some(false),
-            Some(v) => { tuning.variants.insert(v, Variant { split: Some(true), ..Default::default() }); }
+            Some(v) => { tuning.variants.insert(v, RuleConstraints { split_levels: Some(true), ..Default::default() }); }
         }
         let fallback = formula::plan_constrained(&input, &evidence, None, Default::default(), &tuning, |env| env.standard()).unwrap();
         assert_eq!(fallback.scheduling[&cycle.variant].recursion, Some(Recursion::Rounds));
@@ -163,7 +170,7 @@ fn private_diagonal_requires_both_writers_and_preserves_the_rounds_control() {
 
 #[test]
 fn guarded_step_can_be_pinned_without_changing_its_seed_or_expansion_policy() {
-    use cq_cost::cost::formula::{self, Recursion, Tuning};
+    use cq_cost::cost::formula::{self, Recursion, PlanConstraints};
     let mut p = program();
     p.rules[1] = rule(atom("R", &[Var("a"), Var("c")]), &[
         atom("R", &[Var("a"), Var("b")]),
@@ -178,11 +185,11 @@ fn guarded_step_can_be_pinned_without_changing_its_seed_or_expansion_policy() {
     let (input, evidence, plain) = gpu_input(&p, &db);
     let mut hashes = std::collections::BTreeSet::new();
     for (pin, expected) in [(None, Recursion::Adaptive), (Some(false), Recursion::Rounds), (Some(true), Recursion::Sweep)] {
-        let tuning = Tuning { sweep: pin, input_hash: Some(input.input_hash.clone()), ..Default::default() };
+        let tuning = PlanConstraints { sweep: pin, input_hash: Some(input.input_hash.clone()), ..Default::default() };
         let plan = formula::plan_constrained(&input, &evidence, None, Default::default(), &tuning, |env| env.standard()).unwrap();
         assert_eq!(plan.scheduling[&0].recursion, None);
         assert_eq!(plan.scheduling[&1].recursion, Some(expected));
-        assert_eq!(plan.scheduling[&1].pool, formula::Pool::Private);
+        assert_eq!(plan.scheduling[&1].expansion_pool, formula::ExpansionPolicy::Private);
         assert!(hashes.insert(plan.pipeline_hash));
         let replay = device_round(&plain, syn::parse_str(&plan.pipeline).unwrap()).unwrap();
         let shape = cq_lang_datalog_round::propagation::recognize(&replay, 0).unwrap();
@@ -225,29 +232,29 @@ fn gpu_formula_replays_per_variant_ownership_and_seed_history() {
     assert_eq!(replay.storage.device.unwrap().relations[p.index("R")].ratio, Some(2));
     for h in &warm.report.holes {
         let Origin::Rule { seed, variant, .. } = h.origin else { continue };
-        assert_eq!(warm.scheduling[&variant].reserve_previous, !seed);
+        assert_eq!(warm.scheduling[&variant].reserve_previous_output, !seed);
         let path = &replay.holes[h.hole].pipeline.passes;
         assert_eq!(path.iter().any(|pass| pass.path.segments.last().unwrap().ident == "output"), !seed);
     }
     let extra = formula::plan_with(&input, &evidence, None, Default::default(), |env| {
         let mut a = env.standard()?;
-        a.branch(0).physical.push(syn::parse_quote!(::stacked_ir::enter));
-        a.branch(0).physical.push(syn::parse_quote!(::stacked_ir::leave));
+        a.rule_pipeline(0).physical.push(syn::parse_quote!(::stacked_ir::enter));
+        a.rule_pipeline(0).physical.push(syn::parse_quote!(::stacked_ir::leave));
         Ok(a)
     }).unwrap();
     let replay = device_round(&plain, syn::parse_str(&extra.pipeline).unwrap()).unwrap();
     let mut owners = replay.holes.iter().map(|hole| hole.binding.unwrap()).collect::<Vec<_>>();
     owners.sort();
     assert_eq!(owners, [5, 7]);
-    use formula::{Pool, Tuning, Variant};
-    let mut pins = Tuning::default();
+    use formula::{ExpansionPolicy, PlanConstraints, RuleConstraints};
+    let mut pins = PlanConstraints::default();
     let step = |o: &Origin| matches!(o, Origin::Rule { seed: false, .. });
-    pins.restrict(&input, step, Variant { pool: Some(Pool::Frontier(3)), ..Default::default() }).unwrap();
-    pins.restrict(&input, step, Variant { split: Some(true), ..Default::default() }).unwrap();
-    assert!(pins.restrict(&input, |_| true, Variant { pool: Some(Pool::Shared), ..Default::default() }).is_err());
+    pins.restrict(&input, step, RuleConstraints { expansion_pool: Some(ExpansionPolicy::Frontier(3)), ..Default::default() }).unwrap();
+    pins.restrict(&input, step, RuleConstraints { split_levels: Some(true), ..Default::default() }).unwrap();
+    assert!(pins.restrict(&input, |_| true, RuleConstraints { expansion_pool: Some(ExpansionPolicy::Shared), ..Default::default() }).is_err());
     assert!(!pins.variants.contains_key(&0));
     pins.ratios.insert("R".into(), 4);
-    let tuned = |t: &Tuning| formula::plan_constrained(&input, &evidence, None, Default::default(), t, |env| {
+    let tuned = |t: &PlanConstraints| formula::plan_constrained(&input, &evidence, None, Default::default(), t, |env| {
         let mut assembly = env.standard()?;
         assembly.on_rules(env, step, |_, route| {
             route.physical.push(syn::parse_quote!(::stacked_ir::enter));
@@ -256,15 +263,56 @@ fn gpu_formula_replays_per_variant_ownership_and_seed_history() {
         Ok(assembly)
     });
     let chosen = tuned(&pins).unwrap();
-    assert_eq!(chosen.scheduling[&1].pool, Pool::Frontier(3));
-    assert!(chosen.scheduling[&1].split && chosen.scheduling[&1].spread);
+    let mut library = formula::schedule::packages::core().unwrap();
+    library.install("", formula::schedule::packages::device().unwrap()).unwrap();
+    let (entry, exit) = stacked_ir().unwrap();
+    library.install("stacked", entry).unwrap();
+    library.install("emit", exit).unwrap();
+    let chain = "pipeline { stacked::enter; emit::leave; }";
+    let program = format!("size_ratio(R, 4); recursive {{ frontier_passes(3); split_levels(true); {chain} stacked::budget(2,4); stacked::budget(1,2); }}");
+    let manual = library.compile(&input, &program).unwrap();
+    let scheduled = manual.plan(&input, &evidence, None, Default::default()).unwrap();
+    assert_eq!(chosen.pipeline, scheduled.pipeline);
+    assert_eq!(chosen.pipeline_hash, scheduled.pipeline_hash);
+    assert!(library.compile(&input, "seed { reserve_previous_output(true); }").is_err());
+    assert!(library.compile(&input, "size_ratio(R, 4); size_ratio(R, 2);").is_err());
+    assert!(library.compile(&input, "recursive { size_ratio(R, 4); }").is_err());
+    assert!(library.compile(&input, "recursion(sweep); recursion(rounds);").is_err());
+    let repeated = format!("recursive {{ stacked::budget(2,2); {chain} {chain} }}");
+    assert!(library.compile(&input, &repeated).unwrap()
+        .plan(&input, &evidence, None, Default::default()).err().unwrap().0.contains("already lowered"));
+    for invalid in [
+        "pipeline {}", "stacked::enter;", "pipeline { split_levels(true); }",
+        "pipeline { emit::leave; }", "pipeline { stacked::enter; }",
+        "pipeline { stacked::enter; stacked::enter; emit::leave; }",
+        "choose(x) { good {} bad { pipeline { stacked::enter; } } }",
+    ] {
+        assert!(library.strategy(invalid).is_err(), "{invalid}");
+    }
+    for (program, diagnostic) in [
+        (format!("recursive {{ {chain} }}"), "missing budget"),
+        (format!("recursive {{ {chain} stacked::budget(3,4); stacked::budget(1,2); }}"), "disjoint"),
+        (format!("stacked::budget(1,3); recursive {{ {chain} }}"), "unconsumed"),
+        (format!("recursive {{ stacked::budget(2,3); stacked::budget(3,4); {chain} }}"), "outside budget"),
+    ] {
+        let err = library.compile(&input, &program).err().unwrap();
+        assert!(err.0.contains(diagnostic), "{program}: {err}");
+    }
+    let named = "graph(q) { let entered = stacked::enter(q); let out = emit::leave(entered); return out; }";
+    let reordered = format!("size_ratio(R,4); recursive {{ stacked::budget(1,2); frontier_passes(3); stacked::budget(2,4); {named} split_levels(true); }}");
+    let direct = library.compile(&input, &reordered).unwrap()
+        .plan(&input, &evidence, None, Default::default()).unwrap();
+    assert_eq!(direct.pipeline, scheduled.pipeline);
+    assert!(library.compile(&input, "recursive { frontier_passes(3); expansion_pool(private); }").is_err());
+    assert_eq!(chosen.scheduling[&1].expansion_pool, ExpansionPolicy::Frontier(3));
+    assert!(chosen.scheduling[&1].split_levels && chosen.scheduling[&1].distribute_roots);
     let replay = device_round(&plain, syn::parse_str(&chosen.pipeline).unwrap()).unwrap();
     assert_eq!(replay.storage.device.unwrap().relations[p.index("R")].ratio, Some(4));
     assert_eq!(replay.holes[1].binding, Some(7));
-    pins.variants.get_mut(&1).unwrap().spread = Some(false);
+    pins.variants.get_mut(&1).unwrap().distribute_roots = Some(false);
     assert!(tuned(&pins).is_err());
-    pins.variants.get_mut(&1).unwrap().spread = None;
-    pins.variants.get_mut(&1).unwrap().pool = Some(Pool::Frontier(1));
+    pins.variants.get_mut(&1).unwrap().distribute_roots = None;
+    pins.variants.get_mut(&1).unwrap().expansion_pool = Some(ExpansionPolicy::Frontier(1));
     assert!(tuned(&pins).is_err());
     pins.variants.clear();
     pins.ratios.insert("E".into(), 8);
@@ -272,6 +320,86 @@ fn gpu_formula_replays_per_variant_ownership_and_seed_history() {
     let measured = with_statistics(&input, evidence, &history);
     let selected = formula::gpu(&input, &measured, None).unwrap();
     device_round(&plain, syn::parse_str(&selected.pipeline).unwrap()).unwrap();
+}
+
+// The only owner of this intermediate representation is this external
+// package. The first pass cannot be used as a complete route transformation.
+fn stacked_ir() -> record::Result<(cq_cost::cost::formula::schedule::Library, cq_cost::cost::formula::schedule::Library)> {
+    use cq_cost::cost::formula::schedule::{Decisions, Domain, Library, RuleContext, Statement};
+    use cq_pipeline::Configuration as Queue;
+    use cq_schedule::contract::Pass;
+    use record::ExportError;
+
+    struct Entered(Queue);
+    enum Budget {}
+    impl Domain for Budget {
+        type Key = usize;
+        type Value = (usize, usize);
+        fn meet(a: &Self::Value, b: Self::Value) -> record::Result<Self::Value> {
+            let range = (a.0.max(b.0), a.1.min(b.1));
+            if range.0 > range.1 { return Err(ExportError("disjoint budgets".into())); }
+            Ok(range)
+        }
+    }
+    let mut entry = Library::default();
+    entry.define("budget", |_, args| {
+        use syn::parse::Parser;
+        let parse = |p: syn::parse::ParseStream| {
+            let lo = p.parse::<syn::LitInt>()?.base10_parse::<usize>()?;
+            p.parse::<syn::Token![,]>()?;
+            let hi = p.parse::<syn::LitInt>()?.base10_parse::<usize>()?;
+            Ok((lo, hi))
+        };
+        let (lo, hi) = parse.parse2(args)?;
+        if lo > hi { return Err(ExportError("empty budget".into())); }
+        Ok(Statement::constrain::<Budget>((lo, hi)))
+    })?;
+    entry.pass("enter", |_, args| {
+        syn::parse2::<syn::parse::Nothing>(args)?;
+        Ok(|goal: &RuleContext, decisions: &mut Decisions| {
+            let &(lo, hi) = decisions.read::<Budget>(&goal.variant)
+                .ok_or_else(|| ExportError("missing budget".into()))?;
+            if !(lo..=hi).contains(&2) { return Err(ExportError("outside budget".into())); }
+            Ok(Pass::<Queue, Entered, RuleContext, ExportError>::checked(
+            |goal, q| {
+                if goal.target != Target::Gpu { return Err(ExportError("expected GPU route".into())); }
+                if q.physical.iter().any(|p| p.path == syn::parse_quote!(::stacked_ir::enter)) {
+                    return Err(ExportError("already lowered".into()));
+                }
+                Ok(q.physical.len())
+            },
+            |mut q, _| {
+                q.physical.push(syn::parse_quote!(::stacked_ir::enter));
+                Ok(Entered(q))
+            },
+            |_, &at, out| {
+                if out.0.physical.get(at).is_none_or(|p| p.path != syn::parse_quote!(::stacked_ir::enter)) {
+                    return Err(ExportError("expected entry into stacked IR".into()));
+                }
+                Ok(())
+            },
+            ))
+        })
+    })?;
+    let mut exit = Library::default();
+    exit.pass("leave", |_, args| {
+        syn::parse2::<syn::parse::Nothing>(args)?;
+        Ok(|_: &RuleContext, _: &mut Decisions| Ok(Pass::<Entered, Queue, RuleContext, ExportError>::checked(
+            |_, entered| entered.0.physical.len().checked_sub(1).ok_or_else(|| ExportError("missing entry".into())),
+            |Entered(mut q), _| {
+                q.physical.push(syn::parse_quote!(::stacked_ir::leave));
+                Ok(q)
+            },
+            |_, &at, q| {
+                let [first, last] = &q.physical[at..] else { return Err(ExportError("unbalanced stack".into())) };
+                if first.path != syn::parse_quote!(::stacked_ir::enter) || last.path != syn::parse_quote!(::stacked_ir::leave) {
+                    return Err(ExportError("wrong stack boundaries".into()));
+                }
+                Ok(())
+            },
+        )))
+    })?;
+    Ok((entry, exit))
 }
 
 /// The degree facts and degree sequences the planner asks for, exact over
