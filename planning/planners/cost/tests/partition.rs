@@ -82,7 +82,7 @@ fn device_round(source: &str, program: cq_datalog_configuration::DatalogConfigur
     let strata = passes::specialize(&strata, args())?;
     let inc = passes::incremental(&strata, args())?;
     let storage = cq_datalog_storage::compile_with(&inc, args())?;
-    let _canonical = args();
+    let storage = cq_datalog_optimizations::canonical(&storage, args())?;
     let device = cq_gpu_datalog_core::storage::compile_with(&storage, args())?;
     let round = cq_datalog_fork::compile_with(&device, args())?;
     cq_gpu_datalog_core::bindings::compile_with(&round, args())
@@ -93,6 +93,13 @@ fn gpu_input(p: &Program, db: &Database) -> (PlannerInput, DatasetEvidence, Stri
 }
 
 fn gpu_input_with(p: &Program, db: &Database, source_text: impl Fn(String) -> String) -> (PlannerInput, DatasetEvidence, String) {
+    gpu_fixture(p, db, source_text, |_| {})
+}
+
+fn gpu_fixture(
+    p: &Program, db: &Database, source_text: impl Fn(String) -> String,
+    configure: impl FnOnce(&mut cq_datalog_configuration::DatalogConfiguration),
+) -> (PlannerInput, DatasetEvidence, String) {
     use cq_datalog_configuration::DatalogConfiguration;
     let mut evidence = profiled(p, db);
     let config = Configuration { target: Target::Gpu, ..config() };
@@ -101,7 +108,7 @@ fn gpu_input_with(p: &Program, db: &Database, source_text: impl Fn(String) -> St
     evidence.targets.insert("gpu".into(), target);
     let source = source_text(planned_source(p, &evidence));
     let plain = source_text(p.source());
-    let seed: DatalogConfiguration = syn::parse_quote!(pipeline {
+    let mut seed: DatalogConfiguration = syn::parse_quote!(pipeline {
         incremental = ::cq_datalog::passes::incremental(driver(delta_first););
         storage_rewrites = [::cq_datalog_canonical::canonical(ordered), ::cq_gpu_datalog::device_storage(ratio(8))];
         cq = pipeline {
@@ -117,6 +124,7 @@ fn gpu_input_with(p: &Program, db: &Database, source_text: impl Fn(String) -> St
         round = [::cq_gpu_datalog::bind_round(binding = 5, head_cursor)];
         print = ::cq_gpu_datalog::print_rounds;
     });
+    configure(&mut seed);
     let round = device_round(&source, seed).unwrap();
     let plans = round.holes.iter().map(|hole| {
         let queue = hole.invocation_pipeline().unwrap();
@@ -125,6 +133,35 @@ fn gpu_input_with(p: &Program, db: &Database, source_text: impl Fn(String) -> St
     }).collect::<Vec<_>>();
     let input = export::export_datalog(&source, &round, &plans, config).unwrap();
     (input, evidence, plain)
+}
+
+#[cfg(feature = "device-replay")]
+#[test]
+fn joint_gpu_replays_only_stock_settings() {
+    use cq_cost::selection::{self, Mode};
+    use cq_schedule::symbolic::Search;
+    let p = program();
+    let db = Database::from([
+        ("Base", Rows::from([vec![0, 1]])),
+        ("E", Rows::from([vec![1, 2]])),
+        ("F", Rows::from([vec![2, 3]])),
+    ]);
+    let plan = |input, evidence: &DatasetEvidence| selection::plan_exports(
+        Target::Gpu, Search::pure(input), evidence, None, Default::default(), "",
+        Default::default(), Mode::Search { limit: 1 },
+    );
+    let (input, evidence, plain) = gpu_input(&p, &db);
+    let (selected, _) = plan(input, &evidence).unwrap();
+    let replay = device_round(&plain, syn::parse_str(&selected.pipeline).unwrap()).unwrap();
+    assert_eq!(replay.storage.device.unwrap().ratio, 8);
+
+    // Still a checked batch Round, but its incumbent already requests a
+    // non-default root placement that stock replay would silently discard.
+    let (changed, evidence, _) = gpu_fixture(&p, &db, |s| s.replace("i64", "i32"), |seed| {
+        seed.cq.as_mut().unwrap().decompose.push(syn::parse_quote!(::cq_gpu_sequence::roots(spread)));
+    });
+    let failure = plan(changed, &evidence).err().expect("accepted changed GPU route");
+    assert!(failure.to_string().contains("incumbent"), "{failure}");
 }
 
 #[test]

@@ -254,6 +254,7 @@ dependencies = [
  "cq-datalog-configuration",
  "cq-datalog-fork",
  "cq-datalog-incremental",
+ "cq-datalog-optimizations",
  "cq-datalog-partition",
  "cq-evidence",
  "cq-lang-cq",
@@ -263,6 +264,7 @@ dependencies = [
  "cq-pipeline",
  "cq-planning",
  "cq-schedule",
+ "cq-schedule-graph",
  "cq-stage",
  "cq-syntax",
  "proc-macro2",
@@ -1048,6 +1050,15 @@ dependencies = [
 [[package]]
 name = "cq-schedule"
 version = "0.5.0-alpha.1"
+
+[[package]]
+name = "cq-schedule-graph"
+version = "0.5.0-alpha.1"
+dependencies = [
+ "cq-schedule",
+ "proc-macro2",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "cq-sequence-lowering"

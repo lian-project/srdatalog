@@ -3,6 +3,98 @@
 //! postcondition succeeds. The extension supplies the semantic argument
 //! that success implies preservation; Rust only enforces the protocol.
 
+use crate::symbolic::Search;
+use std::rc::Rc;
+
+/// A dependent family of checked lowerings. Only `A`, `B`, the goal and
+/// error type cross the package boundary. Neither the private IR nor the
+/// property witness has to be serializable, comparable, or cloneable.
+///
+/// `Optimization.v`: the provider must justify that successful analysis
+/// establishes the intermediate representation relation, and that the
+/// final check implies the same specification and the promised properties.
+/// These obligations are semantic; Rust enforces the order of checks.
+pub struct Optimization<A, B, S, E>(Box<dyn Fn(&S, A) -> Search<'static, B, E>>);
+
+impl<A: 'static, B: 'static, S: Copy + 'static, E: std::fmt::Display + 'static>
+    Optimization<A, B, S, E>
+{
+    /// Capture facts before moving the input. Generate a finite computation
+    /// over private IRs. For each reached alternative derive its properties,
+    /// lower it once, and check the actual output against those properties.
+    /// The callbacks must be deterministic for replay.
+    pub fn checked<W: 'static, I: 'static, P: 'static>(
+        prepare: impl Fn(&S, &A) -> Result<W, E> + 'static,
+        generate: impl Fn(&S, A, &W) -> Search<'static, I, E> + 'static,
+        analyze: impl Fn(&S, &W, &I) -> Result<P, E> + 'static,
+        lower: impl Fn(I, &P) -> Result<B, E> + 'static,
+        validate: impl Fn(&S, &W, &P, &B) -> Result<(), E> + 'static,
+    ) -> Self {
+        Self::staged(
+            move |goal, input| {
+                let witness = prepare(goal, &input)?;
+                Ok((generate(goal, input, &witness), witness))
+            },
+            move |goal, witness, ir| {
+                let properties = analyze(goal, witness, &ir)?;
+                Ok((lower(ir, &properties)?, properties))
+            },
+            validate,
+        )
+    }
+
+    /// Focus a child search with its own goal `T` and representations `C`
+    /// and `D`. Project once, retaining the original input or the facts
+    /// required to justify replacement in a private frame `F`.
+    ///
+    /// Each reached child result moves into `plug`. Its witness `W` must
+    /// relate the selected result to the actual parent output checked by
+    /// `validate`. Neither the frame nor any representation needs `Clone`.
+    /// The child participates in the enclosing search and replay; none of
+    /// these callbacks may depend on traversal order.
+    pub fn nested<T, C, D: 'static, F: 'static, W>(
+        project: impl Fn(&S, A) -> Result<(T, C, F), E> + 'static,
+        child: impl Fn(T, C) -> Search<'static, D, E> + 'static,
+        plug: impl Fn(&S, &F, D) -> Result<(B, W), E> + 'static,
+        validate: impl Fn(&S, &F, &W, &B) -> Result<(), E> + 'static,
+    ) -> Self {
+        Self::staged(
+            move |goal, input| {
+                let (target, source, frame) = project(goal, input)?;
+                Ok((child(target, source), frame))
+            },
+            plug,
+            validate,
+        )
+    }
+
+    fn staged<I: 'static, F: 'static, W>(
+        start: impl Fn(&S, A) -> Result<(Search<'static, I, E>, F), E> + 'static,
+        lower: impl Fn(&S, &F, I) -> Result<(B, W), E> + 'static,
+        validate: impl Fn(&S, &F, &W, &B) -> Result<(), E> + 'static,
+    ) -> Self {
+        let finish = Rc::new(move |goal: &S, frame: &F, value: I| {
+            let (output, witness) = lower(goal, frame, value)?;
+            validate(goal, frame, &witness, &output)?;
+            Ok(output)
+        });
+        Self(Box::new(move |&goal, input| {
+            // Before the domain is known, a misplaced binding cannot hide
+            // a failure to establish the input contract.
+            let (choices, frame) = match start(&goal, input) {
+                Ok(started) => started,
+                Err(e) => return Search::invalid(e.to_string()),
+            };
+            let finish = Rc::clone(&finish);
+            choices.then(move |value| finish(&goal, &frame, value))
+        }))
+    }
+
+    pub fn run(&self, goal: &S, input: A) -> Search<'static, B, E> {
+        (self.0)(goal, input)
+    }
+}
+
 /// A partial arrow between two representations of the same goal. The
 /// intermediate representation and local witness need not be `Clone`.
 ///

@@ -1,6 +1,7 @@
 //! Execution choices on checked Storage and Round programs. Passes own their
 //! option syntax, including the backend-specific certificates they produce.
 use super::Library;
+use cq_stage_schedule::Stages;
 use cq_cost_model::record::Result;
 use cq_datalog_optimizations as optimizations;
 use cq_datalog_partition as partition;

@@ -1,11 +1,11 @@
 //! Rayon partitions the first *physical scan*, not an arbitrary cut in a
 //! join tree. Keep layout admission and wave ownership fixed while comparing
 //! chunkings of that scan. A price is a prediction, never a scan witness.
-use super::{PlanningContext, Origin, Result, error, round};
+use super::{Origin, PlanningContext, Result, error, round, schedule::Domain};
 use cq_cost_model::{HoleAdvice, record::Version, skew, variables::Cascade};
-use cq_datalog_partition::{CHUNKS_PER_WORKER, DEFAULT_GRAIN, RUN_LAYOUT, ScanPolicy};
+use cq_datalog_partition::{self as partition, CHUNKS_PER_WORKER, DEFAULT_GRAIN, ScanPolicy, StorageReplay, storage_replay};
 use cq_evidence::{Claim, DegreeRequest, RationalFact};
-use cq_stage::route::Choice;
+use cq_schedule::policy::Alternatives;
 use cq_syntax::{declared_evidence::EvidenceView, symbol_name};
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -14,12 +14,56 @@ use std::collections::BTreeMap;
 
 #[derive(Serialize)]
 pub struct ParallelPlan {
-    pub layouts: &'static str,
-    pub keyed: bool,
+    #[serde(flatten, serialize_with = "storage_summary")]
+    pub storage: StorageReplay,
     /// Global admission/publication cutoff. Scan cutoffs are independent.
     pub threshold: usize,
     pub grain: usize,
     pub variants: BTreeMap<usize, Scan>,
+}
+
+// Preserve the report schema. The checked invocations themselves are in
+// the residual pipeline, never decoded from these two summary fields.
+fn storage_summary<S: serde::Serializer>(storage: &StorageReplay, s: S) -> std::result::Result<S::Ok, S::Error> {
+    use serde::ser::SerializeMap;
+    let mut map = s.serialize_map(Some(2))?;
+    map.serialize_entry("layouts", storage.layouts)?;
+    map.serialize_entry("keyed", &storage.keyed)?;
+    map.end()
+}
+
+/// Joint offers for the partitionable scan of an Incremental rule variant.
+/// The winner supplies the defaults for any fields not pinned by the schedule.
+pub enum ParallelScan {}
+
+impl Domain for ParallelScan {
+    type Key = usize;
+    type Value = ScanSettings;
+}
+
+/// One complete task policy, priced as a unit against the recorded scan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScanSettings {
+    /// Positive minimum number of rows per chunk, before runtime widening.
+    pub grain_size: usize,
+    /// Between one and `cq_datalog_partition::MAX_CHUNKS_PER_WORKER` inclusive.
+    pub chunks_per_worker: usize,
+    /// Run inline below this row count; zero disables this cutoff.
+    pub sequential_threshold: usize,
+}
+
+fn check_budget(chunks: usize) -> Result<()> {
+    if !(1..=cq_datalog_partition::MAX_CHUNKS_PER_WORKER).contains(&chunks) {
+        return Err(error("invalid chunk budget"));
+    }
+    Ok(())
+}
+
+fn check_grain(grain: usize) -> Result<()> {
+    if grain == 0 {
+        return Err(error("specify a positive scan grain or an inline cutoff"));
+    }
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -34,6 +78,117 @@ pub struct Scan {
     pub incumbent_cost: Option<f64>,
     pub cost: Option<f64>,
     pub manual: bool,
+}
+
+fn partition_defaults(program: &round::Program) -> (usize, usize) {
+    if program.schedule.progress == round::schedule::RELATIONAL { (0, 2) } else { (64, DEFAULT_GRAIN) }
+}
+
+/// A checked graph's ShardedProgram loses its wrapper at Round export. Reject
+/// settings the stock planner would silently replace, including a different
+/// (but legal) permutation of layout owners. Omitted budgets mean four chunks.
+pub fn check_certificate(program: &partition::ShardedProgram) -> Result<()> {
+    let cert = &program.certificate;
+    if (cert.threshold, cert.grain) != partition_defaults(&program.round)
+        || cert.chunks.iter().any(|budget| budget.per_worker != CHUNKS_PER_WORKER)
+        || cert.self_dedup.as_ref().is_none_or(|mode| mode != "per_task")
+        || cert.layouts.iter().chain(&cert.delta_layouts).any(|layout| layout.owner != layout.index)
+    {
+        return Err(error("the stock parallel planner cannot retain this partition certificate; use direct graph emission"));
+    }
+    Ok(())
+}
+
+pub(super) fn fork_packet(recorded: &round::Program) -> TokenStream {
+    let timing = &recorded.policy.timing;
+    quote!(timing = #timing;)
+}
+
+pub(super) fn schedule_packet(recorded: &round::Program, planned: &round::Program) -> Option<TokenStream> {
+    let mut waves = Vec::new();
+    for (component, (schedule, current)) in recorded.schedule.strata.iter().zip(&planned.schedule.strata).enumerate() {
+        if schedule.waves != current.waves {
+            let id = syn::Index::from(component);
+            let groups = schedule.waves.iter().map(|wave| {
+                let phase = &wave.phase;
+                let indices = &wave.holes;
+                quote!(#phase [#(#indices)*])
+            });
+            waves.push(quote!(#id { #(#groups)* }));
+        }
+    }
+    let progress = &recorded.schedule.progress;
+    if progress != round::schedule::RELATIONAL && waves.is_empty() {
+        return None;
+    }
+    let strata = (!waves.is_empty()).then(|| quote!(, strata(#(#waves),*)));
+    Some(quote!(#progress #strata))
+}
+
+fn scan_packet(entries: impl Iterator<Item = ScanPolicy>) -> TokenStream {
+    quote!([#({#entries})*])
+}
+
+/// Rebuild the checked parallel incumbent, not just its erasure. Start from
+/// native Storage so Fork derives the actual layout bindings and scan domain.
+/// Partition then owns task terminals, fresh bindings and execution witnesses.
+pub fn check_incumbent(original: &round::Program, serial: &round::Program) -> Result<()> {
+    let storage = storage_replay(&original.storage, &serial.storage)?;
+    let mut rewrites = storage.rewrites().into_iter();
+    let keyed = if storage.keyed {
+        Some(cq_datalog_optimizations::hasher(&serial.storage, rewrites.next().unwrap().arguments)?)
+    } else {
+        None
+    };
+    let sharded = partition::compile_storage_with(
+        keyed.as_ref().unwrap_or(&serial.storage), rewrites.next().unwrap().arguments,
+    )?;
+    let mut rebuilt = cq_datalog_fork::compile_with(&sharded, fork_packet(original))?;
+    let mut schedule = schedule_packet(original, &rebuilt);
+    let mut scans = Vec::new();
+    // A graph may supply only one field via schedule, before overriding
+    // individual scans via scan_policy. Do not fill omitted fields yet.
+    let mut partial = Vec::new();
+    for (component, stratum) in original.schedule.strata.iter().enumerate() {
+        let rules = &original.context.strata[component];
+        let mut entries = TokenStream::new();
+        for policy in &stratum.policy {
+            let phase = &policy.phase;
+            let index = policy.index;
+            let rule = if phase == round::schedule::SEED { &rules.seeds[index] } else { &rules.steps[index] };
+            if rule.scan.is_none() {
+                return Err(error("parallel policy names a rule without a partitionable scan"));
+            }
+            match (policy.grain, policy.inline_below) {
+                (Some(grain), Some(inline_below)) => scans.push(ScanPolicy { variant: rule.variant, grain, inline_below }),
+                (Some(grain), None) => entries.extend(quote!(#phase #index grain #grain)),
+                (None, Some(limit)) => entries.extend(quote!(#phase #index inline_below #limit)),
+                (None, None) => return Err(error("empty parallel scan policy")),
+            }
+        }
+        if !entries.is_empty() {
+            partial.push(quote!(#component { #entries }));
+        }
+    }
+    if !partial.is_empty() {
+        let args = schedule.get_or_insert_with(TokenStream::new);
+        if !args.is_empty() {
+            args.extend(quote!(,));
+        }
+        args.extend(quote!(policy(#(#partial),*)));
+    }
+    if let Some(args) = schedule {
+        rebuilt = cq_datalog_optimizations::schedule(&rebuilt, args)?;
+    }
+    if !scans.is_empty() {
+        rebuilt = partition::compile_scan_policy_with(&rebuilt, scan_packet(scans.into_iter()))?;
+    }
+    let (threshold, grain) = partition_defaults(original);
+    let tasks = partition::compile_sharded_with(&rebuilt, quote!(threshold = #threshold, grain = #grain))?;
+    if tasks.round != *original {
+        return Err(error("stock parallel passes did not reproduce the recorded Round"));
+    }
+    Ok(())
 }
 
 impl ParallelPlan {
@@ -52,15 +207,13 @@ impl ParallelPlan {
             grain: scan.grain_size,
             inline_below: scan.sequential_threshold,
         });
-        quote!([#({#entries})*])
+        scan_packet(entries)
     }
 }
 
 impl ParallelPlan {
     fn set_chunks(&mut self, variant: usize, per_worker: usize) -> Result<()> {
-        if !(1..=cq_datalog_partition::MAX_CHUNKS_PER_WORKER).contains(&per_worker) {
-            return Err(error("invalid chunk budget"));
-        }
+        check_budget(per_worker)?;
         let scan = self.variants.get_mut(&variant)
             .ok_or_else(|| error(format!("variant {variant} does not own a partitionable scan")))?;
         scan.chunks_per_worker = per_worker;
@@ -69,8 +222,8 @@ impl ParallelPlan {
         Ok(())
     }
     fn set_scan(&mut self, variant: usize, grain: Option<usize>, inline_below: Option<usize>) -> Result<()> {
-        if grain == Some(0) || (grain.is_none() && inline_below.is_none()) {
-            return Err(error("specify a positive scan grain or an inline cutoff"));
+        if let Some(grain) = grain {
+            check_grain(grain)?;
         }
         let scan = self.variants.get_mut(&variant)
             .ok_or_else(|| error(format!("variant {variant} does not own a partitionable scan")))?;
@@ -222,11 +375,11 @@ fn load<'a>(
 }
 
 impl Load<'_> {
-    fn price(&self, machine: &Machine, grain: usize, inline_below: usize, per_worker: usize) -> Option<f64> {
+    fn price(&self, machine: &Machine, settings: &ScanSettings) -> Option<f64> {
         let n = self.rows;
         // Match evaluate()'s runtime widening, including its floor division.
-        let grain = grain.max(n / machine.workers.saturating_mul(per_worker));
-        if n < inline_below || n <= grain || machine.workers == 1 {
+        let grain = settings.grain_size.max(n / machine.workers.saturating_mul(settings.chunks_per_worker));
+        if n < settings.sequential_threshold || n <= grain || machine.workers == 1 {
             return Some(self.work);
         }
         let chunks = n.div_ceil(grain);
@@ -246,70 +399,53 @@ impl Load<'_> {
     }
 }
 
-fn choose(load: Option<&Load<'_>>, machine: Option<&Machine>, grain: usize, inline: usize) -> Scan {
-    let price = |grain, cutoff, factor| Choice::new((grain, cutoff, factor),
-        load.zip(machine).and_then(|(l, m)| l.price(m, grain, cutoff, factor)));
-    let mut best = price(grain, inline, CHUNKS_PER_WORKER);
-    let incumbent_cost = best.cost;
-    if let (Some(l), Some(m)) = (load, machine) {
-        // Inline at the predicted size without disabling chunking on larger
-        // future batches. For parallel launches compare one, two and four
-        // chunks per worker; the runtime still adapts to the actual pool.
-        best = best.or(price(grain, l.rows.saturating_add(1), CHUNKS_PER_WORKER));
-        for per_worker in [1, 2, CHUNKS_PER_WORKER] {
-            let width = l.rows.div_ceil(m.workers.saturating_mul(per_worker)).max(1);
-            best = best.or(price(width, 0, per_worker));
-        }
-    }
-    Scan {
-        grain_size: best.plan.0,
-        chunks_per_worker: best.plan.2,
-        sequential_threshold: best.plan.1,
+fn choose(
+    env: &PlanningContext<'_, '_>,
+    variant: usize,
+    load: Option<&Load<'_>>,
+    machine: Option<&Machine>,
+    incumbent: ScanSettings,
+) -> Result<Scan> {
+    let measured = load.zip(machine);
+    // Planning.stable_rank: offer the recorded scan first, then inline at the
+    // predicted size and compare one, two and four chunks per worker.
+    // Later offers must beat this ordered family at the same invocation.
+    let stock = Alternatives::new(incumbent)
+        .extend(measured.map(|(l, _)| ScanSettings {
+            sequential_threshold: l.rows.saturating_add(1),
+            ..incumbent
+        }))
+        .extend(measured.into_iter().flat_map(|(l, m)| {
+            [1, 2, CHUNKS_PER_WORKER].map(|chunks_per_worker| ScanSettings {
+                grain_size: l.rows.div_ceil(m.workers.saturating_mul(chunks_per_worker)).max(1),
+                chunks_per_worker,
+                sequential_threshold: 0,
+            })
+        }));
+    let best = env.alternatives::<ParallelScan, _>(&variant, stock)?
+        .try_select(|settings| -> Result<_> {
+            check_budget(settings.chunks_per_worker)?;
+            check_grain(settings.grain_size)?;
+            Ok(measured.and_then(|(l, m)| l.price(m, settings)))
+        })?;
+    Ok(Scan {
+        grain_size: best.value.grain_size,
+        chunks_per_worker: best.value.chunks_per_worker,
+        sequential_threshold: best.value.sequential_threshold,
         driver_rows_per_call: load.map(|l| l.rows),
         work_per_call: load.map(|l| l.work),
-        incumbent_cost,
+        incumbent_cost: best.incumbent_cost,
         cost: best.cost,
         manual: false,
-    }
-}
-
-// Record the existing provider family rather than selecting a different
-// hash state or adding an Ord bound based on a cardinality estimate.
-fn providers(recorded: &round::Program) -> Result<(&'static str, bool)> {
-    use round::storage::Hasher;
-    let storage = &recorded.storage;
-    let mut hash = None;
-    for state in storage.layouts.iter().chain(&storage.delta_layouts).map(|l| l.hasher)
-        .chain(storage.negations.iter().map(|n| n.hasher)).filter(|s| *s != Hasher::None)
-    {
-        if hash.replace(state).is_some_and(|old| old != state) {
-            return Err(error("cannot replay mixed parallel hash states with a global hasher"));
-        }
-    }
-    let keyed = hash == Some(Hasher::Keyed);
-    let mut layouts = "sharded";
-    for layout in recorded.context.layouts.iter().chain(&recorded.context.delta_layouts) {
-        if layout.provider.token == RUN_LAYOUT {
-            layouts = "runs";
-            break;
-        }
-        if layout.key > 0 && recorded.context.relations[layout.relation].delta.is_some()
-            && layout.protocol != round::storage::LayoutProtocol::Bulk
-        {
-            layouts = "canonical";
-        }
-    }
-    Ok((layouts, keyed))
+    })
 }
 
 pub(super) fn select(env: &PlanningContext<'_, '_>) -> Result<ParallelPlan> {
     let recorded = env.recorded;
-    let (layouts, keyed) = providers(recorded)?;
-    let relational = recorded.schedule.progress == round::schedule::RELATIONAL;
+    let storage = storage_replay(&recorded.storage, &env.planned.storage)?;
     // The exported Round owns scan policy, not the outer shard certificate.
-    // Use the tuned synchronous / relational incumbents, not printer defaults.
-    let (threshold, grain) = if relational { (0usize, 2usize) } else { (64, DEFAULT_GRAIN) };
-    let mut policy = ParallelPlan { layouts, keyed, threshold, grain, variants: BTreeMap::new() };
+    let (threshold, grain) = partition_defaults(recorded);
+    let mut policy = ParallelPlan { storage, threshold, grain, variants: BTreeMap::new() };
     let machine = Machine::from_target(env);
     let sizes = extents(env);
     for (component, stratum) in env.planned.context.strata.iter().enumerate() {
@@ -341,15 +477,20 @@ pub(super) fn select(env: &PlanningContext<'_, '_>) -> Result<ParallelPlan> {
                 };
                 let cascade = decided.and_then(|d| d.order.cascade.as_ref());
                 let selected = choose(
-                    load(env, h, scan, &sizes, cascade, total).as_ref(), machine.as_ref(),
-                    prior.and_then(|p| p.grain).unwrap_or(grain),
-                    prior.and_then(|p| p.inline_below).unwrap_or(threshold),
-                );
+                    env, variant, load(env, h, scan, &sizes, cascade, total).as_ref(), machine.as_ref(),
+                    ScanSettings {
+                        grain_size: prior.and_then(|p| p.grain).unwrap_or(grain),
+                        chunks_per_worker: CHUNKS_PER_WORKER,
+                        sequential_threshold: prior.and_then(|p| p.inline_below).unwrap_or(threshold),
+                    },
+                )?;
                 policy.variants.insert(variant, selected);
             }
         }
     }
-    for (&variant, pin) in &env.tuning.variants {
+    // Policy.v: projects fixes only the requested coordinates. Complete
+    // partial pins from the joint winner, never reuse its price after a pin.
+    for (&variant, pin) in &env.constraints().variants {
         if let Some(chunks) = pin.chunks_per_worker {
             policy.set_chunks(variant, chunks)?;
         }

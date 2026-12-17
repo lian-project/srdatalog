@@ -1,24 +1,16 @@
-//! A rule embeds a MiniLinq program, not a second scheduling language. The
-//! boundary owns projection and checked reassembly; the child owns its search.
-use super::{
-    Library,
-    compiler::{Boundary, Compiler},
-    relational::Realization,
-};
+//! A rule embeds a child computation, not a second scheduling language.
+use super::{Library, compiler::Compiler};
 use cq_cost_model::record::{ExportError, Result};
-use cq_datalog_configuration::passes;
 use cq_datalog_incremental::OrderAtom;
 use cq_lang_datalog_round::{Program, incremental::strata};
-use cq_lang_structures::physical::Program as Physical;
-use cq_schedule::symbolic::Search;
+use cq_schedule::contract::Optimization;
 use cq_stage::Language;
-use quote::{ToTokens, quote};
+use cq_stage_schedule::{Boundary, RegionInput, residual};
 use std::rc::Rc;
 use syn::{
     Ident, Token,
     parse::{ParseStream, Parser},
 };
-
 struct Rule {
     label: Ident,
     delta: Option<OrderAtom>,
@@ -94,97 +86,44 @@ impl Rule {
     }
 }
 
-impl Boundary for Physical {
-    fn path() -> syn::Path {
-        syn::parse_quote!(::cq_datalog::passes::restore_physical)
-    }
-    fn fresh(&self) -> Self {
-        self.clone()
-    }
-    fn same(&self, other: &Self) -> bool {
-        self == other
-    }
-    fn packet(&self, output: &Self) -> proc_macro2::TokenStream {
-        let guard = passes::token_hash(passes::physical_schema(self).to_token_stream());
-        let selected = passes::physical_schema(output);
-        quote!(#guard; #selected)
-    }
-    fn restore(&self, args: proc_macro2::TokenStream) -> syn::Result<Self> {
-        passes::restore_physical(self, args)
-    }
-}
-
-impl Boundary for Realization {
-    fn path() -> syn::Path {
-        syn::parse_quote!(::cq_datalog::passes::restore_structures)
-    }
-    fn fresh(&self) -> Self {
-        Self::new(self.physical.clone(), self.structures.clone())
-    }
-    fn same(&self, other: &Self) -> bool {
-        self.structures == other.structures && self.physical == other.physical
-    }
-    fn packet(&self, output: &Self) -> proc_macro2::TokenStream {
-        let guard = passes::structures_hash(self);
-        let selected = &output.structures;
-        quote!(#guard; #selected)
-    }
-    fn restore(&self, args: proc_macro2::TokenStream) -> syn::Result<Self> {
-        passes::restore_structures(self, args)
-    }
+struct Frame<B> {
+    parent: Program,
+    index: usize,
+    position: usize,
+    before: Rc<B>,
 }
 
 fn plug<B: Boundary>(
     compiler: &Compiler,
-    parent: &Program,
-    index: usize,
-    position: usize,
-    before: &B,
-    after: B,
-) -> Result<Program> {
-    after.check()?;
-    B::check_rewrite(before, &after)?;
-    if before.context() != after.context() || before.output_consumer() != after.output_consumer() {
+    frame: &Frame<B::Program>,
+    output: B::Program,
+) -> Result<(Program, bool)> {
+    let Some(invocation) = residual::<B>(&frame.before, &output)? else {
+        return Ok((frame.parent.clone(), false));
+    };
+    let passes = &frame.parent.holes[frame.index].pipeline.passes;
+    if passes[frame.position..]
+        .iter()
+        .any(|op| compiler.stages.is_residual(op))
+    {
         return Err(ExportError(
-            "boundary rewrite changed the calling context".into(),
+            "cannot invalidate a downstream schedule".into(),
         ));
     }
-    let mut result = parent.clone();
-    if !before.same(&after) {
-        let hole = &mut result.holes[index];
-        let passes = &mut hole.pipeline.passes;
-        if passes[position..].iter().any(|op| compiler.residual(op)) {
-            return Err(ExportError(
-                "cannot invalidate a downstream schedule".into(),
-            ));
-        }
-        let arguments = before.packet(&after);
-        let restored = before.restore(arguments.clone())?;
-        restored.check()?;
-        B::check_rewrite(before, &restored)?;
-        if !restored.same(&after) {
-            return Err(ExportError("selected child does not round-trip".into()));
-        }
-        passes.insert(
-            position,
-            cq_stage::Invocation {
-                path: B::path(),
-                arguments,
-            },
-        );
-        // The owner of advice and of authorized facts moves with the pass.
-        if let Some(plan) = &mut hole.plan
-            && position <= *plan
-        {
-            *plan += 1;
-        }
-        if position <= hole.lower {
-            hole.lower += 1;
-        }
-        result.check()?;
-        Program::check_rewrite(parent, &result)?;
+    let mut result = frame.parent.clone();
+    let position = frame.position;
+    let hole = &mut result.holes[frame.index];
+    hole.pipeline.passes.insert(position, invocation);
+    // The owner of advice and of authorized facts moves with the pass.
+    if let Some(plan) = &mut hole.plan
+        && position <= *plan
+    {
+        *plan += 1;
     }
-    Ok(result)
+    if position <= hole.lower {
+        hole.lower += 1;
+    }
+    Ok((result, true))
 }
 
 pub(super) fn boundary<B: Boundary>(
@@ -192,28 +131,60 @@ pub(super) fn boundary<B: Boundary>(
     name: &str,
     compiler: Rc<Compiler>,
 ) -> Result<()> {
-    lib.optimization::<Program, Program, (), _>(name, move |names, args| {
-        let compiler = Rc::clone(&compiler);
+    register::<_, B, _>(lib, name, compiler, Compiler::point::<B>, |before| {
+        B::fresh(before)
+    })
+}
+
+pub(super) fn region<A: Language + Clone + 'static, B: Boundary>(
+    lib: &mut Library,
+    name: &str,
+    compiler: Rc<Compiler>,
+) -> Result<()> {
+    register::<_, B, _>(
+        lib,
+        name,
+        compiler,
+        Compiler::segment::<A, B>,
+        RegionInput::clone,
+    )
+}
+
+fn register<A: 'static, B: Boundary, Source: 'static>(
+    lib: &mut Library,
+    name: &str,
+    compiler: Rc<Compiler>,
+    extract: fn(&Compiler, &cq_lang_datalog_round::Hole) -> Result<(Source, Rc<B::Program>, usize)>,
+    fresh: fn(&Source) -> A,
+) -> Result<()> {
+    lib.optimization::<Program, Program, ()>(name, move |names, args| {
+        let project = Rc::clone(&compiler);
+        let check = Rc::clone(&compiler);
         let (rule, child) =
-            (|p: ParseStream| Ok((Rule::parse(p)?, names.subgraph::<B, B, ()>(p)?)))
+            (|p: ParseStream| Ok((Rule::parse(p)?, names.subgraph::<A, B::Program, ()>(p)?)))
                 .parse2(args)?;
-        Ok(move |_: &(), parent: Program| {
-            let prepare = || -> Result<_> {
+        Ok(Optimization::nested(
+            move |_, parent: Program| {
                 parent.check()?;
                 let index = rule.hole(&parent)?;
-                let hole = &parent.holes[index];
-                let (input, position) = compiler.project::<B>(hole)?;
-                Ok((index, position, Rc::new(input)))
-            };
-            let (index, position, input) = match prepare() {
-                Ok(parts) => parts,
-                Err(e) => return Search::invalid(e.0),
-            };
-            let source = Rc::clone(&input);
-            let compiler = Rc::clone(&compiler);
-            child((), Box::new(move || Ok(source.fresh()))).then(move |output| {
-                plug(&compiler, &parent, index, position, input.as_ref(), output)
-            })
-        })
+                let (source, before, position) = extract(&project, &parent.holes[index])?;
+                let frame = Frame {
+                    parent,
+                    index,
+                    position,
+                    before,
+                };
+                Ok(((), source, frame))
+            },
+            move |goal, source| child(goal, Box::new(move || Ok(fresh(&source)))),
+            move |_, frame, output| plug::<B>(&check, frame, output),
+            |_, frame, &changed, result| {
+                if changed {
+                    result.check()?;
+                    Program::check_rewrite(&frame.parent, result)?;
+                }
+                Ok(())
+            },
+        ))
     })
 }

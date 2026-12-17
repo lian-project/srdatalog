@@ -1,0 +1,12 @@
+[package]
+name = "cq-schedule-graph"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+cq-schedule = { path = "../schedule" }
+proc-macro2.workspace = true
+syn.workspace = true

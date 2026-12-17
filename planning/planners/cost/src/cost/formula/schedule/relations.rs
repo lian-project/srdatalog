@@ -12,6 +12,14 @@ pub struct JoinOrder;
 impl Domain for JoinOrder {
     type Key = usize;
     type Value = Vec<usize>;
+    const LOWER: Option<fn(&mut super::Requests, usize, Vec<usize>) -> Result<()>> =
+        Some(|requests, variant, order| {
+            requests
+                .require::<super::super::PlanConstraints>()
+                .join_orders
+                .insert(variant, order);
+            Ok(())
+        });
 }
 
 // Keyed by the occurrence in the specialized rule. The external name and

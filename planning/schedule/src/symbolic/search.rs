@@ -1,5 +1,7 @@
-use super::{Bindings, Error, Expression, covers, rank};
+use super::{Bindings, Error, Expression, check_pins, covers, rank};
+use crate::policy::{PlanError, PlanSpace, sealed};
 use std::borrow::Cow;
+use std::ops::ControlFlow::{self, Break, Continue};
 
 #[derive(Clone, Copy)]
 enum Request<'a> {
@@ -7,7 +9,9 @@ enum Request<'a> {
     Explore(&'a Bindings),
 }
 
-type Outcome<E> = Result<(), Error<E>>;
+// A budget stop unwinds the entire continuation, not just one fragment.
+// It is neither a binding error nor an evaluation failure.
+type Outcome<E> = Result<ControlFlow<()>, Error<E>>;
 // A failed check is a terminal outcome at its own receipt. It cannot run
 // a continuation or be priced. Binding errors are structural, not leaves.
 type Yield<'b, T, E> = dyn FnMut(&mut Bindings, Result<T, E>) -> Outcome<E> + 'b;
@@ -20,6 +24,11 @@ type Run<'a, T, E> =
 /// pins, traversal order, prices or the receipt under construction.
 #[must_use]
 pub struct Search<'a, T, E>(Box<Run<'a, T, E>>);
+
+struct Constrained<'a, T, E> {
+    search: Search<'a, T, E>,
+    pins: Bindings,
+}
 
 impl<'a, T: 'a, E: 'a> Search<'a, T, E> {
     pub fn pure(value: T) -> Self {
@@ -54,10 +63,16 @@ impl<'a, T: 'a, E: 'a> Search<'a, T, E> {
         self.bind(move |x| Search::lift(f(x)))
     }
 
+    /// Restrict complete paths, not prefixes. Unlike a static expression,
+    /// the set of reachable declarations is not known until interpretation.
+    pub fn constrain(self, pins: Bindings) -> impl PlanSpace<T, E> + 'a {
+        Constrained { search: self, pins }
+    }
+
     /// A receipt must cover exactly the choices reached, including parents.
     pub fn replay(self, receipt: &Bindings) -> Result<T, Error<E>> {
         let mut output = None;
-        (self.0)(
+        let _ = (self.0)(
             Request::Replay(receipt),
             &mut Bindings::new(),
             &mut |path, value| {
@@ -67,10 +82,20 @@ impl<'a, T: 'a, E: 'a> Search<'a, T, E> {
                     ));
                 }
                 output = Some(value.map_err(Error::Evaluation)?);
-                Ok(())
+                Ok(Continue(()))
             },
         )?;
         output.ok_or_else(|| Error::Binding("no matching plan".into()))
+    }
+
+    /// Replay exactly, then apply the current eligibility predicate without
+    /// pricing. Only a valid but ineligible result returns `Ok(None)`.
+    pub fn validate(
+        self,
+        receipt: &Bindings,
+        eligible: impl FnOnce(&T) -> Result<bool, E>,
+    ) -> Result<Option<T>, Error<E>> {
+        super::validate(self.replay(receipt)?, eligible)
     }
 
     /// Pins restrict complete paths, including failed paths.
@@ -89,20 +114,66 @@ impl<'a, T: 'a, E: 'a> Search<'a, T, E> {
         self,
         pins: &Bindings,
         eligible: impl Fn(&T) -> Result<bool, E>,
-        mut price: impl FnMut(&T) -> Result<C, E>,
+        price: impl FnMut(&T) -> Result<C, E>,
     ) -> Result<Option<(Bindings, T)>, Error<E>> {
+        Ok(self
+            .rank_matching(pins, None, eligible, price)?
+            .continue_value()
+            .expect("unbounded search cannot exhaust a budget"))
+    }
+
+    fn rank_matching<C: Ord>(
+        self,
+        pins: &Bindings,
+        mut remaining: Option<usize>,
+        eligible: impl Fn(&T) -> Result<bool, E>,
+        mut price: impl FnMut(&T) -> Result<C, E>,
+    ) -> Result<ControlFlow<(), Option<(Bindings, T)>>, Error<E>> {
         let mut best = None;
-        (self.0)(
+        let flow = (self.0)(
             Request::Explore(pins),
             &mut Bindings::new(),
             &mut |path, value| {
-                if covers(path, pins) {
-                    rank(&mut best, Cow::Borrowed(path), value, &eligible, &mut price)?;
+                if !covers(path, pins) {
+                    return Ok(Continue(()));
                 }
-                Ok(())
+                // BoundedSelection.v: charge after Outcomes.restrict, before
+                // Outcomes.assess, including rejected and failed terminals.
+                if let Some(left) = &mut remaining {
+                    if *left == 0 {
+                        return Ok(Break(()));
+                    }
+                    *left -= 1;
+                }
+                rank(&mut best, Cow::Borrowed(path), value, &eligible, &mut price)?;
+                Ok(Continue(()))
             },
         )?;
-        Ok(best.map(|(_, path, value)| (path, value)))
+        Ok(flow.map_continue(|()| best.map(|(_, path, value)| (path, value))))
+    }
+}
+
+impl<'a, T: 'a, E: 'a> sealed::Interpret<T, E> for Constrained<'a, T, E> {
+    fn replay_eligible(
+        self,
+        receipt: &Bindings,
+        eligible: impl Fn(&T) -> Result<bool, E>,
+    ) -> Result<Option<T>, Error<E>> {
+        check_pins(receipt, &self.pins)?;
+        self.search.validate(receipt, eligible)
+    }
+
+    fn search_eligible<C: Ord>(
+        self,
+        limit: usize,
+        eligible: impl Fn(&T) -> Result<bool, E>,
+        price: impl FnMut(&T) -> Result<C, E>,
+    ) -> Result<Option<(Bindings, T)>, PlanError<E>> {
+        self.search
+            .rank_matching(&self.pins, Some(limit), eligible, price)
+            .map_err(PlanError::Search)?
+            .continue_value()
+            .ok_or(PlanError::Limit(limit))
     }
 }
 
@@ -140,7 +211,7 @@ impl<'a, T: 'a, E: 'a> From<Expression<'a, T, E>> for Search<'a, T, E> {
                     path.insert(name, arm);
                 }
                 let outcome = (expr.realize)(path);
-                emit(path, outcome)?;
+                let flow = emit(path, outcome)?;
                 // Pop children before their guards, keeping the caller's
                 // bindings intact even when a dormant arm has the same key.
                 for site in expr.sites.iter().rev() {
@@ -148,7 +219,7 @@ impl<'a, T: 'a, E: 'a> From<Expression<'a, T, E>> for Search<'a, T, E> {
                         path.remove(&site.name);
                     }
                 }
-                Ok(())
+                Ok(flow)
             };
             match request {
                 Request::Replay(receipt) => {
@@ -163,9 +234,11 @@ impl<'a, T: 'a, E: 'a> From<Expression<'a, T, E>> for Search<'a, T, E> {
                 }
                 Request::Explore(pins) => {
                     for assignment in expr.assignments(pins) {
-                        visit(assignment)?;
+                        if visit(assignment)?.is_break() {
+                            return Ok(Break(()));
+                        }
                     }
-                    Ok(())
+                    Ok(Continue(()))
                 }
             }
         }))

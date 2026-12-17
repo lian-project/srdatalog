@@ -83,10 +83,13 @@ fn run() -> Result<()> {
     if consumed && flags.contains_key("--plan-options") {
         return Err("consumed records cannot also request a new plan".into());
     }
-    let configuration = Configuration {
-        compiler_hash, target,
-        invocation: if consumed { format!("cq-cost export {language}: consumed checked records") }
-            else { format!("cq-cost export {language}: production CPU default route; plan({options_text})") },
+    let configuration = if consumed {
+        export::consumed_configuration(language, compiler_hash, target)
+    } else {
+        Configuration {
+            compiler_hash, target,
+            invocation: format!("cq-cost export {language}: production CPU default route; plan({options_text})"),
+        }
     };
     let record = match language {
         "cq" => {

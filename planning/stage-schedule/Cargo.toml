@@ -1,0 +1,17 @@
+[package]
+name = "cq-stage-schedule"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+cq-schedule = { path = "../schedule" }
+cq-schedule-graph = { path = "../schedule-graph" }
+cq-stage.workspace = true
+proc-macro2.workspace = true
+syn.workspace = true
+
+[dev-dependencies]
+quote.workspace = true

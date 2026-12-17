@@ -7,6 +7,8 @@ use std::{path::PathBuf, sync::atomic::{AtomicUsize, Ordering}};
 
 #[path = "support/native.rs"]
 mod native;
+#[path = "support/requests.rs"]
+mod requests;
 
 struct Fixture(PathBuf);
 impl Fixture {
@@ -285,13 +287,19 @@ fn schedule_graph_moves_each_owner_once_and_emits_a_typed_backend_artifact() {
     let valid = "fn(x) { n <- count(&x); data <- encode[255](x); result <- pack(data,n); return result; }";
     let backend = compile(valid).unwrap();
     let (report, index) = backend.plan_with(&input, &facts, None, Default::default(), |env| {
-        assert_eq!(env.tuning.valuations[&0], input.holes[0].vo_hash);
+        assert_eq!(env.request::<cost::formula::PlanConstraints>().unwrap().valuations[&0], input.holes[0].vo_hash);
         Ok(Variants(env.report.holes.iter().filter_map(|h| match h.origin {
             record::Origin::Rule { variant, .. } => Some(variant), _ => None,
         }).collect()))
     }).unwrap();
     assert_eq!(report.input_hash, input.input_hash);
     assert_eq!(index.0, [1,0]);
+    // Unlike the solver-only valuation, CPU delivery cannot be witnessed
+    // by an unrelated private index. It must not disappear after lowering.
+    let physical = lib.parse("execution_model(push);").unwrap();
+    let wrong = lib.backend::<Variants, Index>(&input, &physical, valid).unwrap();
+    let rejected = wrong.plan_with(&input, &facts, None, Default::default(), |_| Ok(Variants(vec![0])));
+    assert!(rejected.err().unwrap().0.contains("CodegenPlan"));
     assert!(backend.plan_with(&input, &facts, None, Default::default(), |_| Ok(Variants(vec![256]))).is_err());
     let other = export::compile_datalog(&input.source.replace("Seed", "Other"), config()).unwrap();
     assert!(backend.plan_with(&other, &facts, None, Default::default(), |_| panic!("stale input reached lowering")).is_err());
@@ -589,6 +597,50 @@ fn filtered_negative_key_scans_keep_their_canonical_provider_demand() {
     assert!(selected.cost.citations.contains("compiler:DL-Round:key_scope=component"));
     assert!(selected.cost.citations.contains("compiler:DL-Round:key-build-once"));
     assert!(!selected.cost.preprocessing.is_empty(), "the recorded single-read restriction has a sourced input-work bound");
+}
+
+#[test]
+fn advice_and_formula_replay_the_recorded_filter_placement() {
+    use cq_datalog_configuration::{DatalogConfiguration, compile_round};
+    let files = Fixture::new();
+    let facts = evidence(&files);
+    let mut source: cq_lang_datalog_round::incremental::source::Program =
+        syn::parse_str(&program(&facts).source).unwrap();
+    source.rules[0] = syn::parse_quote!(Out(*x,*z) :- R(x,0_i64), S(x,z), where x > 1_i64;);
+    let source = source.to_token_stream();
+    // Stock projects R. Instead leave it inline, with or without a predicate
+    // view on S. Both the compiled advice and printed macro must agree.
+    for packet in [quote!(only();), quote!(only(Seed, S@1, where@2);)] {
+        let datalog: DatalogConfiguration = syn::parse_quote!(pipeline {
+            specialize = ::cq_datalog::passes::specialize(#packet);
+        });
+        let input = export::compile_datalog_with(&source.to_string(), config(), datalog).unwrap();
+        let record::CheckedIr::Datalog { round, .. } = &input.checked_ir else { panic!() };
+        let original: cq_lang_datalog_round::Program = syn::parse_str(round).unwrap();
+        cost::formula::native::Compiler::standard(Target::Cpu).unwrap().check_incumbent(&input).unwrap();
+        assert_eq!(compile_datalog_advice(&input, &[]).unwrap(), original);
+        let plan = cost::formula::plan(&input, &facts, None, Default::default()).unwrap();
+        let recipe: DatalogConfiguration = syn::parse_str(&plan.pipeline).unwrap();
+        let replay = compile_round(&recipe.resolve_entry(false).unwrap(), source.clone()).unwrap();
+        assert_eq!(replay.storage.incremental.strata, original.storage.incremental.strata);
+        assert_eq!(replay.holes.len(), original.holes.len());
+    }
+}
+
+#[test]
+fn incumbent_rejects_a_graph_only_hole_route() {
+    let files = Fixture::new();
+    let source = program(&evidence(&files)).source;
+    let mut datalog = cq_datalog_configuration::DatalogConfiguration::defaults();
+    let mut queue = cq_datalog_fork::cq_defaults();
+    queue.sequence = None;
+    queue.grade = None;
+    queue.print_input = Some(cq_pipeline::PrintInput::Structures);
+    queue.print = Some(syn::parse_quote!(::cq_datalog::passes::print_push));
+    datalog.cq = Some(queue);
+    let input = export::compile_datalog_with(&source, config(), datalog).unwrap();
+    let rejection = cost::formula::native::Compiler::standard(Target::Cpu).unwrap().check_incumbent(&input).unwrap_err();
+    assert!(rejection.0.contains("incumbent") && rejection.0.contains("direct graph emission"), "{rejection}");
 }
 
 /// DL-ViewHole: Specialize makes the constant atom `R(x, 0_i64)` a filtered

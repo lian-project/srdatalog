@@ -365,6 +365,20 @@ fn checked_outcomes_are_restricted_before_ranking() {
     ));
     let never = |_: &u32| -> Result<u32, &'static str> { panic!("ineligible plan priced") };
     assert_eq!(search().select_where(&pins, |_| Ok(false), never), Ok(None));
+    assert_eq!(search().validate(&expected.0, |n| Ok(*n == 2)), Ok(Some(2)));
+    assert_eq!(search().validate(&expected.0, |_| Ok(false)), Ok(None));
+    assert_eq!(
+        search().validate(&expected.0, |_| Err("broken constraint")),
+        Err(Error::Evaluation("broken constraint"))
+    );
+    assert_eq!(
+        search().validate(&bindings(&[("mode", "a")]), |_| panic!("checked failure")),
+        Err(Error::Evaluation("bad prefix"))
+    );
+    assert!(matches!(
+        search().validate(&pins, |_| panic!("checked incomplete receipt")),
+        Err(Error::Binding(_))
+    ));
     assert_eq!(
         search().select_where(&pins, |_| Err("broken constraint"), never),
         Err(Error::Evaluation("broken constraint"))

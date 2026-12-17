@@ -1,4 +1,4 @@
-use cq_cost::cost::formula::schedule::Library;
+use cq_datalog_schedules::Library;
 use cq_datalog_schedules::relational::{self, Realization};
 use cq_lang_structures::{self as ir, provider::base};
 use cq_stage::Language;

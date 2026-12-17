@@ -105,7 +105,7 @@ fn analyze_inner(
     space: Space,
     profile: Option<&Profile>,
 ) -> Result<AdviceReport> {
-    solve(input, evidence, target, space, profile, &Default::default(), |report, _, _, _| Ok(report))
+    solve(input, evidence, target, space, profile, &Default::default(), None, |report, _, _, _| Ok(report))
 }
 
 /// Keep the winning valuation, its physical witness and the production
@@ -117,6 +117,7 @@ fn solve<T>(
     space: Space,
     profile: Option<&Profile>,
     requirements: &orders::Requirements<'_>,
+    policy: Option<&dyn formula::schedule::OrderPolicy>,
     finish: impl FnOnce(AdviceReport, &cq_cost_model::Proposals<'_>, Option<&round::Program>, Option<&advice::Compiled>) -> Result<T>,
 ) -> Result<T> {
     let mut search = requirements.search();
@@ -124,7 +125,20 @@ fn solve<T>(
     let mut finish = Some(finish);
     loop {
         let result = with_model(valuation.as_ref().unwrap_or(input), evidence, target, space, profile, |model, recorded| {
-            let mut proposals = model.proposals()?;
+            // Rebuild recommendations on revaluation, not on repricing.
+            // Eligibility, pins, adoption and actual layouts stay here.
+            let mut proposals = match policy {
+                Some(policy) => {
+                    let selected = policy.proposals(model)?;
+                    if selected.excluded.len() != input.holes.len() || selected.excluded.iter().any(|e|
+                        e.keep_order || e.rejected.is_some() || e.partial.is_some() || !e.indexes.is_empty())
+                    {
+                        return Err(error("order policy cannot supply compiler exclusions"));
+                    }
+                    selected
+                }
+                None => model.proposals()?,
+            };
             let (mut report, compiled) = loop {
                 search.restrict(&mut proposals);
                 let mut report = proposals.propose()?;

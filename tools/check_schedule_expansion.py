@@ -1,4 +1,4 @@
-r"""Check a mixed push/pull schedule against the original numeric tuning API.
+r"""Check mixed push/pull schedules and selective specialization on the CPU.
 
 From the workspace root (Python 3.11+, the pinned Rust toolchain):
 
@@ -76,33 +76,117 @@ def rustc(outputs, source, *crates):
     return command + ['-L', f'dependency={outputs["cq-cost"].parent / "deps"}']
 
 
-def nested(work, outputs, expected):
-    """Check both erasure and a changed, independently authored MiniLinq route."""
-    (work / 'closure.dl').write_text(SOURCE.format(binding=''))
-    source = work / 'nested.rs'
+def closure_fixture(work, outputs, query, expected):
+    """Expand and execute graph variants with the same Rust wrapper and input."""
+    (work / 'closure.dl').write_text(query)
+    source = work / 'closure.rs'
     source.write_text(f'''#![recursion_limit = "512"]
 fn main() {{
     let edges: [(i32, i32); {len(EDGES)}] = {EDGES};
-    let mut rows: Vec<_> = include!("nested.expr").collect();
+    let mut rows: Vec<_> = include!("closure.expr").collect();
     rows.sort_unstable();
     assert_eq!(rows, {expected});
 }}
 ''')
     command = [*rustc(outputs, source, 'cq_datalog', 'mini_linq', 'cq_storage'), '--error-format=short']
 
-    def compile_graph(body, *pins):
-        (work / 'graph.dl').write_text('''fn(tokens) {
+    def compile_graph(body, *pins, storage='storage(i)', specialize='specialize(s)'):
+        (work / 'graph.dl').write_text(f'''fn(tokens) {{
             src <- surface_if_let(tokens);
             s <- stratify(src);
-            v <- specialize(s);
+            v <- {specialize};
             i <- incremental[driver(delta_first);](v);
-            l <- storage(i);
-        ''' + body + ' program <- emit_cpu(r); return program; }')
-        (work / 'nested.expr').unlink(missing_ok=True)
+            l <- {storage};
+            {body}
+            program <- emit_cpu(r);
+            return program;
+        }}''')
+        (work / 'closure.expr').unlink(missing_ok=True)
         subprocess.run([outputs['cq-compile'], '--source', 'closure.dl', '--graph', 'graph.dl',
-                        '--emit', 'rust', '--out', 'nested.expr', *pins], cwd=work, check=True)
+                        '--emit', 'rust', '--out', 'closure.expr', *pins], cwd=work, check=True)
         return subprocess.check_output([*command, '-Zunpretty=expanded'], cwd=ROOT,
                                        env={**os.environ, 'RUSTC_BOOTSTRAP': '1'})
+
+    def execute():
+        subprocess.run([*command, '-o', work / 'closure'], cwd=ROOT, check=True)
+        subprocess.run([work / 'closure'], cwd=work, check=True)
+
+    return compile_graph, execute
+
+
+def specialization_runner(work, outputs, query, expected):
+    compile_graph, execute = closure_fixture(work, outputs, query, expected)
+
+    def run(pass_call, *pins):
+        expanded = compile_graph('r <- fork(l);', *pins, specialize=pass_call)
+        execute()
+        return expanded
+
+    return run
+
+
+def specialization(work, outputs):
+    """Compare both, one and neither of the two views that can enforce Step's test."""
+    query = '''
+        struct FilteredClosure;
+        relation Edge(x:i32,y:i32) = (edges);
+        relation Reach(x:i32,y:i32);
+        output Reach;
+        Seed: Reach(*x,*y) :- Edge(x,y);
+        Step: Reach(*x,*z) :- Reach(x,y), Reach(y,z), where y > 1i32;
+    '''
+    # No path can extend (0, 1) through 1. Dropping the test adds (0, 2..4).
+    expected = [(0, 1), (1, 2), (1, 3), (1, 4), (2, 3), (2, 4), (3, 4)]
+    run = specialization_runner(work, outputs, query, expected)
+    full = run('specialize(s)')
+    if run('specialize[only(Step, Reach@0); only(Step, Reach@1);](s)') != full:
+        raise SystemExit('Selecting both Step sites changed the default CPU expansion')
+    partial = run('specialize[only(Step, Reach@1);](s)')
+    inline = run('specialize[only();](s)')
+    if len({full, partial, inline}) != 3:
+        raise SystemExit('Expected distinct CPU expansions for two, one and zero Step views')
+    print(f'Specialize expansions (bytes): default = explicit all = {len(full)}, '
+          f'partial = {len(partial)}, inline = {len(inline)}; all four CPU runs returned {expected}.')
+
+
+def filter_edges(work, outputs):
+    """Choose the seed pattern, seed predicate and sole-delta predicate independently."""
+    query = '''
+        struct FilteredPaths;
+        relation Edge(x:i32,y:i32,tag:i32) = (edges.map(|(x,y)| (x,y,i32::from(x == 3))));
+        relation Reach(x:i32,y:i32);
+        output Reach;
+        Seed: Reach(*x,*y) :- Edge(x,y,0i32), where x != 2i32;
+        Step: Reach(*x,*z) :- Reach(x,y), Edge(y,z,_), where x < 1i32;
+    '''
+    # The tag excludes (3,4), Seed's test excludes (2,3), and Step's test
+    # prevents extending (1,2). Only (0,1) propagates, through three rounds.
+    expected = [(0, 1), (0, 2), (0, 3), (0, 4), (1, 2)]
+    run = specialization_runner(work, outputs, query, expected)
+    default = run('specialize(s)')
+    if run('specialize[only(Seed, Edge@0, pattern);](s)') != default:
+        raise SystemExit('Selecting just the seed pattern changed the default CPU expansion')
+
+    seed = 'only(Seed, Edge@0, where@1);'
+    predicate = run(f'specialize[{seed}](s)')
+    mixed = run(f'specialize[{seed} only(Step, Reach@0, where@2);](s)')
+    replay = run('views::select[filters](s)',
+                 '--bind', 'filters.Seed.Edge@0.pattern=inline',
+                 '--bind', 'filters.Seed.Edge@0.where@1=materialize',
+                 '--bind', 'filters.Step.Reach@0.where@2=materialize')
+    if replay != mixed:
+        raise SystemExit('Replaying mixed filter choices changed the manual CPU expansion')
+    full = run('specialize[only(Seed, Edge@0); only(Step, Reach@0);](s)')
+    inline = run('specialize[only();](s)')
+    if len({default, predicate, mixed, full, inline}) != 5:
+        raise SystemExit('Expected distinct pattern, predicate, mixed, full and inline CPU expansions')
+    print(f'Seed and sole-delta filters: default and mixed replay match manual choices; '
+          f'all seven CPU runs returned {expected}.')
+
+
+def nested(work, outputs, expected):
+    """Check both erasure and a changed, independently authored MiniLinq route."""
+    compile_graph, execute = closure_fixture(work, outputs, SOURCE.format(binding=''), expected)
 
     graph = '''parent <- fork(l);
         r <- rule::structures[Transitive, delta(Reach@0), read <- {scalar, chunked}; match read {
@@ -123,9 +207,6 @@ fn main() {{
         local <- rule::physical[Transitive, delta(Reach@0), fn(x) {
             y <- cq::materialize(x); return y;
         }](p);'''
-    def execute():
-        subprocess.run([*command, '-o', work / 'nested'], cwd=ROOT, check=True)
-        subprocess.run([work / 'nested'], cwd=work, check=True)
 
     default = compile_graph(retained + ' r <- rule::structures[Transitive, delta(Reach@0), fn(x) { return x; }](local);')
     execute()
@@ -154,7 +235,9 @@ fn main() {{
         ::mini_linq::passes::stage, ::mini_linq::passes::sequence,
         ::mini_linq::passes::sequential, ::mini_linq::passes::translate_pull
     }; plan = 0; lower = 3;](l)'''
-    if compile_graph(providers.replace('fork(l)', split), '--bind', 'index=runs') != expansions['runs']:
+    split_storage = 'storage' + split.removeprefix('fork').removesuffix('(l)') + '(i)'
+    if compile_graph(providers.replace('fork(l)', split), '--bind', 'index=runs',
+                     storage=split_storage) != expansions['runs']:
         raise SystemExit('Factoring through a checked ordering changed the selected expansion')
     execute()
     if default == plain or len({plain, *expansions.values()}) != 3:
@@ -163,7 +246,187 @@ fn main() {{
           'hash/sorted expansions agree; all three local plans returned the expected closure.')
 
 
-def verify(work, outputs):
+def application(work, outputs, emitted):
+    """Compare the application optimizer with a directly authored wave schedule."""
+    source = work / 'application.rs'
+    source.write_text('''#![recursion_limit = "512"]
+fn main() {
+    let rows = [(1i32,)];
+    let mut result: Vec<_> = include!("application.expr").collect();
+    result.sort_unstable();
+    assert_eq!(result, [(1,), (2,), (3,), (4,), (5,)]);
+}
+''')
+    command = rustc(outputs, source, 'cq_datalog', 'mini_linq', 'cq_storage')
+    def expand(name):
+        (work / 'application.expr').write_bytes((emitted / f'{name}.expr').read_bytes())
+        return subprocess.check_output([*command, '-Zunpretty=expanded'], cwd=ROOT,
+                                       env={**os.environ, 'RUSTC_BOOTSTRAP': '1'})
+    direct = expand('direct')
+    if expand('chosen') != direct:
+        raise SystemExit('Application optimizer changed expansion for the same wave partition')
+    subprocess.run([*command, '-o', work / 'application'], cwd=ROOT, check=True)
+    subprocess.run([work / 'application'], cwd=work, check=True)
+    print(f'Application and direct wave expansions match ({len(direct)} bytes); CPU produced five rows.')
+
+
+def order_policy(work, outputs):
+    """An application linked against the local MiniLinq analysis API."""
+    build = rustc(outputs, ROOT / 'tools/order_policy.rs', 'cq_cost_model', 'cq_cost',
+                  'cq_evidence', 'cq_schedule', 'serde_json', 'syn')
+    guide = (ROOT / 'doc/pipeline.md').read_text().split('### Replacing valuation search and prices\n', 1)[1]
+    pricing = work / 'pricing.rs'
+    pricing.write_text('{\n' + guide.split('```rust\n', 1)[1].split('\n```', 1)[0] + '\n}\n')
+    subprocess.run([*build, '-o', work / 'policy'], cwd=ROOT, check=True,
+                   env={**os.environ, 'CQ_POLICY_GUIDE': str(pricing)})
+    subprocess.run([work / 'policy'], cwd=work, check=True)
+    source = work / 'paths.rs'
+    command = rustc(outputs, source, 'cq_datalog', 'mini_linq', 'cq_storage')
+    for name in ('left', 'right'):
+        pipeline = (work / f'{name}.pipeline').read_text()
+        source.write_text(f'''#![recursion_limit = "512"]
+fn main() {{
+    let edges: [(i32, i32); {len(EDGES)}] = {EDGES};
+    let mut rows: Vec<_> = cq_datalog::datalog! {{
+        {pipeline}
+        struct Paths;
+        relation Edge(x:i32,y:i32) = (edges);
+        relation Path(x:i32,y:i32);
+        output Path;
+        Two: Path(*x,*z) :- Edge(x,y), Edge(y,z);
+    }}.collect();
+    rows.sort_unstable();
+    assert_eq!(rows, [(0,2),(1,3),(2,4)]);
+}}
+''')
+        subprocess.run([*command, '-o', work / name], cwd=ROOT, check=True)
+        subprocess.run([work / name], cwd=work, check=True)
+    print('Both application-selected physical orders returned the expected paths.')
+
+
+def joint_selection(work, outputs, compiler):
+    """Run the guide's actual graph and strategy, then replay each half independently."""
+    work.mkdir()
+    guide = (ROOT / 'doc/pipeline.md').read_text().split('### Searching across export\n', 1)[1]
+    graph, strategy = (s.split('\n```', 1)[0] for s in guide.split('```text\n')[1:3])
+    (work / 'build.dl').write_text(graph)
+    (work / 'strategy.dl').write_text(strategy)
+    query = SOURCE.replace('Reach(y,z);', 'Reach(y,z), where y > 1i32;')
+    (work / 'query.dl').write_text(query.format(binding=''))
+    (work / 'Edge.csv').write_text(''.join(f'{x},{y}\n' for x, y in EDGES))
+    left, right = [f'filters.Transitive.Reach@{i}.where@2' for i in range(2)]
+    command = [outputs['cq-compile'], '--source', 'query.dl', '--graph', 'build.dl',
+               '--compiler-hash', compiler]
+    plans = [*command, '--emit', 'plans']
+    pipeline = [*command, '--emit', 'pipeline', '--schedule', 'strategy.dl']
+
+    def reject(cmd, *args):
+        result = subprocess.run([*cmd, '--out', 'rejected', *args], cwd=work, capture_output=True)
+        if not result.returncode or (work / 'rejected').exists() or result.stdout:
+            raise SystemExit(f'Invalid selection published an artifact: {cmd} {args}')
+        return result.stderr.decode()
+
+    # Bind target rates to the consumed-record configuration, not a different
+    # compiler invocation. No external CQ/VO files are used in this test.
+    first = ['--bind', f'{left}=materialize']
+    second = ['--bind', f'{right}=inline']
+    reject(plans, *first)
+    reject(pipeline)
+    subprocess.run([*plans, *first, *second, '--out', 'unbound.json'], cwd=work, check=True)
+    subprocess.run([work.parent / 'evidence'], cwd=work, check=True)
+    facts = (work / 'facts.json').read_text()
+    binding = f'declared_evidence r##"{facts}"## {{ Edge = "Edge" full [x="x",y="y"]; }}'
+    (work / 'query.dl').write_text(query.format(binding=binding))
+
+    def select(filename, *args):
+        return json.loads(subprocess.check_output([*pipeline, '--out', filename, *args], cwd=work))
+
+    # Two assignments at each level after one pin. No per-export limit or
+    # partial winner can satisfy this test.
+    if 'more than 3 plans' not in reject(pipeline, *first, '--max-plans', '3'):
+        raise SystemExit('Joint plan limit did not cover both stages')
+    best = select('best.rs', *first, '--max-plans', '4')
+    choices = dict(best['bindings'])
+    if set(choices) != {left, right, 'delivery'} or choices[left] != 'materialize':
+        raise SystemExit(f'Missing cross-stage receipt: {choices}')
+    saved = work / 'receipt.json'
+    saved.write_text(json.dumps(best))
+    replay = ['--replay-selection', saved]
+    if select('replay.rs', *replay) != best or (work / 'best.rs').read_bytes() != (work / 'replay.rs').read_bytes():
+        raise SystemExit('Joint selection replay changed the pipeline or receipt')
+    reject(pipeline, *replay, '--bind', f'{left}=inline')
+    reject(pipeline, *replay, '--max-plans', '4')
+    for key in ('input_hash', 'pipeline_hash'):
+        saved.write_text(json.dumps(dict(best, **{key: 'other'})))
+        reject(pipeline, *replay)
+    # Force a non-default specialization. Independently replay the graph
+    # into a stored input, then let cq-cost resolve the same rule schedule.
+    selected = select('partial.rs', *first, *second, '--max-plans', '2')
+    identity = subprocess.check_output([*plans, *first, *second, '--out', 'plans.json'], cwd=work).decode().strip()
+    if selected['input_hash'] != identity:
+        raise SystemExit('Selected export differs from direct replay')
+    subprocess.run([outputs['cq-cost'], 'plan', '--plans', 'plans.json', '--evidence', 'facts.json',
+                    '--schedule', 'strategy.dl', '--out', 'report.json', '--pipeline', 'separate.rs'],
+                   cwd=work, check=True)
+    packet = (work / 'partial.rs').read_text()
+    if packet != (work / 'separate.rs').read_text() or 'only' not in packet:
+        raise SystemExit('Stock projection lost the selected filter placement')
+    source = work / 'joint.rs'
+    source.write_text(f'''#![recursion_limit = "512"]
+fn main() {{
+    let edges: [(i32, i32); {len(EDGES)}] = {EDGES};
+    let mut rows: Vec<_> = cq_datalog::datalog! {{
+        {packet}
+        {query.format(binding='')}
+    }}.collect();
+    rows.sort_unstable();
+    assert_eq!(rows, [(0,1),(1,2),(1,3),(1,4),(2,3),(2,4),(3,4)]);
+}}
+''')
+    build = rustc(outputs, source, 'cq_datalog', 'mini_linq', 'cq_storage')
+    subprocess.run([*build, '-o', work / 'joint'], cwd=ROOT, check=True)
+    subprocess.run([work / 'joint'], cwd=work, check=True)
+    # Replacing the known fork with an independent custom route may be
+    # exportable, but a stock planner must never silently erase that route.
+    (work / 'build.dl').write_text(graph.replace('fork(l)', 'fork[routes = [0 => pipeline { stage = ::mini_linq::passes::stage(batch(32)); }];](l)'))
+    if 'incumbent' not in reject(pipeline, *first, *second):
+        raise SystemExit('Expected an explicit rejection of a non-replayable graph')
+    print('Joint graph and schedule: one budget and receipt, exact replay, identical separate pipeline, seven CPU rows.')
+
+
+def target_selection(work, outputs, compiler):
+    """Exercise target-specific graph results and planning, without GPU execution."""
+    guide = (ROOT / 'doc/pipeline.md').read_text().split('### Parallel and GPU graph results\n', 1)[1]
+    for target, block in zip(('cpu-par', 'gpu'), guide.split('```text\n')[1:3], strict=True):
+        directory = work / target
+        directory.mkdir()
+        graph = block.split('\n```', 1)[0]
+        (directory / 'build.dl').write_text(graph)
+        (directory / 'Edge.csv').write_text(''.join(f'{x},{y}\n' for x, y in EDGES))
+        query = directory / 'query.dl'
+        query.write_text(SOURCE.format(binding=''))
+        cmd = [outputs['cq-compile'], '--source', 'query.dl', '--graph', 'build.dl',
+               '--target', target, '--compiler-hash', compiler]
+        def run(emit, out, *args):
+            return subprocess.check_output([*cmd, '--emit', emit, '--out', out, *args], cwd=directory)
+        run('plans', 'unbound.json')
+        subprocess.run([work / 'evidence'], cwd=directory, check=True)
+        facts = (directory / 'facts.json').read_text()
+        query.write_text(SOURCE.format(binding=f'declared_evidence r##"{facts}"## {{ Edge = "Edge" full [x="x",y="y"]; }}'))
+        identity = run('plans', 'plans.json').decode().strip()
+        receipt = run('pipeline', 'joint.rs', '--max-plans', '1')
+        if json.loads(receipt)['input_hash'] != identity:
+            raise SystemExit(f'{target} joint search changed the recorded input')
+        (directory / 'selection.json').write_bytes(receipt)
+        run('pipeline', 'replay.rs', '--replay-selection', 'selection.json')
+        subprocess.run([outputs['cq-cost'], 'plan', '--plans', 'plans.json', '--evidence', 'facts.json',
+                        '--out', 'report.json', '--pipeline', 'separate.rs'], cwd=directory, check=True)
+        if len({(directory / path).read_bytes() for path in ('joint.rs', 'replay.rs', 'separate.rs')}) != 1:
+            raise SystemExit(f'{target} replay changed macro configuration')
+        print(f'{target}: direct and joint planning and replay produced identical macro configurations.')
+
+
+def verify(work, outputs, check_policy):
     cost = outputs['cq-cost']
     with cost.open('rb') as binary:
         compiler = 'sha256:' + hashlib.file_digest(binary, 'sha256').hexdigest()
@@ -188,6 +451,9 @@ def verify(work, outputs):
                         '--out', 'report.json', '--pipeline', 'pipeline.rs', *flags],
                        cwd=work, check=True)
         return json.loads((work / 'report.json').read_text())
+
+    if check_policy:
+        order_policy(work, outputs)
 
     # Resolve numeric pins independently from a report produced without a schedule.
     ordinary = formula()['report']
@@ -308,7 +574,11 @@ fn main() {{
     # Pretty-printing alone doesn't type-check, link or execute the macro output.
     subprocess.run([*command, '-o', work / 'replay'], cwd=ROOT, check=True)
     subprocess.run([work / 'replay'], cwd=work, check=True)
+    joint_selection(work / 'joint', outputs, compiler)
+    target_selection(work, outputs, compiler)
     nested(work, outputs, expected)
+    specialization(work, outputs)
+    filter_edges(work, outputs)
     print(f'Identical numeric, direct, symbolic, editable and replayed expansions ({len(reference)} bytes); swapped plan differs; '
           f'CPU closure returned {len(expected)} expected rows.')
 
@@ -316,9 +586,16 @@ fn main() {{
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('build_messages', type=Path)
+    parser.add_argument('--order-policy', action='store_true',
+                        help='also check an external order policy (requires the sibling MiniLinq build)')
+    parser.add_argument('--application', type=Path, metavar='DIR',
+                        help='compare Round implementations emitted by the application test into CQ_APPLICATION_DIR')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        verify(Path(tmp), artifacts(args.build_messages))
+        outputs = artifacts(args.build_messages)
+        if args.application:
+            application(Path(tmp), outputs, args.application)
+        verify(Path(tmp), outputs, args.order_policy)
 
 
 if __name__ == '__main__':

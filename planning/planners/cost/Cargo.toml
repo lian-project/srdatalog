@@ -7,11 +7,13 @@ license.workspace = true
 publish = false
 
 [features]
+device-replay = ["dep:cq-gpu-datalog-core"]
 planner-calibration = ["dep:cq-storage", "cq-storage/planner-calibration", "dep:cq-load", "cq-load/planner-calibration"]
 
 [dependencies]
 cq-cost-model.workspace = true
 cq-schedule = { path = "../../schedule" }
+cq-schedule-graph = { path = "../../schedule-graph" }
 cq-syntax.workspace = true
 cq-evidence.workspace = true
 cq-lang-cq.workspace = true
@@ -19,6 +21,8 @@ cq-lang-vo.workspace = true
 cq-planning.workspace = true
 cq-lang-datalog-round.workspace = true
 cq-datalog-configuration.workspace = true
+cq-datalog-optimizations.workspace = true
+cq-gpu-datalog-core = { path = "../../../backends/gpu/datalog", optional = true }
 cq-stage.workspace = true
 cq-pipeline.workspace = true
 cq-lang-gpu.workspace = true

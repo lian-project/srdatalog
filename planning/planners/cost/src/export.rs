@@ -281,6 +281,15 @@ pub fn export_cq(source: &str, normal: &cq::Program, plan: &vo::Program, configu
     })
 }
 
+/// Importing the same checked records in memory or via files must bind the
+/// same cost evidence. The records themselves have a separate identity.
+pub fn consumed_configuration(language: &str, compiler_hash: String, target: Target) -> Configuration {
+    Configuration {
+        compiler_hash, target,
+        invocation: format!("cq-cost export {language}: consumed checked records"),
+    }
+}
+
 /// Project the complete checked Round and the normalized CQ/VO pairs consumed
 /// for every hole. Missing key/seed/steady holes and unrelated programs are errors.
 pub fn export_datalog(source: &str, program: &round::Program, plans: &[(cq::Program, vo::Program)], configuration: Configuration) -> Result<PlannerInput> {

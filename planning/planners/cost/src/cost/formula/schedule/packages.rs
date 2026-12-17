@@ -1,82 +1,86 @@
 //! Independently linkable vocabularies for the existing planner and targets.
 //! The spelling of a word is not the name of a serialized tuning field.
-use super::super::{ExecutionModel, ExpansionPolicy, HostRates, Price, Recursion};
+use super::super::{ExecutionModel, ExpansionPolicy, HostRates, PlanConstraints, Price, Recursion};
 pub use super::relations::JoinOrder;
-use super::{Decisions, Domain, Library, Origin, PlanConstraints, Result, Statement};
+use super::{
+    CodegenPlan, Domain, Library, Origin, PlannerInput, Request, Requests, Result, Statement,
+};
 use syn::{
     Ident, LitBool, LitInt, Token,
     parse::{Nothing, ParseStream, Parser},
 };
 
-// Only this adapter knows the fixed fields of the stock backend request.
-// Each nominal domain has its own table even if the carriers coincide.
-pub enum Valuation {}
-impl Domain for Valuation {
-    type Key = usize;
-    type Value = String;
-}
-pub enum SizeRatio {}
-impl Domain for SizeRatio {
-    type Key = String;
-    type Value = usize;
-}
-pub enum Sweep {}
-impl Domain for Sweep {
-    type Key = ();
-    type Value = bool;
-}
-pub enum InputHash {}
-impl Domain for InputHash {
-    type Key = ();
-    type Value = String;
-}
-pub enum ExecutionCosts {}
-impl Domain for ExecutionCosts {
-    type Key = ();
-    type Value = HostRates;
+// This is the numeric request understood by the stock solver, not an
+// enumeration of the domains that may occur in a schedule.
+impl Request for PlanConstraints {
+    type Output = CodegenPlan;
+
+    fn bind(&mut self, input: &PlannerInput) {
+        self.input_hash
+            .get_or_insert_with(|| input.input_hash.clone());
+    }
+
+    fn requires_output(&self) -> bool {
+        !self.variants.is_empty() || !self.ratios.is_empty() || self.sweep.is_some()
+    }
+
+    fn validate(&self, input: &PlannerInput) -> Result<()> {
+        self.validate(input).map(|_| ())
+    }
+
+    fn check(&self, output: &CodegenPlan) -> Result<()> {
+        output.check_constraints(self)
+    }
 }
 
-macro_rules! variant_domains {
-    ($($name:ident : $value:ty => $field:ident),* $(,)?) => {
-        $(
-            pub enum $name {}
-            impl Domain for $name { type Key = usize; type Value = $value; }
-        )*
-        fn variants(facts: &mut Decisions, tuning: &mut PlanConstraints) {
-            $(for (id, value) in facts.take::<$name>() {
-                tuning.variants.entry(id).or_default().$field = Some(value);
-            })*
+macro_rules! coordinate {
+    ($name:ident, $key:ty, $value:ty, |$request:ident, $k:pat_param, $v:ident| $body:expr) => {
+        pub enum $name {}
+        impl Domain for $name {
+            type Key = $key;
+            type Value = $value;
+            const LOWER: Option<fn(&mut Requests, $key, $value) -> Result<()>> =
+                Some(|requests, $k, $v| {
+                    let $request = requests.require::<PlanConstraints>();
+                    $body;
+                    Ok(())
+                });
         }
     };
 }
-variant_domains! {
-    QueryExecution: ExecutionModel => execution_model,
-    GrainSize: usize => grain_size,
-    ChunksPerWorker: usize => chunks_per_worker,
-    SequentialThreshold: usize => sequential_threshold,
-    ExpansionPool: ExpansionPolicy => expansion_pool,
-    SplitLevels: bool => split_levels,
-    FactorRoot: bool => factor_root,
-    DistributeRoots: bool => distribute_roots,
-    ReservePreviousOutput: bool => reserve_previous_output,
-}
 
-pub(super) fn lower(facts: &mut Decisions) -> PlanConstraints {
-    let mut tuning = PlanConstraints {
-        input_hash: facts.take::<InputHash>().next().map(|(_, v)| v),
-        join_orders: facts.take::<JoinOrder>().collect(),
-        valuations: facts.take::<Valuation>().collect(),
-        host_rates: facts.take::<ExecutionCosts>().next().map(|(_, v)| v),
-        sweep: facts.take::<Sweep>().next().map(|(_, v)| v),
-        ratios: facts.take::<SizeRatio>().collect(),
-        ..Default::default()
+coordinate!(Valuation, usize, String, |r, id, value| r
+    .valuations
+    .insert(id, value));
+coordinate!(SizeRatio, String, usize, |r, key, value| r
+    .ratios
+    .insert(key, value));
+coordinate!(Sweep, (), bool, |r, (), value| r.sweep = Some(value));
+coordinate!(InputHash, (), String, |r, (), value| r.input_hash =
+    Some(value));
+coordinate!(ExecutionCosts, (), HostRates, |r, (), value| r.host_rates =
+    Some(value));
+
+macro_rules! variant {
+    ($name:ident, $value:ty, $field:ident) => {
+        coordinate!($name, usize, $value, |r, id, value| {
+            r.variants.entry(id).or_default().$field = Some(value)
+        });
     };
-    variants(facts, &mut tuning);
-    tuning
 }
+variant!(QueryExecution, ExecutionModel, execution_model);
+variant!(GrainSize, usize, grain_size);
+variant!(ChunksPerWorker, usize, chunks_per_worker);
+variant!(SequentialThreshold, usize, sequential_threshold);
+variant!(ExpansionPool, ExpansionPolicy, expansion_pool);
+variant!(SplitLevels, bool, split_levels);
+variant!(FactorRoot, bool, factor_root);
+variant!(DistributeRoots, bool, distribute_roots);
+variant!(ReservePreviousOutput, bool, reserve_previous_output);
 
 pub fn core() -> Result<Library> {
     let mut lib = Library::default();
+    lib.define("original", super::projection)?;
     lib.define("rule", |_, args| {
         if let Ok(ordinal) = syn::parse2::<LitInt>(args.clone()) {
             let n = ordinal.base10_parse::<usize>()?;

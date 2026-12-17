@@ -2,7 +2,7 @@
 //! Prices never authorize a new compiler path. A pinned decision removes
 //! alternatives; unrelated decisions retain their normal cost comparisons.
 use super::{CodegenPlan, PlanningContext, Origin, PlannerInput, Result, Target, error, round};
-use cq_stage::route::Choice;
+use cq_schedule::policy::{Alternatives, Work};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -195,14 +195,15 @@ pub struct SerialPlan {
 
 pub(super) fn serial(env: &PlanningContext<'_, '_>) -> Result<BTreeMap<usize, SerialPlan>> {
     let mut selected = BTreeMap::new();
+    let request = env.constraints();
     for h in &env.report.holes {
         let Origin::Rule { variant, .. } = h.origin else { continue };
         let incumbent = ExecutionModel::recorded(env.recorded, h.hole)?;
-        let evaluation = if env.tuning.host_rates.is_some() {
+        let evaluation = if request.host_rates.is_some() {
             env.proposals.evaluation_work(h)?.filter(|n| n.is_finite() && *n < u64::MAX as f64)
         } else { None };
         let price = |delivery| {
-            let rates = env.tuning.host_rates?;
+            let rates = request.host_rates?;
             let rate = match delivery { ExecutionModel::Pull => rates.pull, ExecutionModel::Push => rates.push };
             // No comparison between per-changing-row and whole-run costs.
             if h.basis == cq_cost_model::Basis::PerRow { return None; }
@@ -212,15 +213,25 @@ pub(super) fn serial(env: &PlanningContext<'_, '_>) -> Result<BTreeMap<usize, Se
                 if !n.is_finite() || n <= 0.0 { return None; }
                 n.ceil() as u64
             } else { 1 };
-            rate.startup.checked_mul(starts)?.checked_add(rate.per_work.checked_mul(work)?)
+            // Each invocation pays both costs. Shared builds are already
+            // charged by the relational model, not by either delivery mode.
+            Work::<std::convert::Infallible>::local(rate.startup.checked_mul(starts)?)
+                .combine(Work::local(rate.per_work.checked_mul(work)?))
+                .quote(|never| match *never {})
         };
         let pull_cost = price(ExecutionModel::Pull);
         let push_cost = price(ExecutionModel::Push);
-        let pull = Choice::new(ExecutionModel::Pull, pull_cost);
-        let push = Choice::new(ExecutionModel::Push, push_cost);
-        let best = match incumbent { ExecutionModel::Pull => pull.or(push), ExecutionModel::Push => push.or(pull) };
-        let pin = env.tuning.variants.get(&variant).and_then(|v| v.execution_model);
-        let delivery = pin.unwrap_or(best.plan);
+        let pin = request.variants.get(&variant).and_then(|v| v.execution_model);
+        let models = [ExecutionModel::Pull, ExecutionModel::Push];
+        let candidates = Alternatives::new(incumbent).extend(
+            models.into_iter().filter(|&m| m != incumbent)
+        );
+        let delivery = env.alternatives::<super::schedule::packages::QueryExecution, _>(&variant, candidates)?
+            .pin(pin)
+            .select(|model| match model {
+                ExecutionModel::Pull => pull_cost,
+                ExecutionModel::Push => push_cost,
+            }).value;
         let basis = if pin.is_some() { "pinned" } else if pull_cost.is_some() && push_cost.is_some() {
             "host rates × estimated work and starts"
         } else { "recorded: need host rates and comparable invocation/work estimates" };

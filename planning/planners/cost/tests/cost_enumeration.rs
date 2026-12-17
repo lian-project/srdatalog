@@ -100,20 +100,58 @@ fn atom_query(atoms: &[Vec<&str>]) -> String {
     format!("struct Query; {declarations} Query({first}) :- {body};")
 }
 
+fn rocq_body(atoms: &[Vec<&str>]) -> String {
+    let mut names = BTreeMap::new();
+    let body: Vec<Vec<usize>> = atoms.iter().map(|atom| atom.iter().map(|name| {
+        let next = names.len();
+        *names.entry(*name).or_insert(next)
+    }).collect()).collect();
+    format!("{body:?}").replace(',', ";")
+}
+
+// The fixture gives each occurrence its own R{i}, so the actual demanded
+// source keys can be read back without reconstructing binding semantics.
+fn write_order_case(proof: &mut String, case: usize, atoms: &[Vec<&str>], coarse: &[Candidate]) {
+    use std::fmt::Write;
+    let mut optimum = usize::MAX;
+    let traces: Vec<_> = coarse.iter().map(|candidate| {
+        let mut keys = vec![&[][..]; atoms.len()];
+        for demand in &candidate.demands {
+            let i: usize = demand.logical_relation.strip_prefix('R').unwrap().parse().unwrap();
+            assert!(keys[i].is_empty() && !demand.key.is_empty());
+            keys[i] = &demand.key;
+        }
+        let cost = candidate.order.iter().map(|&i| if keys[i].is_empty() { i + 1 } else { 1 }).sum();
+        optimum = optimum.min(cost);
+        std::iter::once(candidate.order.as_slice()).chain(candidate.order.iter().map(|&i| keys[i]))
+            .collect::<Vec<_>>()
+    }).collect();
+    let body = rocq_body(atoms);
+    let traces = format!("{traces:?}").replace(',', ";");
+    writeln!(proof, "Example orders_{case} : agrees {body} {traces} = true. Proof. vm_compute. reflexivity. Qed.").unwrap();
+    writeln!(proof, "Example minimum_{case} : option_map (@snd _ _) (selected {body} free) = Some {optimum}. Proof. vm_compute. reflexivity. Qed.").unwrap();
+}
+
 #[test]
 fn complete_small_candidate_sets_equal_independent_permutations() {
-    for atoms in [
+    let mut output = std::env::var_os("CQ_ROCQ_ORDERS").map(|path| (path, String::from(
+        "From Stdlib Require Import List.\nFrom Calculus Require Import AtomOrder OrderExample.\nImport ListNotations.\n"
+    )));
+    for (case, atoms) in [
         vec![vec!["x"], vec!["y"], vec!["z"]],
         vec![vec!["x", "y"], vec!["y", "z"], vec!["z", "w"]],
         vec![vec!["x", "y"], vec!["x"], vec!["y"], vec!["z"]],
         vec![vec!["x", "y"], vec!["y", "z"], vec!["z", "x"]],
         vec![vec!["a", "b"], vec!["c", "d"], vec!["b", "c"], vec!["a", "d"]],
-    ] {
+    ].into_iter().enumerate() {
         let input = cq(&atom_query(&atoms));
         let actual = candidates(&input);
         let coarse = atom_orders(&actual);
         assert_eq!(orders(&coarse), oracle(&atoms), "{atoms:?}");
         assert_eq!(coarse.len(), orders(&coarse).len(), "no factorial filter duplicates");
+        if let Some((_, proof)) = &mut output {
+            write_order_case(proof, case, &atoms, &coarse);
+        }
         let distinct: BTreeSet<_> = actual.iter().map(advice).collect();
         assert_eq!(distinct.len(), actual.len(), "no valuation is generated twice");
         one_current(&actual);
@@ -122,6 +160,62 @@ fn complete_small_candidate_sets_equal_independent_permutations() {
             // Final legality belongs to production, not the enumeration oracle.
             realize(&input, &candidate);
         }
+    }
+    if let Some((path, proof)) = output {
+        std::fs::write(path, proof).unwrap();
+    }
+}
+
+#[test]
+fn repeated_reads_share_one_build_per_key() {
+    use std::fmt::Write;
+    let input = cq(r#"
+        struct Walk;
+        relation R(src:i32,dst:i32) = (edges);
+        Walk(a,d) :- R(a,b), R(b,c), R(c,d);
+    "#);
+    let coarse = atom_orders(&candidates(&input));
+    let expected = oracle(&[vec!["a","b"], vec!["b","c"], vec!["c","d"]]);
+    assert_eq!(orders(&coarse), expected);
+    let mut cold = usize::MAX;
+    let mut warm = usize::MAX;
+    let mut proof = std::env::var_os("CQ_ROCQ_SHARED").map(|path| (path, String::from(
+        "From Stdlib Require Import List. From Calculus Require Import SharedOrder.\nImport ListNotations ExampleChain.\n"
+    )));
+    for (case, candidate) in coarse.iter().enumerate() {
+        realize(&input, candidate);
+        let order = &candidate.order;
+        let mut keys = BTreeSet::new();
+        for demand in &candidate.demands {
+            assert_eq!(demand.logical_relation, "R");
+            assert!(keys.insert(demand.key.as_slice()));
+        }
+        let expected_keys = match order[0] {
+            0 => vec![vec![0]],
+            1 => vec![vec![0], vec![1]],
+            2 => vec![vec![1]],
+            _ => unreachable!(),
+        };
+        assert!(keys.iter().copied().eq(expected_keys.iter().map(Vec::as_slice)));
+        // OrderExample.price: the first (unkeyed) read costs i+1;
+        // the connected chain has exactly two subsequent keyed reads.
+        let local = order[0] + 3;
+        let with_right = local + if keys.contains(&[0][..]) { 5 } else { 0 };
+        let without = with_right + if keys.contains(&[1][..]) { 7 } else { 0 };
+        cold = cold.min(without);
+        warm = warm.min(with_right);
+        if let Some((_, text)) = &mut proof {
+            let order = format!("{order:?}").replace(',', ";");
+            let keys = format!("{:?}", keys.iter().collect::<Vec<_>>()).replace(',', ";");
+            writeln!(text, "Example trace_{case} : agrees {order} {keys} = true /\\ price [] {order} = Some {without} /\\ price [right] {order} = Some {with_right}. Proof. vm_compute. repeat split. Qed.").unwrap();
+        }
+    }
+    if let Some((path, mut text)) = proof {
+        let rust = format!("{:?}", expected.iter().collect::<Vec<_>>()).replace(',', ";");
+        writeln!(text, "Definition found := AtomOrder.orders q AtomOrder.free OrderExample.price.").unwrap();
+        writeln!(text, "Example complete : subset found {rust} = true /\\ subset {rust} found = true. Proof. vm_compute. repeat split. Qed.").unwrap();
+        writeln!(text, "Example optima : option_map (@snd _ _) (plan AtomOrder.free both []) = Some {cold} /\\ option_map (@snd _ _) (plan AtomOrder.free both [right]) = Some {warm}. Proof. vm_compute. repeat split. Qed.").unwrap();
+        std::fs::write(path, text).unwrap();
     }
 }
 
@@ -343,6 +437,66 @@ fn a_checked_lookup_schedule_is_the_generated_valuation_with_its_reads() {
     // The atom orders remain candidates of the same space.
     assert!(atom_orders(&actual).iter().all(|candidate| candidate.steps.len() == 3));
     assert!(!atom_orders(&actual).is_empty());
+}
+
+// Compare partial reads before any coalescing into Candidate.order or a
+// set of demands: those two summaries lose the interleaving and projections.
+#[test]
+fn partial_traces_match_the_reference() {
+    use std::fmt::Write;
+    let mut proof = std::env::var_os("CQ_ROCQ_PARTIAL").map(|path| (path, String::from(
+        "From Stdlib Require Import List. From Calculus Require Import PartialExample PartialMemo.\nImport ListNotations.\n"
+    )));
+    for (case, atoms) in [
+        vec![vec!["k","v"], vec!["k","w"], vec!["w","u"]],
+        vec![vec!["a","b"], vec!["b","c"], vec!["c","d"], vec!["d","a"]],
+        vec![vec!["a","b","c","x"], vec!["a","p"], vec!["b","q"], vec!["c","r"]],
+    ].into_iter().enumerate() {
+        let input = cq(&atom_query(&atoms));
+        let body = proof.as_ref().map(|_| rocq_body(&atoms));
+        for partial_reads in [PartialReads::Rows, PartialReads::Distinct] {
+            let distinct = partial_reads == PartialReads::Distinct;
+            for limit in [0, 1, atoms.len()] {
+                let space = Space { partial_reads, phased: limit };
+                let found = enumerate_under(&input, &input.holes[0], space).unwrap();
+                let mut traces = BTreeSet::new();
+                let mut minimum = usize::MAX;
+                for candidate in &found {
+                    realize(&input, candidate);
+                    assert!(phased(candidate) <= limit);
+                    let mut trace = Vec::new();
+                    let mut work = 0;
+                    for step in &candidate.steps {
+                        let read = step.read.as_ref().unwrap();
+                        let kind = if !read.partial { 0 } else if step.introduces { 2 } else { 1 };
+                        let mut retained = vec![read.source_occurrence, kind];
+                        let mut key = Vec::new();
+                        for column in &read.columns {
+                            retained.push(column.source_column);
+                            if step.bound_before.contains(column.variable.as_ref().unwrap()) {
+                                key.push(column.source_column);
+                            }
+                        }
+                        work += if kind == 0 && key.is_empty() { 9 } else { 1 };
+                        trace.push(retained);
+                        trace.push(key);
+                    }
+                    assert!(traces.insert(trace), "duplicate valuation: {}", advice(candidate));
+                    minimum = minimum.min(work);
+                }
+                assert!(!traces.is_empty());
+                if let (Some((_, text)), Some(body)) = (&mut proof, &body) {
+                    let traces = format!("{:?}", traces.iter().collect::<Vec<_>>()).replace(',', ";");
+                    writeln!(text, "Example paths_{case}_{distinct}_{limit} : agrees {body} {distinct} {limit} {traces} = true. Proof. vm_compute. reflexivity. Qed.").unwrap();
+                    writeln!(text, "Example work_{case}_{distinct}_{limit} : best {body} {distinct} {limit} = Some {minimum}. Proof. vm_compute. reflexivity. Qed.").unwrap();
+                    writeln!(text, "Example memo_{case}_{distinct}_{limit} : option_map (@snd _ _) (plan {body} {distinct} {limit}) = Some {minimum}. Proof. vm_compute. reflexivity. Qed.").unwrap();
+                }
+            }
+        }
+    }
+    if let Some((path, text)) = proof {
+        std::fs::write(path, text).unwrap();
+    }
 }
 
 #[test]

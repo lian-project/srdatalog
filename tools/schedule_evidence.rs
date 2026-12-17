@@ -57,12 +57,12 @@ fn main() {
         }],
     };
     let mut facts = request.collect(Path::new(".")).unwrap();
-    let price = |id: &str| ev::Fact {
+    let price = |id: &str, n: u64| ev::Fact {
         id: id.into(),
         source: ev::Source::Declared,
         claim: ev::Claim::Equal,
         value: Some(ev::Rational {
-            numerator: "1".into(),
+            numerator: n.to_string(),
             denominator: "1".into(),
         }),
         lower: None,
@@ -77,16 +77,26 @@ fn main() {
             artifact_hash: None,
         },
     };
+    let target = match plan.configuration.target {
+        record::Target::Cpu => "cpu",
+        record::Target::CpuPar => "cpu-par",
+        record::Target::Gpu => "gpu",
+    };
     facts.targets.insert(
-        "cpu".into(),
+        target.into(),
         ev::TargetEvidence {
             configuration_hash: plan.identity.configuration_hash,
             unit: ev::Unit::DeclaredRowWork,
-            build_per_row_h: price("cpu.h"),
-            merge_per_row_m: price("cpu.m"),
+            build_per_row_h: price(&format!("{target}.h"), 1),
+            merge_per_row_m: price(&format!("{target}.m"), 1),
             index_per_group_g: None,
             scan_per_row_s: None,
-            partition: None,
+            partition: (target != "cpu").then(|| ev::PartitionCosts {
+                workers: price("workers", 4),
+                phase: price("phase", 8),
+                frontier_row: price("frontier", 1),
+                capacity: price("capacity", 4096),
+            }),
         },
     );
     fs::write("facts.json", facts.canonical_json().unwrap()).unwrap();

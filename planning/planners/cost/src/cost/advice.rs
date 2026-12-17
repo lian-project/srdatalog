@@ -346,20 +346,46 @@ pub fn compile_datalog_advice(input: &PlannerInput, plans: &[RulePlan]) -> Resul
     compile_datalog_advice_checked(&recorded(input)?, plans)
 }
 
+/// Reconstruct the common logical program, then ask the linked provider
+/// to check its physical realization before changing any orders.
+pub(crate) fn check_incumbent(
+    input: &PlannerInput,
+    check: impl FnOnce(&round::Program, &round::Program) -> Result<()>,
+) -> Result<()> {
+    const REJECT: &str = "cannot replay the compiler graph incumbent exactly; use direct graph emission";
+    // A provider may be called with an imported record. Validate indices
+    // and source erasure before projecting any variant into directives.
+    input.check()?;
+    if !matches!(input.checked_ir, CheckedIr::Datalog { source_form: record::SourceForm::Authored, .. }) {
+        return Err(error(format!("{REJECT} (missing authored source)")));
+    }
+    let original = recorded(input)?;
+    let planned = plans_with(input, &original, |_| Ok(None))
+        .and_then(|plans| compile_datalog_advice_checked(&original, &plans))
+        .map_err(|reason| error(format!("{REJECT} ({reason})")))?;
+    check(&original, &planned).map_err(|reason| error(format!("{REJECT} ({reason})")))
+}
+
 /// The default `datalog!` pipeline with `plans` as the incremental `plan(..)`
 /// arguments, run by `compile_round` from the authored program: the recorded
 /// source with its views and hoisted invariants erased (CK-DL-Specialize),
 /// under the recorded driver, hoisting again where the recorded source did.
 fn compile_datalog_advice_checked(original: &round::Program, plans: &[RulePlan]) -> Result<round::Program> {
-    use round::incremental::source;
-    let recorded = &original.storage.incremental.strata.source;
-    let authored = source::invariants::erase(&source::views::erase(recorded)?)?;
+    use cq_datalog_configuration::passes;
+    let inc = &original.storage.incremental;
+    let (authored, specialization) = passes::replay_specialization(&inc.strata)?;
     let mut datalog = cq_datalog_configuration::DatalogConfiguration::default();
+    if !specialization.is_empty() {
+        datalog.specialize = Some(cq_stage::Invocation {
+            path: syn::parse_quote!(::cq_datalog::passes::specialize),
+            arguments: specialization,
+        });
+    }
     datalog.incremental = Some(cq_stage::Invocation {
         path: syn::parse_quote!(::cq_datalog::passes::incremental),
-        arguments: cq_datalog_configuration::passes::incremental_packet(original.storage.incremental.driver, plans),
+        arguments: passes::incremental_packet(inc.driver, plans),
     });
-    let pipeline = datalog.resolve_entry(!recorded.invariants.is_empty())?;
+    let pipeline = datalog.resolve_entry(!inc.strata.source.invariants.is_empty())?;
     let planned = cq_datalog_configuration::compile_round(&pipeline, authored.to_token_stream())?;
     for hole in &planned.holes {
         let pipeline = hole.invocation_pipeline()?;

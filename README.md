@@ -67,6 +67,8 @@ Input declarations bind Rust collections of tuples. The first rule seeds `Reach`
 
 **Find the fastest correct build:** [work through Polonius](#tuning-a-program-analysis-polonius). Collect input statistics, print the plan, change one recursive join, then compare release builds against all 22 output relations. The lowest estimated cost is a starting point, not a measured win.
 
+**Search compiler and rule choices together:** `cq-compile --emit pipeline` combines the compiler graph and rule strategy in [one bounded search](doc/pipeline.md#searching-across-export). `--emit plans` instead exports one exact graph for inspection with `cq-cost`. See [parallel CPU and GPU graph results](doc/pipeline.md#parallel-and-gpu-graph-results) for target-specific requirements. Neither option is required to run a query.
+
 **Control compilation directly:** the planner emits the same `pipeline { ... }` language you can write before `struct` in `datalog!`. For example, to prioritize the changing input in recursive rules and stream results into admission, insert this block before `struct Reachability;`:
 
 ```rust

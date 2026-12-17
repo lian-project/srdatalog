@@ -1,9 +1,10 @@
 //! Datalog graph edges. Pass packets belong to the compiler that consumes them.
-use super::Library;
+use super::{Library, compiler::Compiler};
 use cq_cost::cost::invariant_bridges;
 use cq_cost_model::record::Result;
 use cq_datalog_configuration::passes;
-use cq_lang_datalog_round::incremental::{self, source, strata};
+use cq_stage_schedule::Stages;
+use cq_lang_datalog_round::{Hole, demands, incremental::{self, source, strata}};
 use proc_macro2::TokenStream;
 
 /// Bridge orders are version-specific Incremental advice, not a permutation
@@ -19,6 +20,25 @@ fn bridges(input: &strata::Program, arguments: TokenStream) -> syn::Result<incre
 
 /// Installable independently of any cost model, planning policy or backend.
 pub fn library() -> Result<Library> {
+    with_compiler(std::rc::Rc::new(super::host::compiler()?))
+}
+
+fn requirements(compiler: &Compiler, hole: &Hole) -> syn::Result<Option<demands::Requirements>> {
+    if hole.plan.is_none() {
+        return Ok(None);
+    }
+    let report = compiler.stages.observe::<demands::Requirements>(
+        Compiler::queue(hole)?, hole.lower, None,
+    )?;
+    if report.is_none() {
+        return Err(syn::Error::new_spanned(
+            &hole.pipeline, "selected prefix did not report lookup requirements",
+        ));
+    }
+    Ok(report)
+}
+
+pub(super) fn with_compiler(compiler: std::rc::Rc<Compiler>) -> Result<Library> {
     let mut lib = Library::default();
     lib.translation::<TokenStream, source::Program>("surface_if_let", |tokens, arguments| {
         syn::parse2(passes::surface_if_let(tokens, arguments)?)
@@ -33,8 +53,13 @@ pub fn library() -> Result<Library> {
     lib.translation("invariant_bridges", bridges)?;
     // Both consume Fork's packet (including its default CQ roles and terminal
     // registry). Fork checks the final holes against Storage's lookup demands.
-    lib.translation("storage", cq_datalog_storage::compile_with)?;
-    lib.translation("fork", cq_datalog_fork::compile_with)?;
+    let observer = compiler.clone();
+    lib.translation("storage", move |source, args| {
+        cq_datalog_storage::compile_using(source, args, &|hole| requirements(&observer, hole))
+    })?;
+    lib.translation("fork", move |source, args| {
+        cq_datalog_fork::compile_using(source, args, &|hole| requirements(&compiler, hole))
+    })?;
     Ok(lib)
 }
 

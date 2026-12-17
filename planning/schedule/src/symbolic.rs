@@ -305,9 +305,7 @@ impl<T, E> Space<'_, T, E> {
             binding?;
             active += 1;
         }
-        if !covers(bindings, &self.pins) {
-            return Err(Error::Binding("receipt conflicts with pins".into()));
-        }
+        check_pins(bindings, &self.pins)?;
         if active != bindings.len() {
             return Err(Error::Binding(
                 "unknown or inactive choice in replay".into(),
@@ -342,10 +340,7 @@ impl<T, E> Space<'_, T, E> {
         bindings: &Bindings,
         matches: impl FnOnce(&T) -> Result<bool, E>,
     ) -> Result<Option<T>, Error<E>> {
-        let artifact = self.replay(bindings)?;
-        Ok(matches(&artifact)
-            .map_err(Error::Evaluation)?
-            .then_some(artifact))
+        validate(self.replay(bindings)?, matches)
     }
 
     /// Policy.v: restrict the supplied proposals, not the implementation
@@ -370,6 +365,23 @@ fn covers(path: &Bindings, pins: &Bindings) -> bool {
     pins.iter().all(|(k, v)| path.get(k) == Some(v))
 }
 
+fn check_pins<E>(receipt: &Bindings, pins: &Bindings) -> Result<(), Error<E>> {
+    if covers(receipt, pins) {
+        Ok(())
+    } else {
+        Err(Error::Binding("receipt conflicts with pins".into()))
+    }
+}
+
+// Eligibility.validate: the artifact has already passed exact replay or
+// matched the pins. Rejection is not an evaluation error or a high price.
+fn validate<T, E>(
+    value: T,
+    eligible: impl FnOnce(&T) -> Result<bool, E>,
+) -> Result<Option<T>, Error<E>> {
+    Ok(eligible(&value).map_err(Error::Evaluation)?.then_some(value))
+}
+
 // Both interpreters deliver only matching leaves here. An external
 // proposal transfers its receipt; streaming search lends its path.
 fn rank<C: Ord, T, E>(
@@ -379,8 +391,8 @@ fn rank<C: Ord, T, E>(
     eligible: &impl Fn(&T) -> Result<bool, E>,
     price: &mut impl FnMut(&T) -> Result<C, E>,
 ) -> Result<(), Error<E>> {
-    let value = outcome.map_err(Error::Evaluation)?;
-    if eligible(&value).map_err(Error::Evaluation)? {
+    if let Some(value) = validate(outcome.map_err(Error::Evaluation)?, eligible)? {
+        // Outcomes.assess: even a single eligible plan has a fallible price.
         let cost = price(&value).map_err(Error::Evaluation)?;
         if best
             .as_ref()

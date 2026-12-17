@@ -147,34 +147,34 @@ $\mathrm{proj}_{\bar c}$ is injective on the rows matching the slots
 (\code{proj\_injective\_const}, \code{proj\_injective\_repeat}); a predicate
 only removes rows and keeps injectivity. A view \emph{filters} when its slots
 or its predicates are nonempty; every view filters.
-\paragraph{Hoisted predicates.} Predicates are hoisted only in a rule with
-step variants: some body occurrence of the rule reads a member of its head's
-component (its changing positions are nonempty). Only such a rule's compiled
-variants run once per round, and a predicate local to one atom would
-otherwise be re-evaluated over the whole relation by every call
-(H-FilterRank, O-Restrict). A rule with seed variants only runs once, so a
-view would add maintenance and memory without removing any repeated work; it
-keeps its predicates. The slot part of the rewrite applies to every rule. In a
-rule with step variants, after
-\textsc{DL-Reflexive}, let $L$ be the entries of
-$\mathrm{local\_predicates}(\mathrm{body})$
-(\code{cq\_lang\_cq::hypergraph::local\_predicates}, the H-Local targets CQ
-ordering uses; one source of truth) that are written (not implied domains),
-have nonempty targets, have every target a top-level positive atom, and whose
-every \code{Term::Closed} parameter is closed (transparent, naming no rule
-variable: the test applied to view constants), and each of whose targets is
-read as a non-delta occurrence by some step variant: the rule has a changing
-occurrence other than that target. A target that is the rule's only changing
-occurrence is always the delta scan of the step version; there the predicate
-is a per-row test on fresh rows (H-FilterRank applies it on the scan) and a
-view would only add per-round maintenance, so the predicate stays in the
-body. These are the \emph{hoisted
-predicates}. The predicates $P_i$ of the atom at body position $i$ are the
-hoisted predicates whose targets contain $i$, in body order, each renamed by
-$\rho_i$ from rule variables to the view's argument names (the name at the
-variable's first-occurrence position in the atom, as the view's columns are
-named). Every hoisted predicate's \code{where} item is removed from the rule;
-each of its targets, one or several, reads a view enforcing it.
+\paragraph{Predicate placement.} Number clauses in the input rule before
+\textsc{DL-Reflexive}. Let $L$ be the remaining written H-Local predicates
+with closed parameters and nonempty sets $T(p)$ of covering positive
+top-level atoms. A covering atom binds every variable of $p$; implied
+domains and predicates over Rust-bound variables are not candidates.
+Dropping a reflexive clause changes no binding or covering atom.
+Let $B$ be the positions with a nonempty constant/repeat pattern.
+The legal assignments and selection are
+\[
+ E=\{(i,\mathsf{pattern})\mid i\in B\}
+   \cup\{(i,p)\mid p\in L,\ i\in T(p)\},\qquad S\subseteq E.
+\]
+Put $A_i=[p\in L\mid(i,p)\in S]$ in body order and
+$C=\{p\mid\exists i.\ (i,p)\in S\}$. Remove exactly the tests in $C$.
+A single assignment suffices because all atoms share a valuation.
+Let $P_i$ be the atom's slot pattern if $(i,\mathsf{pattern})\in S$,
+otherwise the all-column pattern. The latter keeps constants and repeats
+in the consuming read, even if a view enforces predicates. Rename each
+assigned predicate by $\rho_i$, mapping variables to their first column
+names. An atom with neither a selected pattern nor assigned predicates
+is unchanged.
+
+\paragraph{Default policy (not a premise).} Choose every filtering pattern.
+For changing positions $D$ of a rule, choose all edges of $p$ precisely if
+$\forall i\in T(p).\ \exists d\in D.\ d\ne i$. This avoids building views
+for one-shot seed tests or tests local to the only delta scan. An explicit
+selection can instead materialize either. The criterion concerns work,
+not validity or optimality.
 \paragraph{Identity and scope.} The pair $(R,P)$ identifies the view,
 $P$ compared structurally: equal pairs share one $R_P$, named fresh
 \code{\_\_cq\_view\_}$R$\code{\_}$n$ through the existing \code{Fresh}.
@@ -182,13 +182,13 @@ Negated atoms, heads and atoms with no slot and no hoisted predicate are
 unchanged.
 \begin{mathpar}
 \Rule{DL-Specialize}{R(\bar a)\text{ positive top-level body atom at position }i\quad
- \mathit{slots}=\mathrm{pattern}(\bar a)\\
- \mathit{preds}=[\rho_i(p)\mid p\in L,\ i\in\mathsf{targets}(p)]\quad
+ S\subseteq E\quad\mathit{slots}=P_i\\
+ \mathit{preds}=[\rho_i(p)\mid p\in A_i]\quad
  \mathit{slots}\neq\emptyset\lor\mathit{preds}\neq[\,]\\
  \bar c=[1..n]\setminus F(P)\quad
  R_P=\mathrm{view}(R,(\mathit{slots},\mathit{preds}))\text{ shared per }(R,P)}
  {R(\bar a)\leadsto R_P(\bar a|_{\bar c})\quad
-  \mathsf{where}\ p\leadsto\epsilon\ (p\in L)\\
+  \mathsf{where}\ p\leadsto\epsilon\ (p\in C)\\
   \mathrm{component}[R_P]=\mathrm{component}[R]\quad
   \Delta R_P\text{ exists}\iff\Delta R\text{ exists}}
 \end{mathpar}
@@ -224,8 +224,7 @@ authored Strata program.
  N<|S.\mathrm{rules}|\quad
  N\text{ certified once}\\
  q\text{ mentions no view}\quad
- \mathrm{head}(q)=\mathrm{head}(S.\mathrm{rules}_N)\quad
- \mathrm{component}(\mathrm{head}(q))\text{ recursive}}
+ \mathrm{head}(q)=\mathrm{head}(S.\mathrm{rules}_N)}
  {\mathrm{WF}_{\mathrm{Specialization}}(S,(N,q))}
 \end{mathpar}
 \paragraph{Meaning.} In every state
@@ -622,10 +621,14 @@ share one walk over a variant's checked occurrence order: a positive atom
 binds its variables, a \code{let} or \code{for} its pattern, nothing else
 binds (\textsc{DL-Available}). A read's layout key uses only columns available
 at its written position. Independently, Storage records the \emph{lookup
-demands} of the planned rule holes: for each stream read of a hole's
-Plan-Prefix plan whose right side is (a projection or selection of) an
-occurrence's rename, the key columns, rename constants and point selections in
-source ordinals, bound like the occurrence's read.
+demands} of the planned rule holes. A compiler reports nonempty sets of
+source columns indexed by non-guard positive occurrence. Storage binds each
+to the current variant's read. For Plan-Prefix these are the stream reads
+whose right side is (a projection or selection of) an occurrence's rename:
+the key columns, rename constants and point selections in source ordinals.
+The selected implementation must report every required lookup; further
+steps preserve this observation or supply a new one. Fork checks inclusion
+on the final holes, not equality of the initial and final plans.
 \begin{mathpar}
 \Rule{DL-Available}{o=\mathrm{order}(v)\quad
  B_0=\emptyset\quad
@@ -1247,8 +1250,8 @@ termination and Rust premises.
 
 
 \subsection{Specialize: Strata to Strata}
-After \code{stratify}, in every configuration, apply \textsc{DL-Reflexive},
-hoist the hoisted predicates and replace each specialized atom by its view
+After \code{stratify}, apply \textsc{DL-Reflexive}, hoist the predicates
+covered by the selection and replace each selected atom by its view
 (\textsc{DL-Specialize}), following the precedent of
 \code{stratify::invariants}. The checker re-derives every view and every rule
 from the authored source rather than trusting the recorded lists, and checks
@@ -1257,11 +1260,11 @@ the certificates against the rules the rewrite changed.
 \Rule{CK-DL-Specialize}{\mathrm{WF}_{\mathrm{Strata}}(s)\quad
  \forall v\in t.\mathrm{views}.\ \mathrm{WF}_{\mathrm{View}}(t,v)\\
  \forall c\in t.\mathrm{specializations}.\ \mathrm{WF}_{\mathrm{Specialization}}(t,c)\quad
- (t.\mathrm{views},t.\mathrm{rules})=\mathrm{rederive}(s)\\
+ S\subseteq E(s)\quad (t.\mathrm{views},t.\mathrm{rules})=\mathrm{rederive}(s,S)\\
  N\text{ certified}\iff\text{the rewrite beyond substitution changed }s.\mathrm{rules}_N\\
  \mathrm{erase}_{\mathrm{views}}(t)=s\text{ exactly}\quad
  \mathrm{component}_t[R_P]=\mathrm{component}_s[R]}
- {\mathrm{check}_{\mathrm{specialize}}(s,t)}
+ {\mathrm{check}_{\mathrm{specialize}}(s,S,t)}
 \end{mathpar}
 Refinement is \code{specialize\_const}, \code{specialize\_repeat},
 \code{specialize\_pred} and \code{reflexive\_drop} under the view invariant
@@ -1766,6 +1769,14 @@ changes the recorded protocol from \code{grouped\_map} or \code{set} to
 \code{bulk}; its correspondence checker checks and reverses both fields. With
 \code{layouts(runs)} it instead replaces them with \code{RunLayout<K, V>}
 (\code{RunLayout<K, ()>} for a key set), which requires the default Fx hasher.
+A relation assignment is constant on the keyed layouts of each named IDB.
+For a mixed recording let $A$ be the list of keyed IDB layout addresses
+$(r,v,k,\pi)$: relation, full or delta lifetime, key length and complete
+ordered column permutation. A saved assignment $M$ replays on $A$ exactly
+when $A$ has no repeats and is a permutation of the keys of $M$.
+The provider at address $a$ is then $M(a)$, never a function of the
+position of $a$ in $A$. This address check does not replace the provider
+side conditions below.
 Unit-key scan layouts, EDB layouts, other Storage records and
 CQ queues are unchanged. The checker requires every IDB canonical layout of
 the target to be \code{bulk}.

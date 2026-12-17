@@ -61,6 +61,8 @@ members = [
     "planning/planners/cost",
     "planning/planners/datalog",
     "planning/schedule",
+    "planning/schedule-graph",
+    "planning/stage-schedule",
 ]
 exclude = ["backends/gpu", "applications/doop-full/planner"]
 

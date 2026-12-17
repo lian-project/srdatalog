@@ -10,16 +10,17 @@ use cq_syntax::symbol_name;
 use quote::quote;
 
 fn common(env: &LoweringContext<'_>) -> Result<CodegenPlan> {
-    let mut source: round::incremental::source::Program = syn::parse_str(env.source)?;
+    let inc = &env.recorded.storage.incremental;
+    let (mut source, specialization) = passes::replay_specialization(&inc.strata)?;
     source.declared_evidence = None;
     let hash = passes::shared_filter_hash(&source);
-    let inc = &env.recorded.storage.incremental;
     let mut packet = passes::incremental_packet(inc.driver, env.orders);
     if !inc.strata.source.invariants.is_empty() {
         packet.extend(quote!(hoist_invariants;));
     }
     let mut program = DatalogConfiguration::defaults();
     program.stratify.as_mut().unwrap().arguments = quote!(source_hash(#hash));
+    program.specialize.as_mut().unwrap().arguments = specialization;
     program.incremental.as_mut().unwrap().arguments = packet;
     program.cq = Some(cq_datalog_fork::cq_defaults());
     Ok(CodegenPlan {
@@ -68,38 +69,11 @@ pub(super) fn parallel(
 ) -> Result<CodegenPlan> {
     let mut assembly = common(env)?;
     let recorded = env.recorded;
-    let mut storage = Vec::new();
-    if policy.keyed {
-        storage.push(syn::parse_quote!(::cq_datalog_hasher::hasher(keyed)));
-    }
-    storage.push(match policy.layouts {
-        "runs" => syn::parse_quote!(::cq_datalog_parallel::shard_storage(layouts(runs))),
-        "canonical" => syn::parse_quote!(::cq_datalog_parallel::shard_storage),
-        "sharded" => syn::parse_quote!(::cq_datalog_parallel::shard_storage(layouts(sharded))),
-        _ => return Err(error("unknown parallel storage layout")),
-    });
-    assembly.program.storage_rewrites = Some(storage);
-    let timing = &recorded.policy.timing;
-    assembly.program.fork.as_mut().unwrap().arguments = quote!(timing = #timing;);
-    let mut waves = Vec::new();
-    for (component, current) in env.planned.schedule.strata.iter().enumerate() {
-        let schedule = &recorded.schedule.strata[component];
-        if schedule.waves != current.waves {
-            let id = syn::Index::from(component);
-            let groups = schedule.waves.iter().map(|wave| {
-                let phase = &wave.phase;
-                let indices = &wave.holes;
-                quote!(#phase [#(#indices)*])
-            });
-            waves.push(quote!(#id { #(#groups)* }));
-        }
-    }
+    assembly.program.storage_rewrites = Some(policy.storage.rewrites());
+    assembly.program.fork.as_mut().unwrap().arguments = super::parallel::fork_packet(recorded);
     let mut route = Schedule::id();
-    if recorded.schedule.progress == round::schedule::RELATIONAL || !waves.is_empty() {
-        let progress = &recorded.schedule.progress;
-        let strata = (!waves.is_empty()).then(|| quote!(, strata(#(#waves),*)));
-        route =
-            Schedule::step(syn::parse_quote!(::cq_datalog_schedule::schedule(#progress #strata)))?;
+    if let Some(packet) = super::parallel::schedule_packet(recorded, env.planned) {
+        route = Schedule::step(syn::parse_quote!(::cq_datalog_schedule::schedule(#packet)))?;
     }
     if !policy.variants.is_empty() {
         let packet = policy.packet();
@@ -135,20 +109,19 @@ fn advice(previous: bool, spread: bool) -> Result<Advice> {
     Ok(path)
 }
 
-pub(super) fn device(
-    env: &LoweringContext<'_>,
-    selected: GpuPlan,
-    plan: GpuProgram,
-) -> Result<CodegenPlan> {
-    let mut assembly = common(env)?;
-    assembly.sweep = selected.driver();
-    let device = env
-        .recorded
+/// The incumbent uses the stock route before scheduling, with recorded
+/// maintenance ratios. Emission replaces those ratios and adds rule advice.
+pub(super) fn device_route(
+    p: &mut DatalogConfiguration,
+    recorded: &round::Program,
+    selected: Option<&GpuPlan>,
+) -> Result<()> {
+    let device = recorded
         .storage
         .device
         .as_ref()
         .ok_or_else(|| error("missing device realization"))?;
-    let source = &env.recorded.storage.incremental.strata.source;
+    let source = &recorded.storage.incremental.strata.source;
     let symbols = device.symbols.iter().map(|s| {
         let logical = &s.logical;
         let codec = &s.codec;
@@ -170,17 +143,15 @@ pub(super) fn device(
             continue;
         }
         let name = &decl.name;
-        let r = if decl.value.is_none() {
-            selected.maintenance[&symbol_name(name)].ratio
-        } else {
-            stored.ratio.unwrap_or(ratio)
+        let r = match selected {
+            Some(plan) if decl.value.is_none() => plan.maintenance[&symbol_name(name)].ratio,
+            _ => stored.ratio.unwrap_or(ratio),
         };
         if r != ratio {
             overrides.push(quote!(#name => #r));
         }
     }
     let storage = quote!(ratio(#ratio), ratios(#(#overrides),*), symbols(#(#symbols),*));
-    let p = &mut assembly.program;
     p.storage_rewrites = Some(vec![
         syn::parse_quote!(::cq_datalog_canonical::canonical(ordered)),
         syn::parse_quote!(::cq_gpu_datalog::device_storage(#storage)),
@@ -196,7 +167,7 @@ pub(super) fn device(
     // Refinement and storage must agree on the recorded codec vocabulary.
     let mut decomposition: cq_stage::Invocation = syn::parse_quote!(::cq_gpu_sequence::decompose);
     if !device.symbols.is_empty() {
-        let mut packets = env.recorded.holes.iter().map(|h| {
+        let mut packets = recorded.holes.iter().map(|h| {
             let mut passes = h
                 .pipeline
                 .passes
@@ -224,7 +195,6 @@ pub(super) fn device(
         decomposition.arguments = packet.clone();
     }
     cq.decompose = vec![decomposition];
-    cq.decompose.extend(advice(true, true)?.into_passes());
     cq.grade = Some(syn::parse_quote!(::cq_gpu_sequence::machine_grade));
     cq.print = Some(syn::parse_quote!(::cq_gpu_sequence::translate_arena));
     p.terminals = Some(syn::parse_quote!([::cq_gpu_sequence::translate_arena => batch]));
@@ -232,6 +202,18 @@ pub(super) fn device(
         binding = ::cq_gpu_datalog::bind_inputs,
         head_cursor
     ))]);
+    Ok(())
+}
+
+pub(super) fn device(
+    env: &LoweringContext<'_>,
+    selected: GpuPlan,
+    plan: GpuProgram,
+) -> Result<CodegenPlan> {
+    let mut assembly = common(env)?;
+    assembly.sweep = selected.driver();
+    device_route(&mut assembly.program, env.recorded, Some(&selected))?;
+    assembly.program.cq.as_mut().unwrap().decompose.extend(advice(true, true)?.into_passes());
     for v in plan.overrides {
         let s = &selected.scheduling[&v];
         let branch = assembly.rule_pipeline(v);

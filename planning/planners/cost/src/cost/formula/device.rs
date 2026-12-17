@@ -1,12 +1,35 @@
 //! GPU composition. The generic path algebra knows neither this refinement
 //! nor the producer's cut model. A cut suggestion is not a frontier proof.
-use super::{PlanningContext, Origin, ExpansionPolicy, Result, error, round};
+//! Structural choices use singleton suggestions or ordinal preferences.
+//! Bind their dependent continuations before ranking root placement.
+use super::{ExpansionPolicy, Origin, PlanningContext, Result, RuleConstraints, error, round};
 use std::collections::BTreeMap;
 use cq_cost_model::{Basis, HoleAdvice, variables::Decided};
-use cq_evidence::{Admission, Claim, RationalFact};
-use cq_stage::route::Choice;
+use cq_evidence::{Admission, Claim, RationalFact, RoundObservations};
+use cq_schedule::policy::Alternatives;
 use cq_syntax::{declared_evidence::EvidenceView, symbol_name};
 use serde::Serialize;
+
+/// Reproduce the unscheduled device route from independently reconstructed
+/// host storage. No recorded Fork queues or input bindings are carried over.
+#[cfg(feature = "device-replay")]
+pub fn check_incumbent(original: &round::Program, serial: &round::Program) -> Result<()> {
+    let mut program = cq_datalog_configuration::DatalogConfiguration::defaults();
+    program.cq = Some(cq_datalog_fork::cq_defaults());
+    super::emit::device_route(&mut program, original, None)?;
+    let pipeline = program.resolve_entry(false)?;
+    let [.., canonical, storage, fork, bind, _print] = pipeline.passes.as_slice() else {
+        return Err(error("incomplete stock GPU incumbent pipeline"));
+    };
+    let ordered = cq_datalog_optimizations::canonical(&serial.storage, canonical.arguments.clone())?;
+    let device = cq_gpu_datalog_core::storage::compile_with(&ordered, storage.arguments.clone())?;
+    let forked = cq_datalog_fork::compile_with(&device, fork.arguments.clone())?;
+    let replay = cq_gpu_datalog_core::bindings::compile_with(&forked, bind.arguments.clone())?;
+    if replay != *original {
+        return Err(error("the stock GPU macro cannot replay the compiler graph incumbent exactly"));
+    }
+    Ok(())
+}
 
 /// Requested execution of a steady variant. Adaptive probes with ordinary
 /// rounds. CycleMembers requires a separate diagonal-use proof at replay.
@@ -55,8 +78,121 @@ pub struct GpuPlan {
     pub sweep: bool,
 }
 
-// Compare a single root part to work/G plus the largest indivisible unit.
-// Neither a per-row estimate nor an unknown number of rounds is a run total.
+/// The valuation prefers its own realization (or the recorded one when no
+/// witness survives adoption). A manual singleton must still be eligible:
+/// Policy.manual_exact does not let a pin establish an implementation.
+pub fn factor_roots(eligible: bool) -> Alternatives<bool, impl Iterator<Item = bool>> {
+    Alternatives::new(false).extend(eligible.then_some(true))
+}
+
+/// A shape proof applies only to the unexpanded step. Replay checks the
+/// same logical proof against the actual layouts.
+#[derive(Clone, Copy)]
+pub enum Propagation { Ordinary, Linear, Guarded }
+
+/// Indexed by stable Incremental variant, never by hole number.
+pub fn propagations(planned: &round::Program, sweep: Option<bool>) -> Vec<Propagation> {
+    let mut shapes = vec![Propagation::Ordinary; planned.storage.incremental.variants.len()];
+    if sweep != Some(false) {
+        for i in 0..planned.context.strata.len() {
+            let Some(shape) = round::propagation::recognize(planned, i) else { continue };
+            if shape.guards.iter().filter(|g| g.positive).count() > 1 { continue; }
+            shapes[shape.variant] = if sweep.is_none() && shape.guarded_input(planned) {
+                Propagation::Guarded
+            } else {
+                Propagation::Linear
+            };
+        }
+    }
+    shapes
+}
+
+/// Coupled choices: grid splits address edge expansions; only interior
+/// boundaries suggest sharing. Neither request manufactures frontier records.
+#[derive(Clone, Copy)]
+pub struct Expansion {
+    pub factor_root: bool,
+    pub split_levels: bool,
+    pub pool: ExpansionPolicy,
+}
+
+/// Use only cuts witnessed for this factorization. In particular, pinning
+/// against the valuation discards both its cuts and its cascade price.
+pub fn expansions(
+    factor_root: bool, cuts: &[usize], levels: usize, pin: RuleConstraints,
+) -> Alternatives<Expansion, impl Iterator<Item = Expansion>> {
+    let split = cuts.iter().any(|&k| k == 1 || k + 1 == levels);
+    let pool = if cuts.iter().any(|&k| k > 1 && k + 1 < levels) {
+        ExpansionPolicy::Shared
+    } else {
+        ExpansionPolicy::Private
+    };
+    Alternatives::new(split).pin(pin.split_levels).bind(move |split_levels| {
+        Alternatives::new(pool).pin(pin.expansion_pool).map(move |pool| {
+            Expansion { factor_root, split_levels, pool }
+        })
+    })
+}
+
+impl Expansion {
+    fn scheduled(self) -> bool {
+        self.factor_root || self.split_levels || matches!(self.pool, ExpansionPolicy::Frontier(_))
+    }
+
+    /// Spread is the incumbent even when neither alternative has a price.
+    /// A frontier has no single-part implementation.
+    pub fn distributions(self) -> Alternatives<bool, impl Iterator<Item = bool>> {
+        Alternatives::new(true).extend((!matches!(self.pool, ExpansionPolicy::Frontier(_))).then_some(false))
+    }
+
+    /// A global sweep requests immediate propagation only on eligible,
+    /// otherwise unscheduled steps. A seed has no recursion at all.
+    pub fn recursions(
+        self, seed: bool, shape: Propagation, sweep: Option<bool>,
+    ) -> Alternatives<Option<Recursion>, impl Iterator<Item = Option<Recursion>>> {
+        let available = !seed && !self.scheduled() && !matches!(shape, Propagation::Ordinary);
+        let automatic = if available && matches!(shape, Propagation::Guarded) {
+            Recursion::Adaptive
+        } else {
+            Recursion::Rounds
+        };
+        Alternatives::new((!seed).then_some(automatic)).pin(sweep.map(|force| {
+            (!seed).then_some(if available && force { Recursion::Sweep } else { Recursion::Rounds })
+        }))
+    }
+}
+
+/// A seed is invoked only once, so there is no previous publication.
+pub fn reservations(seed: bool) -> Alternatives<bool> {
+    Alternatives::new(!seed)
+}
+
+/// A candidate borrows no model state. Copy suggested cuts into the report
+/// only once, after selection, not once per possible root placement.
+#[derive(Clone, Copy)]
+pub struct RuleCandidate {
+    pub expansion: Expansion,
+    pub recursion: Option<Recursion>,
+    pub reserve_previous: bool,
+    pub spread: bool,
+}
+
+/// Planning.bind_order: the continuation sees the actual pool and split,
+/// including manual restrictions, not the unconstrained cut suggestion.
+pub fn rule_candidates(
+    expansion: Expansion, seed: bool, shape: Propagation, sweep: Option<bool>, pin: RuleConstraints,
+) -> Alternatives<RuleCandidate, impl Iterator<Item = RuleCandidate>> {
+    expansion.recursions(seed, shape, sweep).bind(move |recursion| {
+        reservations(seed).pin(pin.reserve_previous_output).bind(move |reserve_previous| {
+            expansion.distributions().pin(pin.distribute_roots).map(move |spread| {
+                RuleCandidate { expansion, recursion, reserve_previous, spread }
+            })
+        })
+    })
+}
+
+/// Compare a single root part to work/G plus the largest indivisible unit.
+/// Neither a per-row estimate nor an unknown number of rounds is a run total.
 fn prices(env: &PlanningContext<'_, '_>, h: &HoleAdvice, d: Option<&Decided>, evaluation: Option<f64>) -> Option<(f64, f64)> {
     let machine = env.report.target_constants.partition.as_ref()?;
     let g = value(&machine.workers)?.max(1.0);
@@ -76,109 +212,154 @@ fn prices(env: &PlanningContext<'_, '_>, h: &HoleAdvice, d: Option<&Decided>, ev
     (work.is_finite() && spread.is_finite()).then_some((work, spread))
 }
 
-pub(super) fn select(env: &PlanningContext<'_, '_>) -> Result<GpuPlan> {
-    let maintenance = select_maintenance(env)?;
-    let mut scheduling = BTreeMap::new();
-    let mut order = Vec::new();
-    // The same logical proof is checked again against the replayed layouts.
-    // A schedule refers to stable Incremental variants, never hole numbers.
-    let mut recursion = vec![Recursion::Rounds; env.planned.storage.incremental.variants.len()];
-    if env.tuning.sweep != Some(false) {
-        for i in 0..env.planned.context.strata.len() {
-            let Some(shape) = round::propagation::recognize(env.planned, i) else { continue };
-            if shape.guards.iter().filter(|g| g.positive).count() > 1 { continue; }
-            if env.tuning.sweep == Some(true) {
-                recursion[shape.variant] = Recursion::Sweep;
-            } else if shape.guarded_input(env.planned) {
-                recursion[shape.variant] = Recursion::Adaptive;
-            }
+/// The same pair of quotes is reported even when placement is pinned.
+#[derive(Clone, Copy)]
+pub struct RootPrices {
+    pub declared: Option<f64>,
+    pub spread: Option<f64>,
+}
+
+impl RootPrices {
+    /// Reject a contradictory pin even when both prices are missing.
+    pub fn quote(self, variant: usize, candidate: &RuleCandidate) -> Result<Option<f64>> {
+        if matches!(candidate.expansion.pool, ExpansionPolicy::Frontier(_)) && !candidate.spread {
+            return Err(error(format!("variant {variant}: frontier requires spread roots")));
         }
+        Ok(if candidate.spread { self.spread } else { self.declared })
     }
-    let mut adaptive = Vec::new();
-    for h in &env.report.holes {
-        let Origin::Rule { variant, seed, .. } = h.origin else {
-            continue;
-        };
-        let old = &env.recorded.storage.incremental.variants[variant];
-        let v = env
-            .planned
-            .storage
-            .incremental
-            .variants
-            .get(variant)
-            .filter(|v| v.rule == old.rule && v.delta == old.delta)
-            .ok_or_else(|| error("variant identity changed during adoption"))?;
-        let d = env.proposals.realization(h);
-        let pin = env.tuning.variants.get(&variant).copied().unwrap_or_default();
-        let eligible = round::incremental::factored_root(v).is_some();
-        let factor = pin.factor_root.unwrap_or_else(|| eligible && d.map_or(old.factor, |d| d.factor.is_some()));
+}
+
+/// Quote the compatible realization only, falling back to evaluation work
+/// for a non-changing hole with a partition model and no witnessed cuts.
+pub fn root_prices(
+    env: &PlanningContext<'_, '_>, h: &HoleAdvice, d: Option<&Decided>,
+) -> Result<RootPrices> {
+    let evaluation = if d.and_then(|x| x.cuts.as_ref()).is_none()
+        && !h.origin.changing() && env.report.target_constants.partition.is_some() {
+        env.proposals.evaluation_work(h)?
+    } else { None };
+    let pair = prices(env, h, d, evaluation);
+    Ok(RootPrices { declared: pair.map(|p| p.0), spread: pair.map(|p| p.1) })
+}
+
+/// The only cascade that may inform expansion after selecting a root.
+/// The stock candidates respect the requested coordinates. Additional
+/// candidates must satisfy those same constraints and replay obligations.
+pub struct RuleOptions<'a> {
+    pub variant: usize,
+    pub cuts: &'a [usize],
+    pub prices: RootPrices,
+    levels: usize,
+    factor: bool,
+    seed: bool,
+    pin: RuleConstraints,
+    sweep: Option<bool>,
+}
+
+impl RuleOptions<'_> {
+    /// Bind the recognized step to this variant's compatible expansion.
+    pub fn candidates(
+        &self, shape: Propagation,
+    ) -> Alternatives<RuleCandidate, impl Iterator<Item = RuleCandidate> + '_> {
+        expansions(self.factor, self.cuts, self.levels, self.pin)
+            .bind(move |expansion| rule_candidates(expansion, self.seed, shape, self.sweep, self.pin))
+    }
+}
+
+/// Non-rule holes have no GPU rule alternatives. Factor preference is
+/// ordinal agreement with the chosen valuation, not work comparable to
+/// the subsequent root quotes.
+pub fn rule_options<'a>(
+    env: &'a PlanningContext<'_, '_>, h: &'a HoleAdvice,
+) -> Result<Option<RuleOptions<'a>>> {
+    let Origin::Rule { variant, seed, .. } = h.origin else { return Ok(None) };
+    let old = &env.recorded.storage.incremental.variants[variant];
+    let v = env.planned.storage.incremental.variants.get(variant)
+        .filter(|v| v.rule == old.rule && v.delta == old.delta)
+        .ok_or_else(|| error("variant identity changed during adoption"))?;
+    let d = env.proposals.realization(h);
+    let constraints = env.constraints();
+    let pin = constraints.variants.get(&variant).copied().unwrap_or_default();
+    let eligible = round::incremental::factored_root(v).is_some();
+    let preferred = d.map_or(old.factor, |d| d.factor.is_some());
+    let factor = factor_roots(eligible).pin(pin.factor_root).try_select(|&factor| {
         if factor && !eligible {
             return Err(error(format!("variant {variant}: ineligible factor root")));
         }
-        // A factored cascade is not a witness for an unfactored plan, or vice versa.
-        let d = d.filter(|d| d.factor.is_some() == factor);
-        let cuts = d
-            .and_then(|d| d.cuts.as_ref())
-            .map_or(&[][..], |cuts| cuts.at.as_slice());
-        let levels = d
-            .and_then(|d| d.order.cascade.as_ref())
-            .map_or(0, |c| c.levels.len());
-        // Grid splitting addresses edge expansions only; interior boundaries
-        // request a shared pool. Neither request manufactures frontier records.
-        let split = pin.split_levels.unwrap_or_else(|| cuts.iter().any(|&k| k == 1 || k + 1 == levels));
-        let pool = pin.expansion_pool.unwrap_or_else(|| {
-            if cuts.iter().any(|&k| k > 1 && k + 1 < levels) { ExpansionPolicy::Shared } else { ExpansionPolicy::Private }
-        });
-        let evaluation = if d.and_then(|x| x.cuts.as_ref()).is_none()
-            && !h.origin.changing() && env.report.target_constants.partition.is_some() {
-            env.proposals.evaluation_work(h)?
-        } else { None };
-        let price = prices(env, h, d, evaluation);
-        let declared_cost = price.map(|p| p.0);
-        let spread_cost = price.map(|p| p.1);
-        let frontier = matches!(pool, ExpansionPolicy::Frontier(_));
-        let spread = pin.distribute_roots.unwrap_or_else(|| frontier || Choice::new(true, spread_cost)
-            .or(Choice::new(false, declared_cost)).plan);
-        if frontier && !spread {
-            return Err(error(format!("variant {variant}: frontier requires spread roots")));
-        }
-        // A seed is invoked only once, so there is no previous publication.
-        let reserve_previous = pin.reserve_previous_output.unwrap_or(!seed);
-        let strategy = if factor || split || frontier { Recursion::Rounds } else { recursion[variant] };
-        if strategy == Recursion::Adaptive {
+        Ok(Some(factor != preferred))
+    })?.value;
+    // A factored cascade is not a witness for an unfactored plan, or vice versa.
+    let d = d.filter(|d| d.factor.is_some() == factor);
+    let cuts = d.and_then(|d| d.cuts.as_ref()).map_or(&[][..], |cuts| cuts.at.as_slice());
+    let levels = d.and_then(|d| d.order.cascade.as_ref()).map_or(0, |c| c.levels.len());
+    Ok(Some(RuleOptions {
+        variant, cuts, prices: root_prices(env, h, d)?, levels, factor, seed, pin,
+        sweep: constraints.sweep,
+    }))
+}
+
+/// Diagonal closure replaces *both* writers. Offer the replacement only
+/// after seeing the complete schedule, including pins on the seed. The
+/// separate diagonal-use proof remains a replay obligation (Diagonal.v).
+pub fn cycle_recursions(
+    planned: &round::Program, stratum: usize, scheduling: &BTreeMap<usize, GpuRulePlan>,
+) -> Option<(usize, Alternatives<Recursion, impl Iterator<Item = Recursion>>)> {
+    let cycle = round::cycle::recognize(planned, stratum)?;
+    let seed = planned.context.strata[stratum].seeds[0].variant;
+    let current = scheduling.get(&cycle.variant)?.recursion?;
+    let eligible = [seed, cycle.variant].iter().all(|v| scheduling.get(v).is_some_and(|r| {
+        let expansion = Expansion {
+            factor_root: r.factor_root, split_levels: r.split_levels, pool: r.expansion_pool,
+        };
+        !expansion.scheduled()
+    }));
+    Some((cycle.variant, Alternatives::new(current).extend(eligible.then_some(Recursion::CycleMembers))))
+}
+
+/// Stock offline composition; lowering receives only the selected plan.
+pub fn select(env: &PlanningContext<'_, '_>) -> Result<GpuPlan> {
+    let maintenance = select_maintenance(env)?;
+    let sweep = env.constraints().sweep;
+    let mut scheduling = BTreeMap::new();
+    let mut order = Vec::new();
+    let shapes = propagations(env.planned, sweep);
+    let mut adaptive = Vec::new();
+    for h in &env.report.holes {
+        let Some(options) = rule_options(env, h)? else { continue };
+        let variant = options.variant;
+        let prices = options.prices;
+        let chosen = options.candidates(shapes[variant])
+            .try_select(|candidate| prices.quote(variant, candidate))?.value;
+        if chosen.recursion == Some(Recursion::Adaptive) {
             adaptive.push(variant);
         }
         order.push(variant);
         scheduling.insert(
             variant,
             GpuRulePlan {
-                recursion: (!seed).then_some(strategy),
-                factor_root: factor,
-                split_levels: split,
-                expansion_pool: pool,
-                distribute_roots: spread,
-                reserve_previous_output: reserve_previous,
-                suggested_cuts: cuts.to_vec(),
-                declared_cost,
-                spread_cost,
+                recursion: chosen.recursion,
+                factor_root: chosen.expansion.factor_root,
+                split_levels: chosen.expansion.split_levels,
+                expansion_pool: chosen.expansion.pool,
+                distribute_roots: chosen.spread,
+                reserve_previous_output: chosen.reserve_previous,
+                suggested_cuts: options.cuts.to_vec(),
+                declared_cost: prices.declared,
+                spread_cost: prices.spread,
             },
         );
     }
-    // Cycle membership replaces *both* writers. Respect scheduling of either
-    // one, including a seed pin, irrespective of the order of recorded holes.
-    if env.tuning.sweep.is_none() {
-        for (i, s) in env.planned.context.strata.iter().enumerate() {
-            let Some(cycle) = round::cycle::recognize(env.planned, i) else { continue };
-            let replaces = [s.seeds[0].variant, cycle.variant];
-            if replaces.iter().all(|v| scheduling.get(v).is_some_and(|r| {
-                !r.factor_root && !r.split_levels && !matches!(r.expansion_pool, ExpansionPolicy::Frontier(_))
-            })) {
-                scheduling.get_mut(&cycle.variant).unwrap().recursion = Some(Recursion::CycleMembers);
-                adaptive.push(cycle.variant);
+    if sweep.is_none() {
+        for i in 0..env.planned.context.strata.len() {
+            let Some((variant, choices)) = cycle_recursions(env.planned, i, &scheduling) else { continue };
+            let chosen = choices.select(|&r| Some(r != Recursion::CycleMembers)).value;
+            if chosen == Recursion::CycleMembers {
+                scheduling.get_mut(&variant).unwrap().recursion = Some(chosen);
+                adaptive.push(variant);
             }
         }
     }
-    Ok(GpuPlan { scheduling, order, maintenance, adaptive, sweep: env.tuning.sweep == Some(true) })
+    Ok(GpuPlan { scheduling, order, maintenance, adaptive, sweep: sweep == Some(true) })
 }
 
 // One row of admission probes the live runs; each geometric merge moves
@@ -203,12 +384,19 @@ fn traffic(ratio: usize, batches: impl Iterator<Item = u64>) -> (f64, f64) {
 // single run b > floor(a/r); that publication merges the two. During those
 // b steps every probe also visits a. Decompose the final incomplete suffix
 // by the same rule. No loop over all predicted rounds for fixed r.
-fn uniform(ratio: usize, rows: u64, rounds: u64) -> (f64, f64) {
+fn uniform(ratio: usize, rows: u64, rounds: u64) -> Option<(f64, f64)> {
     let r = ratio as u64;
     let batch = rows as f64 / rounds as f64;
     if rounds <= r {
         let n = rounds as f64;
-        return ((n - 1.0) * batch, (n * (n + 1.0) / 2.0 - 1.0) * batch);
+        return Some(((n - 1.0) * batch, (n * (n + 1.0) / 2.0 - 1.0) * batch));
+    }
+    // Each r successive states more than doubles the count: b > a/r.
+    // Bound external offers by the same worst-case table as the stock
+    // family. A missing quote must not allocate in proportion to rounds.
+    const MAX_STATES: usize = 8 * u64::BITS as usize;
+    if ratio > MAX_STATES {
+        return None; // The first r publications would all need a state.
     }
     let mut single = vec![(1u64, 0.0, 0.0)];
     let mut suffix = 0;
@@ -219,6 +407,9 @@ fn uniform(ratio: usize, rows: u64, rounds: u64) -> (f64, f64) {
         let (b, extra_reads, extra_moves) = single[suffix];
         if b > rounds - a {
             break;
+        }
+        if single.len() == MAX_STATES {
+            return None;
         }
         single.push((
             a + b,
@@ -237,10 +428,51 @@ fn uniform(ratio: usize, rows: u64, rounds: u64) -> (f64, f64) {
             }
         }
     }
-    (probes * batch, merges * batch)
+    Some((probes * batch, merges * batch))
 }
 
-fn maintenance(env: &PlanningContext<'_, '_>, name: &str, baseline: usize) -> Option<MergePolicy> {
+const RATIOS: [usize; 3] = [2, 4, 8];
+
+/// Recorded incumbent, then the stock family in stable order. Library
+/// offers for `schedule::packages::SizeRatio` come after these candidates.
+pub fn ratios(baseline: usize) -> Alternatives<usize, impl Iterator<Item = usize>> {
+    Alternatives::new(baseline).extend(RATIOS.into_iter().filter(move |&r| r != baseline))
+}
+
+enum Publications<'a> {
+    Measured(&'a RoundObservations),
+    Uniform { rows: u64, rounds: u64 },
+}
+
+/// One evidence basis and one pair of declared rates for every competitor.
+pub struct MaintenancePrices<'a> {
+    pub basis: String,
+    publications: Publications<'a>,
+    build: f64,
+    merge: f64,
+}
+
+impl MaintenancePrices<'_> {
+    /// Measured histories support arbitrary ratios. Uniform extrapolation
+    /// returns unknown when it would exceed the stock table bound.
+    pub fn quote(&self, ratio: usize) -> Option<f64> {
+        if ratio < 2 { return None; }
+        let (reads, merges) = match self.publications {
+            Publications::Measured(history) => traffic(
+                ratio, history.entries.iter().map(|e| e.delta_rows.value.unwrap()),
+            ),
+            Publications::Uniform { rows, rounds } => uniform(ratio, rows, rounds)?,
+        };
+        let work = self.build * reads + self.merge * merges;
+        work.is_finite().then_some(work)
+    }
+}
+
+/// Use only complete, matching history, or exact paired estimates for a
+/// recorded stock ratio. No evidence means no authority to switch ratios.
+pub fn maintenance_prices<'a>(
+    env: &'a PlanningContext<'_, '_>, name: &str, baseline: usize,
+) -> Option<MaintenancePrices<'a>> {
     let stats = env.proposals.statistics();
     let source = &env.recorded.storage.incremental.strata.source;
     let mapped = source
@@ -263,31 +495,15 @@ fn maintenance(env: &PlanningContext<'_, '_>, name: &str, baseline: usize) -> Op
                 .all(|e| e.delta_rows.claim == Claim::Equal && e.delta_rows.value.is_some())
     });
     let target = &env.report.target_constants;
-    let h = value(&target.build_per_row_h)?;
-    let m = value(&target.merge_per_row_m)?;
-    let rank = |basis: String, cost: &dyn Fn(usize) -> (f64, f64)| {
-        let price = |r| {
-            let (reads, merges) = cost(r);
-            let work = h * reads + m * merges;
-            Choice::new(r, work.is_finite().then_some(work))
-        };
-        let best = [2, 4, 8]
-            .into_iter()
-            .filter(|&r| r != baseline)
-            .fold(price(baseline), |best, r| best.or(price(r)));
-        MergePolicy {
-            ratio: best.plan,
-            basis,
-            cost: best.cost,
-        }
-    };
+    let build = value(&target.build_per_row_h)?;
+    let merge = value(&target.merge_per_row_m)?;
     if let Some(history) = measured {
-        return Some(rank(history.run.run_id.clone(), &|r| {
-            traffic(
-                r,
-                history.entries.iter().map(|e| e.delta_rows.value.unwrap()),
-            )
-        }));
+        return Some(MaintenancePrices {
+            basis: history.run.run_id.clone(),
+            publications: Publications::Measured(history),
+            build,
+            merge,
+        });
     }
     let recorded = match mapped {
         Some(b) => stats.relations.get(&b.source),
@@ -301,22 +517,21 @@ fn maintenance(env: &PlanningContext<'_, '_>, name: &str, baseline: usize) -> Op
     if rows == 0 || rounds == 0 {
         return None;
     }
-    // A custom unbounded ratio can require a linear number of single-run
-    // states. Only extrapolate over the stock family; an observed history
-    // above can price arbitrary ratios in time linear in its actual size.
-    if ![2, 4, 8].contains(&baseline) {
+    if !RATIOS.contains(&baseline) {
         return None;
     }
-    Some(rank(
-        format!(
-            "uniform:{}:{}",
-            recursive.final_rows.id, recursive.rounds.id
-        ),
-        &|r| uniform(r, rows, rounds.min(rows)),
-    ))
+    Some(MaintenancePrices {
+        basis: format!("uniform:{}:{}", recursive.final_rows.id, recursive.rounds.id),
+        publications: Publications::Uniform { rows, rounds: rounds.min(rows) },
+        build,
+        merge,
+    })
 }
 
-fn select_maintenance(env: &PlanningContext<'_, '_>) -> Result<BTreeMap<String, MergePolicy>> {
+/// A pin replaces the entire extended family and is never priced. On a
+/// cold history Planning.select retains the recorded, unpriced incumbent.
+pub fn select_maintenance(env: &PlanningContext<'_, '_>) -> Result<BTreeMap<String, MergePolicy>> {
+    let pins = &env.constraints().ratios;
     let source = &env.recorded.storage.incremental.strata.source;
     let device = env.recorded.storage.device.as_ref().ok_or_else(|| error("missing device realization"))?;
     let mut choices = BTreeMap::new();
@@ -332,19 +547,26 @@ fn select_maintenance(env: &PlanningContext<'_, '_>) -> Result<BTreeMap<String, 
         let baseline = stored.ratio.unwrap_or(device.ratio);
         if decl.value.is_none() {
             let key = symbol_name(name);
-            let choice = match env.tuning.ratios.get(&key) {
-                Some(&ratio) if ratio < 2 => return Err(error("device maintenance ratio must be at least two")),
-                Some(&ratio) => MergePolicy { ratio, basis: "pinned".into(), cost: None },
-                None => maintenance(env, &key, baseline).unwrap_or_else(|| MergePolicy {
-                    ratio: baseline,
-                    basis: "recorded: no complete history or paired row/round estimates".into(),
-                    cost: None,
-                }),
+            let options = env.alternatives::<super::schedule::packages::SizeRatio, _>(
+                &key, ratios(baseline),
+            )?;
+            let pin = pins.get(&key).copied();
+            let prices = if pin.is_none() { maintenance_prices(env, &key, baseline) } else { None };
+            let best = options.pin(pin).try_select(|&ratio| {
+                if ratio < 2 {
+                    return Err(error("device maintenance ratio must be at least two"));
+                }
+                Ok(prices.as_ref().and_then(|p| p.quote(ratio)))
+            })?;
+            let basis = match prices {
+                Some(p) => p.basis,
+                None if pin.is_some() => "pinned".into(),
+                None => "recorded: no complete history or paired row/round estimates".into(),
             };
-            choices.insert(key, choice);
+            choices.insert(key, MergePolicy { ratio: best.value, basis, cost: best.cost });
         }
     }
-    for name in env.tuning.ratios.keys() {
+    for name in pins.keys() {
         if !choices.contains_key(name) {
             return Err(error(format!("no independent maintenance owner for {name}")));
         }
@@ -356,12 +578,27 @@ fn select_maintenance(env: &PlanningContext<'_, '_>) -> Result<BTreeMap<String, 
 mod tests {
     use super::*;
     #[test]
+    fn unbounded_ratio_offers_do_not_expand_a_predicted_history() {
+        let rounds = u64::MAX;
+        let prices = MaintenancePrices {
+            basis: String::new(),
+            publications: Publications::Uniform { rows: rounds, rounds },
+            build: 1.0,
+            merge: 1.0,
+        };
+        assert_eq!(prices.quote(usize::MAX / 2), None);
+        for ratio in RATIOS {
+            assert!(prices.quote(ratio).is_some());
+        }
+    }
+
+    #[test]
     fn predicted_traffic_matches_online_geometric_merges() {
         for ratio in [2, 3, 4, 8, usize::MAX] {
             for rounds in 1..=130 {
                 assert_eq!(
                     uniform(ratio, rounds * 7, rounds),
-                    traffic(ratio, (0..rounds).map(|_| 7))
+                    Some(traffic(ratio, (0..rounds).map(|_| 7)))
                 );
             }
         }

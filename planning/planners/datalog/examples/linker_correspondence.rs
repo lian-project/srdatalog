@@ -1,6 +1,6 @@
 //! Emit ground Rocq judgments for the actual linker's answers. Compare
 //! every return position, including a name that has not yet been bound.
-use cq_cost::cost::formula::schedule::{Decisions, Library};
+use cq_datalog_schedules::Library;
 use cq_cost_model::record::ExportError;
 use cq_datalog_schedules::waves;
 use cq_lang_datalog_round::Program;
@@ -102,7 +102,7 @@ fn decisions() {
     let mut lib = Library::default();
     lib.pass::<u32, u32, (), _>("add", |_, args| {
         let n: u32 = syn::parse2::<syn::LitInt>(args)?.base10_parse()?;
-        Ok(move |_: &(), _: &mut Decisions| {
+        Ok(move |_: &(), _: &mut ()| {
             Ok(Pass::checked(
                 |_, x: &u32| Ok(*x),
                 move |x, _| {

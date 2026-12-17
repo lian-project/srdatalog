@@ -10,11 +10,12 @@ use cq_cost_model::{
 use cq_datalog_configuration::DatalogConfiguration;
 use cq_evidence::DatasetEvidence;
 use cq_pipeline::Configuration;
+use cq_schedule::policy::Residualize;
 use quote::{ToTokens, quote};
 use serde::Serialize;
 use std::{collections::BTreeMap, rc::Rc};
 
-mod device;
+pub mod device;
 mod emit;
 pub mod native;
 pub mod feedback;
@@ -22,7 +23,7 @@ mod parallel;
 pub mod schedule;
 mod tuning;
 pub use device::{MergePolicy, Recursion, GpuRulePlan};
-pub use parallel::{ParallelPlan, Scan};
+pub use parallel::{ParallelPlan, ParallelScan, Scan, ScanSettings, check_certificate};
 pub use tuning::{ExecutionModel, HostRates, ExpansionPolicy, Price, SerialPlan, PlanConstraints, RuleConstraints};
 
 #[derive(Serialize)]
@@ -47,7 +48,7 @@ pub struct PlanningContext<'a, 'm> {
     pub recorded: &'a round::Program,
     pub planned: &'a round::Program,
     pub orders: &'a [cq_datalog_incremental::RulePlan],
-    pub tuning: &'a PlanConstraints,
+    inputs: Inputs<'a>,
     // One identity per solution, not per export: two constraint sets can
     // produce different orders and physical obligations for the same input.
     solution: Rc<()>,
@@ -87,6 +88,36 @@ pub struct CodegenPlan {
     pub serial: BTreeMap<usize, SerialPlan>,
 }
 
+/// The projection for the existing `datalog!` ABI, not a required stage
+/// of the scheduling language. Only checked routes reach this boundary.
+pub struct MacroProgram {
+    pub report: AdviceReport,
+    tuning: PlanConstraints,
+    pipeline: String,
+    scheduling: BTreeMap<usize, GpuRulePlan>,
+    maintenance: BTreeMap<String, MergePolicy>,
+    parallel: Option<ParallelPlan>,
+    serial: BTreeMap<usize, SerialPlan>,
+}
+
+impl Residualize for MacroProgram {
+    type Output = PhysicalPlan;
+    type Error = cq_cost_model::record::ExportError;
+
+    fn residualize(self) -> Result<PhysicalPlan> {
+        Ok(PhysicalPlan {
+            report: self.report,
+            pipeline_hash: cq_cost_model::record::sha256(&self.pipeline),
+            tuning: self.tuning,
+            pipeline: self.pipeline,
+            scheduling: self.scheduling,
+            maintenance: self.maintenance,
+            parallel: self.parallel,
+            serial: self.serial,
+        })
+    }
+}
+
 impl CodegenPlan {
     /// Copy the fallback only on the first edit to this particular branch.
     pub fn rule_pipeline(&mut self, variant: usize) -> &mut Configuration {
@@ -95,14 +126,14 @@ impl CodegenPlan {
             .or_insert_with(|| self.program.cq.clone().unwrap_or_default())
     }
 
-    fn emit(mut self, report: AdviceReport, variants: usize, tuning: &PlanConstraints) -> Result<PhysicalPlan> {
+    fn prepare(mut self, report: AdviceReport, variants: usize, tuning: PlanConstraints) -> Result<MacroProgram> {
         if !self.routes.is_empty() {
             let mut entries = Vec::with_capacity(self.routes.len());
             let terminals = self.program.terminals.clone().unwrap_or_default();
             let fallback =
                 cq_datalog_fork::resolve_cq(self.program.cq.clone().unwrap_or_default())?;
             let abi = terminals.interface(&fallback)?;
-            for (variant, route) in self.routes {
+            for (variant, route) in std::mem::take(&mut self.routes) {
                 if variant >= variants {
                     return Err(error(format!("unknown route variant {variant}")));
                 }
@@ -127,13 +158,12 @@ impl CodegenPlan {
                     .extend(packet.clone());
             }
         }
+        // Outcomes.assess: a malformed invocation must abort even when
+        // another candidate is cheaper. Check the actual wire spelling.
         let pipeline = self.program.to_token_stream().to_string();
         syn::parse_str::<DatalogConfiguration>(&pipeline)?.resolve_entry(false)?;
-        Ok(PhysicalPlan {
-            report,
-            pipeline_hash: cq_cost_model::record::sha256(&pipeline),
-            tuning: tuning.clone(),
-            pipeline,
+        Ok(MacroProgram {
+            report, pipeline, tuning,
             scheduling: self.scheduling,
             maintenance: self.maintenance,
             parallel: self.parallel,
@@ -142,7 +172,51 @@ impl CodegenPlan {
     }
 }
 
+// The low-level numeric API lends one request. A linked schedule can
+// instead supply any number of independently checked request types.
+#[derive(Clone, Copy)]
+enum Inputs<'a> {
+    Single(&'a dyn std::any::Any),
+    Linked(&'a schedule::Schedule),
+}
+
+impl Inputs<'_> {
+    fn request<T: schedule::Request>(&self) -> Option<&T> {
+        match self {
+            Self::Single(value) => value.downcast_ref(),
+            Self::Linked(policy) => policy.request(),
+        }
+    }
+
+    fn constraints(&self) -> &PlanConstraints {
+        static EMPTY: std::sync::LazyLock<PlanConstraints> =
+            std::sync::LazyLock::new(PlanConstraints::default);
+        self.request().unwrap_or(&EMPTY)
+    }
+}
+
 impl PlanningContext<'_, '_> {
+    pub fn request<T: schedule::Request>(&self) -> Option<&T> {
+        self.inputs.request()
+    }
+
+    fn constraints(&self) -> &PlanConstraints {
+        self.inputs.constraints()
+    }
+
+    /// Open an input-dependent decision in an existing compiler operation.
+    /// The incumbent and stock candidates precede extensions, so an equal
+    /// or missing quote cannot perturb an existing plan.
+    pub fn alternatives<D: schedule::Domain, I: Iterator<Item = D::Value>>(
+        &self, key: &D::Key, options: cq_schedule::policy::Alternatives<D::Value, I>,
+    ) -> Result<cq_schedule::policy::Alternatives<D::Value, impl Iterator<Item = D::Value> + use<D, I>>> {
+        let more = match self.inputs {
+            Inputs::Linked(policy) => policy.offered::<D>(self.input, key)?,
+            Inputs::Single(_) => Vec::new(),
+        };
+        Ok(options.extend(more))
+    }
+
     pub fn lowering(&self) -> LoweringContext<'_> {
         LoweringContext {
             source: &self.input.source,
@@ -165,8 +239,7 @@ impl PlanningContext<'_, '_> {
     }
 
     pub fn standard(&self) -> Result<CodegenPlan> {
-        let compiler = native::Compiler::standard(self.input.configuration.target)?;
-        self.compose(native::select, |context, selected| compiler.lower(context, selected))
+        native::Compiler::standard(self.input.configuration.target)?.compose(self)
     }
 }
 
@@ -197,8 +270,23 @@ pub fn plan_constrained(
             Ok((compose(env)?, env.planned.storage.incremental.variants.len()))
         },
     )?;
-    assembly.check_constraints(input.configuration.target, tuning)?;
-    assembly.emit(report, variants, tuning)
+    schedule::Request::check(tuning, &assembly)?;
+    macro_plan(report, assembly, variants, Some(tuning), None)?.residualize()
+}
+
+// Only this residualizer targets the named Datalog macro packet.
+fn macro_plan(
+    report: AdviceReport,
+    assembly: CodegenPlan,
+    variants: usize,
+    request: Option<&PlanConstraints>,
+    bound: Option<&str>,
+) -> Result<MacroProgram> {
+    let mut tuning = request.cloned().unwrap_or_default();
+    if tuning.input_hash.is_none() {
+        tuning.input_hash = bound.map(str::to_owned);
+    }
+    assembly.prepare(report, variants, tuning)
 }
 
 /// Stock and external residualizers consume exactly one checked solution.
@@ -209,6 +297,17 @@ pub fn with_solution<A>(
     profile: Option<&Profile>,
     space: Space,
     tuning: &PlanConstraints,
+    lower: impl FnOnce(&PlanningContext<'_, '_>) -> Result<A>,
+) -> Result<(AdviceReport, A)> {
+    solve_with(input, evidence, profile, space, Inputs::Single(tuning), lower)
+}
+
+fn solve_with<A>(
+    input: &PlannerInput,
+    evidence: &DatasetEvidence,
+    profile: Option<&Profile>,
+    space: Space,
+    inputs: Inputs<'_>,
     lower: impl FnOnce(&PlanningContext<'_, '_>) -> Result<A>,
 ) -> Result<(AdviceReport, A)> {
     if !matches!(
@@ -236,7 +335,8 @@ pub fn with_solution<A>(
         target,
         space,
         profile,
-        &tuning.validate(input)?,
+        &inputs.constraints().validate(input)?,
+        inputs.request::<schedule::OrderSearch>().and_then(|search| search.policy()),
         |report, proposals, recorded, compiled| {
             let (Some(recorded), Some((orders, planned))) = (recorded, compiled) else {
                 return Err(error("missing production Datalog compilation"));
@@ -248,7 +348,7 @@ pub fn with_solution<A>(
                 recorded,
                 planned,
                 orders,
-                tuning,
+                inputs,
                 solution: Rc::new(()),
             })?;
             Ok((report, artifact))

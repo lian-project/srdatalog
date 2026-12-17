@@ -1,6 +1,6 @@
 //! Replay the serialized recipe through the real host passes, with no Rayon
 //! runtime, instead of inferring the task policy from the report.
-use cq_cost::{cost::formula, export};
+use cq_cost::{cost::formula, export, selection::{self, Mode, Pins}};
 use cq_cost_model::record::{self, Configuration, PlannerInput, Target};
 use cq_datalog_configuration::{DatalogConfiguration, passes};
 use cq_datalog_partition as partition;
@@ -10,10 +10,25 @@ use cq_load::{
     stats_manifest::{DatasetRequest, RelationInput, REQUEST_SCHEMA},
     stats_source::SourceOptions,
 };
+use cq_lang_datalog_round as round;
+use cq_schedule::symbolic::Search;
 use quote::quote;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn input(phase: Option<u64>) -> (String, PlannerInput, DatasetEvidence) {
+    fixture(phase, quote!(relation Out(x:i64);), quote! {
+        output Out;
+        Small: Out(*x) :- A(x);
+        Large: Out(*x) :- B(x);
+    }, quote!(layouts(sharded)))
+}
+
+fn fixture(
+    phase: Option<u64>,
+    declarations: proc_macro2::TokenStream,
+    rules: proc_macro2::TokenStream,
+    layouts: proc_macro2::TokenStream,
+) -> (String, PlannerInput, DatasetEvidence) {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let root = std::env::temp_dir().join(format!("cq-scan-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     std::fs::create_dir(&root).unwrap();
@@ -62,11 +77,9 @@ fn input(phase: Option<u64>) -> (String, PlannerInput, DatasetEvidence) {
         struct Scans;
         relation A(x:i64) = (a);
         relation B(x:i64) = (b);
-        relation Out(x:i64);
+        #declarations
         #binding
-        output Out;
-        Small: Out(*x) :- A(x);
-        Large: Out(*x) :- B(x);
+        #rules
     }.to_string();
     let attached = source(quote!(declared_evidence #json {
         A = "A" full [x="x"];
@@ -75,30 +88,255 @@ fn input(phase: Option<u64>) -> (String, PlannerInput, DatasetEvidence) {
     let strata = cq_datalog_stratify::compile(&syn::parse_str(&attached).unwrap()).unwrap();
     let inc = cq_datalog_incremental::compile(&strata).unwrap();
     let storage = cq_datalog_storage::compile(&inc).unwrap();
-    let storage = partition::compile_storage_with(&storage, quote!(layouts(sharded))).unwrap();
+    let storage = partition::compile_storage_with(&storage, layouts).unwrap();
     let round = cq_datalog_fork::compile(&storage).unwrap();
     let program = partition::compile_sharded_with(&round, quote!(threshold = 64)).unwrap();
-    let plans = program.round.holes.iter().map(|hole| {
+    (source(quote!()), export_round(&attached, &program.round, config), evidence)
+}
+
+fn export_round(source: &str, program: &round::Program, config: Configuration) -> PlannerInput {
+    let plans = program.holes.iter().map(|hole| {
         let queue = hole.invocation_pipeline().unwrap();
         let opts = syn::parse2(queue.passes[hole.plan.unwrap()].arguments.clone()).unwrap();
         cq_planning::prefix_valuation(&hole.cq, &opts).unwrap()
     }).collect::<Vec<_>>();
-    let input = export::export_datalog(&attached, &program.round, &plans, config).unwrap();
-    (source(quote!()), input, evidence)
+    export::export_datalog(source, program, &plans, config).unwrap()
 }
 
 fn replay(source: &str, pipeline: &str) -> partition::ShardedProgram {
     let recipe: DatalogConfiguration = syn::parse_str(pipeline).unwrap();
     let mut queue = recipe.resolve_entry(false).unwrap().passes.into_iter().skip(1);
-    let mut args = || queue.next().unwrap().arguments;
-    let strata = passes::stratify(&syn::parse_str(source).unwrap(), args()).unwrap();
-    let strata = passes::specialize(&strata, args()).unwrap();
-    let inc = passes::incremental(&strata, args()).unwrap();
-    let storage = cq_datalog_storage::compile_with(&inc, args()).unwrap();
-    let storage = partition::compile_storage_with(&storage, args()).unwrap();
-    let round = cq_datalog_fork::compile_with(&storage, args()).unwrap();
-    let scheduled = partition::compile_scan_policy_with(&round, args()).unwrap();
-    partition::compile_sharded_with(&scheduled, args()).unwrap()
+    let mut next = || queue.next().unwrap();
+    let strata = passes::stratify(&syn::parse_str(source).unwrap(), next().arguments).unwrap();
+    let strata = passes::specialize(&strata, next().arguments).unwrap();
+    let inc = passes::incremental(&strata, next().arguments).unwrap();
+    let mut storage = cq_datalog_storage::compile_with(&inc, next().arguments).unwrap();
+    let mut rewrite = next();
+    if rewrite.path == syn::parse_quote!(::cq_datalog_hasher::hasher) {
+        storage = cq_datalog_optimizations::hasher(&storage, rewrite.arguments).unwrap();
+        rewrite = next();
+    }
+    let storage = partition::compile_storage_with(&storage, rewrite.arguments).unwrap();
+    let mut round = cq_datalog_fork::compile_with(&storage, next().arguments).unwrap();
+    let mut policy = next();
+    if policy.path == syn::parse_quote!(::cq_datalog_schedule::schedule) {
+        round = cq_datalog_optimizations::schedule(&round, policy.arguments).unwrap();
+        policy = next();
+    }
+    let scheduled = partition::compile_scan_policy_with(&round, policy.arguments).unwrap();
+    partition::compile_sharded_with(&scheduled, next().arguments).unwrap()
+}
+
+#[test]
+fn mixed_storage_survives_export_order_planning_and_receipt_replay() {
+    let args = include_str!("../../../../doc/pipeline.md")
+        .split_once("### Per-relation parallel storage").unwrap().1
+        .split_once("```text\n").unwrap().1.split_once("\n```").unwrap().0;
+    let (plain, input, evidence) = fixture(None, quote! {
+        relation Reach(x:i64);
+        relation Answer(x:i64);
+    }, quote! {
+        output Reach, Answer;
+        Small: Reach(*x) :- A(x);
+        Large: Answer(*x) :- B(x);
+    }, args.parse().unwrap());
+    let (chosen, receipt) = selection::plan(
+        &input, &evidence, None, Default::default(), "", Pins::default(), Mode::Search { limit: 1 },
+    ).unwrap();
+    let (restored, _) = selection::plan_exports(
+        Target::CpuPar, Search::pure(input), &evidence, None, Default::default(), "",
+        Pins::default(), Mode::Replay(receipt),
+    ).unwrap();
+    assert_eq!(chosen.pipeline, restored.pipeline);
+    let report = serde_json::to_value(&restored.parallel).unwrap();
+    assert_eq!(report["layouts"], "mixed");
+    assert_eq!(report["keyed"], false);
+    let actual = replay(&plain, &restored.pipeline);
+    let storage = &actual.round.storage;
+    for (i, expected) in [(2, partition::RUN_LAYOUT), (3, partition::SHARDED_LAYOUT)] {
+        let canonical = storage.providers[i].canonical_layout();
+        assert_eq!(storage.layouts[canonical].provider.token, expected);
+    }
+}
+
+#[test]
+fn joint_parallel_preserves_keyed_waves_timing_and_scan_advice() {
+    let (plain, input, evidence) = input(None);
+    let record::CheckedIr::Datalog { round, .. } = &input.checked_ir else { unreachable!() };
+    let original: round::Program = syn::parse_str(round).unwrap();
+    let native = cq_datalog_storage::compile(&original.storage.incremental).unwrap();
+    let keyed = cq_datalog_optimizations::hasher(&native, quote!(keyed)).unwrap();
+    let storage = partition::compile_storage_with(&keyed, quote!(layouts(sharded))).unwrap();
+    for (timing, progress, threshold, grain) in [
+        (quote!(phases), quote!(synchronous), 64usize, 64usize),
+        (quote!(none), quote!(relational), 0, 2),
+    ] {
+        let fork = cq_datalog_fork::compile_with(&storage, quote!(timing = #timing;)).unwrap();
+        let waves = cq_datalog_optimizations::schedule(&fork, quote!(#progress, per_hole, grain(11))).unwrap();
+        let scans = partition::compile_scan_policy_with(&waves, quote!([
+            { variant { 1 } grain { 7 } inline_below { 9 } }
+        ])).unwrap();
+        let tasks = partition::compile_sharded_with(&scans, quote!(threshold = #threshold, grain = #grain)).unwrap();
+        formula::check_certificate(&tasks).unwrap();
+        let graph = export_round(&input.source, &tasks.round, input.configuration.clone());
+        let (direct, _) = selection::plan(
+            &graph, &evidence, None, Default::default(), "", Pins::default(), Mode::Search { limit: 1 },
+        ).unwrap();
+        let (plan, _) = selection::plan_exports(
+            Target::CpuPar, Search::pure(graph), &evidence, None, Default::default(), "",
+            Pins::default(), Mode::Search { limit: 1 },
+        ).unwrap();
+        assert_eq!(plan.pipeline, direct.pipeline);
+        let actual = replay(&plain, &plan.pipeline);
+        formula::check_certificate(&actual).unwrap();
+        assert_eq!(actual.round.policy, tasks.round.policy);
+        assert_eq!(actual.round.schedule.progress, tasks.round.schedule.progress);
+        let schedule = &actual.round.schedule.strata[0];
+        assert_eq!(schedule.waves, tasks.round.schedule.strata[0].waves);
+        assert_eq!((schedule.policy[0].grain, schedule.policy[0].inline_below), (Some(11), Some(threshold)));
+        assert_eq!((schedule.policy[1].grain, schedule.policy[1].inline_below), (Some(7), Some(9)));
+        let layout = actual.round.storage.providers[2].canonical_layout();
+        assert_eq!(actual.round.storage.layouts[layout].hasher, round::storage::Hasher::Keyed);
+    }
+}
+
+#[test]
+fn joint_parallel_rejects_unrecordable_partition_choices() {
+    let (_, input, evidence) = input(None);
+    let record::CheckedIr::Datalog { round, .. } = &input.checked_ir else { unreachable!() };
+    let original: round::Program = syn::parse_str(round).unwrap();
+    let fork = cq_datalog_fork::compile(&original.storage).unwrap();
+    for args in [
+        quote!(threshold = 17),
+        quote!(threshold = 64, grain = 5),
+        quote!(threshold = 64, chunks = [{variant {0} per_worker {3}}]),
+    ] {
+        let tasks = partition::compile_sharded_with(&fork, args).unwrap();
+        assert!(formula::check_certificate(&tasks).is_err());
+    }
+
+    // A valid direct-vector task realization is not the stock per-task dedup.
+    // Re-export it so rejection cannot be due to a stale compiler record hash.
+    let mut tasks = partition::compile_sharded_with(&fork, quote!(threshold = 64)).unwrap();
+    tasks.certificate.self_dedup = None;
+    for scan in &mut tasks.round.execution {
+        scan.self_dedup = None;
+    }
+    partition::check_sharded(&fork, &tasks).unwrap();
+    assert!(formula::check_certificate(&tasks).is_err());
+    let graph = export_round(&input.source, &tasks.round, input.configuration);
+    let rejection = selection::plan_exports(
+        Target::CpuPar, Search::pure(graph), &evidence, None, Default::default(), "",
+        Pins::default(), Mode::Search { limit: 1 },
+    ).err().unwrap();
+    assert!(rejection.to_string().contains("incumbent"), "{rejection}");
+}
+
+#[test]
+fn application_printers_replay_a_shared_policy_and_one_rule_override() {
+    use formula::native::printer::{self, Printer};
+    use formula::schedule::{Library, Statement, packages};
+
+    let (_, input, evidence) = input(None);
+    let library = Library::standard().unwrap();
+    let planned = library.compile(&input, "chunks_per_worker(3); rule(Small) { grain_size(8); }")
+        .unwrap().plan(&input, &evidence, None, Default::default()).unwrap();
+
+    // This application retains its own choice of which scans to tile.
+    let tiled = [0];
+    let chunks = 3;
+    let mut printer = Printer::default();
+    printer::core(&mut printer);
+    printer.global(|_, _, out| {
+        out.push(format_args!("site::chunks({chunks})"));
+        Ok(())
+    });
+    printer.rule(|rule, out| {
+        if tiled.contains(&rule.variant) {
+            let scan = &rule.plan.parallel.as_ref().unwrap().variants[&rule.variant];
+            out.push(format_args!("site::tile({})", scan.grain_size));
+        }
+        Ok(())
+    });
+    let saved = printer.render(&input, &planned).unwrap();
+    assert_eq!(saved, "site::chunks(3);\n\nrule(Small) {\n    site::tile(8);\n}\n");
+
+    let mut site = Library::default();
+    site.define("chunks", |_, args| {
+        Ok(Statement::constrain::<packages::ChunksPerWorker>(
+            syn::parse2::<syn::LitInt>(args)?.base10_parse()?,
+        ))
+    }).unwrap();
+    site.define("tile", |_, args| {
+        Ok(Statement::constrain::<packages::GrainSize>(
+            syn::parse2::<syn::LitInt>(args)?.base10_parse()?,
+        ))
+    }).unwrap();
+    let mut reader = packages::core().unwrap();
+    reader.install("site", site).unwrap();
+    let restored = reader.compile(&input, &saved).unwrap()
+        .plan(&input, &evidence, None, Default::default()).unwrap();
+    assert_eq!(restored.pipeline, planned.pipeline);
+}
+
+#[test]
+fn offered_chunking_beats_stock_and_supplies_unpinned_scan_fields() {
+    use formula::{ParallelScan, ScanSettings, schedule::Library};
+
+    let (plain, input, evidence) = input(Some(1));
+    let stock = formula::plan(&input, &evidence, None, Default::default()).unwrap().parallel.unwrap();
+    let mut library = Library::standard().unwrap();
+    let mut package = Library::default();
+    package.offer::<ParallelScan>(|_, &variant| {
+        // For 256 rows on four workers, eight chunks per worker halve
+        // the narrowest stock span. Inline loses on both scans.
+        let inline = ScanSettings { grain_size: 512, chunks_per_worker: 1, sequential_threshold: 0 };
+        if variant != 1 {
+            return Ok(vec![inline]);
+        }
+        let fine = ScanSettings { grain_size: 8, chunks_per_worker: 8, sequential_threshold: 3 };
+        Ok(vec![inline, fine, ScanSettings { sequential_threshold: 4, ..fine }])
+    });
+    library.install("application", package).unwrap();
+    let plan = |pins| library.compile(&input, pins).unwrap()
+        .plan(&input, &evidence, None, Default::default()).unwrap();
+    let selected = plan("");
+    let scans = &selected.parallel.as_ref().unwrap().variants;
+    assert_eq!(scans[&0].cost, stock.variants[&0].cost);
+    let large = &scans[&1];
+    assert!(!large.manual);
+    assert_eq!(large.incumbent_cost, stock.variants[&1].incumbent_cost);
+    assert!(large.cost.unwrap() < stock.variants[&1].cost.unwrap());
+    let program = replay(&plain, &selected.pipeline);
+    let policy = &program.round.schedule.strata[0].policy[1];
+    assert_eq!((policy.grain, policy.inline_below), (Some(8), Some(3)));
+    assert_eq!(program.certificate.chunks[1].per_worker, 8);
+
+    let manual = include_str!("../../../../doc/pipeline.md")
+        .split_once("### Competing inside a compiler decision").unwrap().1
+        .split_once("```text\n").unwrap().1.split_once("\n```").unwrap().0;
+    let pinned = plan(manual);
+    let large = &pinned.parallel.as_ref().unwrap().variants[&1];
+    assert!(large.manual);
+    assert_eq!(large.cost, None);
+    assert_eq!(large.incumbent_cost, stock.variants[&1].incumbent_cost);
+    assert_eq!((large.grain_size, large.sequential_threshold), (8, 3));
+    assert_eq!(replay(&plain, &pinned.pipeline).certificate.chunks[1].per_worker, 1);
+}
+
+#[test]
+fn invalid_offers_are_rejected_even_without_a_price_or_with_a_pin() {
+    use formula::{ParallelScan, ScanSettings, schedule::Library};
+
+    let (_, input, evidence) = input(None);
+    for (grain_size, chunks_per_worker) in [(0, 1), (1, 0), (1, partition::MAX_CHUNKS_PER_WORKER + 1)] {
+        let mut library = Library::standard().unwrap();
+        library.offer::<ParallelScan>(move |_, _| {
+            Ok(vec![ScanSettings { grain_size, chunks_per_worker, sequential_threshold: 0 }])
+        });
+        let schedule = library.compile(&input, "chunks_per_worker(2);").unwrap();
+        assert!(schedule.plan(&input, &evidence, None, Default::default()).is_err());
+    }
 }
 
 #[test]

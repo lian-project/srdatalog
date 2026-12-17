@@ -1,30 +1,36 @@
 //! Offline Datalog interpretation of `cq_schedule`. A proof selects restrictions
 //! and ordered refinements. Neither syntax nor checker is linked into a query.
 use super::{
-    CodegenPlan, Origin, PhysicalPlan, PlanConstraints, PlannerInput, PlanningContext, Profile,
-    Result, Space, Target, error, plan_constrained,
+    CodegenPlan, MacroProgram, Origin, PhysicalPlan, PlannerInput, PlanningContext, Profile,
+    Result, Space, Target, error,
 };
 use cq_cost_model::record::ExportError;
 use cq_evidence::DatasetEvidence;
 use cq_schedule::{
     Derivation, Theory,
     contract::Pass,
+    policy::Residualize,
     replay,
     symbolic::{Bindings, Expression},
 };
 use proc_macro2::TokenStream;
-use std::{collections::BTreeMap, rc::Rc};
+use std::{
+    any::{Any, TypeId},
+    rc::Rc,
+};
 use syn::{
-    Ident, Token,
-    ext::IdentExt,
+    Token,
     parse::{ParseStream, Parser},
 };
 
 mod chain;
 pub use chain::{Backend, TargetContext};
 mod domain;
-pub use domain::{Decisions, Domain};
+pub use domain::{Decisions, Domain, Request, Requests};
+mod orders;
 pub mod packages;
+pub use orders::OrderPolicy;
+pub(super) use orders::OrderSearch;
 mod relations;
 pub(super) use relations::Relations;
 
@@ -38,12 +44,28 @@ type Edit = dyn Fn(&PlanningContext<'_, '_>, &mut CodegenPlan) -> Result<()>;
 type Constraint = dyn Fn(&Rules<'_>, &Scope, &mut Decisions) -> Result<()>;
 type Elaborate = dyn Fn(&PlannerInput, Rc<[usize]>, &mut Decisions) -> Result<Rc<Edit>>;
 type ParseRule = dyn Fn(Names<'_>, TokenStream) -> Result<Statement>;
-enum Definition {
-    Constant(Box<dyn std::any::Any>, &'static str),
+use cq_schedule_graph::{Host, Parameters, cases, identifier, parameters, qualified};
+
+/// The graph language knows nothing about Datalog constraints. This adapter
+/// owns their accounting and supplies the additional statement forms.
+pub struct Datalog;
+#[doc(hidden)]
+pub enum Definition {
     Rule(Box<ParseRule>),
     Property(Option<Box<ParseRule>>, Statement),
-    Transform(Box<dyn Fn(Names<'_>, TokenStream) -> Result<chain::Edge>>),
 }
+impl Host for Datalog {
+    type Facts = Decisions;
+    type Extension = Definition;
+    type Error = ExportError;
+    fn with_facts<T>(f: impl FnOnce(&mut Decisions) -> Result<T>) -> Result<T> {
+        let mut facts = Decisions::new();
+        let result = f(&mut facts)?;
+        facts.finish()?;
+        Ok(result)
+    }
+}
+pub type Names<'a> = cq_schedule_graph::Names<'a, Datalog>;
 
 /// A scope contains only rule variants. Keys, maintenance views and hole
 /// positions must never be reinterpreted as variants.
@@ -76,6 +98,7 @@ pub struct RuleContext {
 enum Action {
     Assert(Rc<Constraint>),
     Edit(Rc<Elaborate>),
+    Offer(Offer),
 }
 type Clauses = Vec<(Scope, Action)>;
 
@@ -205,13 +228,58 @@ pub fn sequence(children: Vec<Program>) -> Program {
 /// on the one owned assembly, in source order, before the final ABI checks.
 #[derive(Default)]
 pub struct Schedule {
-    tuning: PlanConstraints,
+    input_hash: Option<String>,
+    requests: Requests,
+    offers: Vec<Offer>,
     edits: Vec<Rc<Edit>>,
 }
 
 impl Schedule {
-    pub fn tuning(&self) -> &PlanConstraints {
-        &self.tuning
+    pub fn request<T: Request>(&self) -> Option<&T> {
+        self.requests.get()
+    }
+
+    /// Run the Datalog solver and an arbitrary typed implementation. Edited
+    /// assemblies are checked *after* the last transformation. No implicit
+    /// dependency on the macro output type for other implementations.
+    pub fn realize<A: 'static, B: 'static>(
+        &self,
+        input: &PlannerInput,
+        evidence: &DatasetEvidence,
+        profile: Option<&Profile>,
+        space: Space,
+        lower: impl FnOnce(&PlanningContext<'_, '_>) -> Result<A>,
+        transform: impl FnOnce(A) -> Result<B>,
+    ) -> Result<(cq_cost_model::AdviceReport, B)> {
+        if self
+            .input_hash
+            .as_ref()
+            .is_some_and(|h| *h != input.input_hash)
+        {
+            return Err(error("tuning requires the matching input_hash"));
+        }
+        if !self.edits.is_empty() && TypeId::of::<A>() != TypeId::of::<CodegenPlan>() {
+            return Err(error("assembly edits require an Assembly input port"));
+        }
+        super::solve_with(
+            input,
+            evidence,
+            profile,
+            space,
+            super::Inputs::Linked(self),
+            |env| {
+                let mut artifact = lower(env)?;
+                if !self.edits.is_empty() {
+                    let assembly = (&mut artifact as &mut dyn Any)
+                        .downcast_mut()
+                        .expect("checked edit boundary");
+                    self.apply(env, assembly)?;
+                }
+                let output = transform(artifact)?;
+                self.requests.check(&output)?;
+                Ok(output)
+            },
+        )
     }
 
     pub fn plan(
@@ -233,11 +301,39 @@ impl Schedule {
         space: Space,
         compose: impl FnOnce(&PlanningContext<'_, '_>) -> Result<CodegenPlan>,
     ) -> Result<PhysicalPlan> {
-        plan_constrained(input, evidence, profile, space, &self.tuning, |env| {
-            let mut assembly = compose(env)?;
-            self.apply(env, &mut assembly)?;
-            Ok(assembly)
-        })
+        self.prepare_with(input, evidence, profile, space, compose)?
+            .residualize()
+    }
+
+    /// Check the complete Datalog macro ABI before ranking. Only the
+    /// selected program needs a publication fingerprint.
+    pub fn prepare_with(
+        &self,
+        input: &PlannerInput,
+        evidence: &DatasetEvidence,
+        profile: Option<&Profile>,
+        space: Space,
+        compose: impl FnOnce(&PlanningContext<'_, '_>) -> Result<CodegenPlan>,
+    ) -> Result<MacroProgram> {
+        let mut variants = 0;
+        let (report, assembly) = self.realize(
+            input,
+            evidence,
+            profile,
+            space,
+            |env| {
+                variants = env.planned.storage.incremental.variants.len();
+                compose(env)
+            },
+            Ok,
+        )?;
+        super::macro_plan(
+            report,
+            assembly,
+            variants,
+            self.request(),
+            self.input_hash.as_deref(),
+        )
     }
 
     fn apply(&self, env: &PlanningContext<'_, '_>, assembly: &mut CodegenPlan) -> Result<()> {
@@ -349,21 +445,29 @@ fn bind_with<T>(
         }
     }
     let mut edits = Vec::new();
+    let mut offers = Vec::new();
     for (scope, leaf) in clauses {
-        if let Action::Edit(prepare) = leaf {
-            edits.push(prepare(input, scope.ids(&rules)?, &mut facts)?);
+        match leaf {
+            Action::Assert(_) => (),
+            Action::Edit(prepare) => edits.push(prepare(input, scope.ids(&rules)?, &mut facts)?),
+            Action::Offer(offer) => offer.link(&mut offers),
         }
     }
     let residualizer = specialize(&mut facts)?;
-    let mut tuning = packages::lower(&mut facts);
-    facts.finish()?;
-    if !tuning.unrestricted() || !edits.is_empty() {
-        tuning
-            .input_hash
-            .get_or_insert_with(|| input.input_hash.clone());
-        tuning.validate(input)?;
-    }
-    Ok((Schedule { tuning, edits }, residualizer))
+    // Requests.lower_exact: every domain contributes through the same
+    // interface. The elaborator neither extracts nor interprets stock pins.
+    let mut requests = facts.finish()?;
+    requests.bind(input)?;
+    let bound = !requests.is_empty() || !edits.is_empty() || !offers.is_empty();
+    Ok((
+        Schedule {
+            input_hash: bound.then(|| input.input_hash.clone()),
+            requests,
+            offers,
+            edits,
+        },
+        residualizer,
+    ))
 }
 
 fn arguments(p: ParseStream) -> syn::Result<TokenStream> {
@@ -376,193 +480,78 @@ fn arguments(p: ParseStream) -> syn::Result<TokenStream> {
     }
 }
 
-fn identifier(name: &str) -> Result<()> {
-    let ident = Ident::parse_any.parse_str(name)?;
-    if ident != name {
-        return Err(error(format!("invalid schedule name `{name}`")));
+fn projection(names: Names<'_>, args: TokenStream) -> Result<Statement> {
+    match names.extension(args)? {
+        Definition::Property(_, projection) => Ok(projection.clone()),
+        Definition::Rule(_) => Err(error("expected a property with an input projection")),
     }
-    Ok(())
+}
+type Proposer = dyn Fn(&PlannerInput, &DatasetEvidence) -> Result<Vec<(String, Program)>>;
+
+// A typed extension of a live decision, not a parameter product at the
+// export boundary. Registration couples the downcasts to the domain index.
+#[derive(Clone)]
+struct Offer {
+    domain: TypeId,
+    append: Rc<dyn Fn(&PlannerInput, &dyn Any, &mut dyn Any) -> Result<()>>,
 }
 
-fn qualified(p: ParseStream) -> syn::Result<String> {
-    let mut name = p.call(Ident::parse_any)?.to_string();
-    while p.peek(Token![::]) {
-        p.parse::<Token![::]>()?;
-        name.push_str("::");
-        name.push_str(&p.call(Ident::parse_any)?.to_string());
-    }
-    Ok(name)
-}
-
-/// Lexical environment of an operation during elaboration. The parser
-/// requests a nominal sort; the operation still checks its own premises.
-#[derive(Clone, Copy)]
-pub struct Names<'a> {
-    library: &'a Library,
-    namespace: &'a str,
-    parameters: &'a Parameters,
-}
-
-pub(super) struct Parameter {
-    name: String,
-    labels: Vec<String>,
-    used: std::cell::Cell<bool>,
-}
-type Parameters = [Rc<Parameter>];
-
-/// `k <- {a,b}; t` binds one finite response in t. A case can read it
-/// many times, including in a nested compiler function. No arm is run
-/// during elaboration and independent domains are never multiplied here.
-fn parameters<T: 'static>(
-    p: ParseStream,
-    outer: &Parameters,
-    body: impl FnOnce(&Parameters) -> syn::Result<Expression<'static, T, ExportError>>,
-) -> syn::Result<Expression<'static, T, ExportError>> {
-    let mut scope = std::borrow::Cow::Borrowed(outer);
-    let mut declarations = Vec::new();
-    while !p.is_empty() {
-        let ahead = p.fork();
-        let name = qualified(&ahead)?;
-        if !ahead.peek(Token![<]) {
-            break;
+impl Offer {
+    fn link(self, into: &mut Vec<Self>) {
+        // Composing two programs linked in one environment must not run
+        // the same producer twice. Distinct producers retain import order.
+        if !into
+            .iter()
+            .any(|other| Rc::ptr_eq(&other.append, &self.append))
+        {
+            into.push(self);
         }
-        if scope.iter().any(|v| v.name == name) {
-            return Err(p.error(format!("duplicate parameter `{name}`")));
-        }
-        qualified(p)?;
-        p.parse::<Token![<]>()?;
-        p.parse::<Token![-]>()?;
-        let domain;
-        syn::braced!(domain in p);
-        let labels: Vec<_> = domain
-            .parse_terminated(Ident::parse_any, Token![,])?
-            .into_iter()
-            .map(|id| id.to_string())
-            .collect();
-        p.parse::<Token![;]>()?;
-        declarations.push(
-            Expression::<(), ExportError>::parameter(name.clone(), labels.clone())
-                .map_err(|e| domain.error(e))?,
-        );
-        scope.to_mut().push(Rc::new(Parameter {
-            name,
-            labels,
-            used: false.into(),
-        }));
-    }
-    let result = body(&scope)?;
-    if declarations.is_empty() {
-        return Ok(result);
-    }
-    if let Some(v) = scope[outer.len()..].iter().find(|v| !v.used.get()) {
-        return Err(p.error(format!("unused parameter `{}`", v.name)));
-    }
-    Ok(Expression::sequence(declarations)
-        .pair(result)
-        .then(|(_, x)| Ok(x)))
-}
-
-fn cases<T: 'static>(
-    p: ParseStream,
-    scope: &Parameters,
-    arm: impl Fn(ParseStream) -> syn::Result<Expression<'static, T, ExportError>>,
-) -> syn::Result<Expression<'static, T, ExportError>> {
-    p.parse::<Token![match]>()?;
-    let name = qualified(p)?;
-    let parameter = scope
-        .iter()
-        .find(|v| v.name == name)
-        .ok_or_else(|| p.error(format!("unbound parameter `{name}`")))?;
-    let arms;
-    syn::braced!(arms in p);
-    let mut branches = BTreeMap::new();
-    while !arms.is_empty() {
-        let label = arms.call(Ident::parse_any)?.to_string();
-        arms.parse::<Token![=>]>()?;
-        let body;
-        syn::braced!(body in arms);
-        if branches.insert(label.clone(), arm(&body)?).is_some() {
-            return Err(body.error(format!("repeated arm `{label}`")));
-        }
-        if !body.is_empty() {
-            return Err(body.error("unexpected tokens after match arm"));
-        }
-        if arms.peek(Token![,]) {
-            arms.parse::<Token![,]>()?;
-        }
-    }
-    if branches.len() != parameter.labels.len()
-        || !parameter.labels.iter().all(|v| branches.contains_key(v))
-    {
-        return Err(arms.error(format!(
-            "match `{name}` requires exactly {:?}",
-            parameter.labels
-        )));
-    }
-    parameter.used.set(true);
-    Ok(Expression::cases(name.clone(), branches, move || {
-        error(format!("unbound parameter `{name}`"))
-    }))
-}
-
-impl<'a> Names<'a> {
-    /// Resolve one identifier in a larger argument grammar. A bare name
-    /// belongs to the operation's package; qualified paths are absolute.
-    pub fn resolve<T: 'static>(self, input: ParseStream) -> syn::Result<&'a T> {
-        let span = input.span();
-        let mut name = qualified(input)?;
-        if !self.namespace.is_empty() && !name.contains("::") {
-            name = format!("{}::{name}", self.namespace);
-        }
-        match self.library.0.get(&name) {
-            Some(Definition::Constant(value, sort)) => value.downcast_ref::<T>().ok_or_else(|| {
-                syn::Error::new(
-                    span,
-                    format!(
-                        "`{name}` has type {sort}, expected {}",
-                        std::any::type_name::<T>()
-                    ),
-                )
-            }),
-            Some(_) => Err(syn::Error::new(span, format!("`{name}` is not a constant"))),
-            None => Err(syn::Error::new(span, format!("unknown constant `{name}`"))),
-        }
-    }
-
-    pub fn value<T: 'static>(self, args: TokenStream) -> Result<&'a T> {
-        Ok((|p: ParseStream| self.resolve::<T>(p)).parse2(args)?)
     }
 }
 
-/// Text names resolve only through this application's vocabulary. Extensions
-/// can add selectors and operations; replacing an existing word is an error.
+impl Schedule {
+    pub(super) fn offered<D: Domain>(
+        &self,
+        input: &PlannerInput,
+        key: &D::Key,
+    ) -> Result<Vec<D::Value>> {
+        let mut values = Vec::new();
+        for offer in &self.offers {
+            if offer.domain == TypeId::of::<D>() {
+                (offer.append)(input, key, &mut values)?;
+            }
+        }
+        Ok(values)
+    }
+}
+
+/// A proposer supplies program terms, not checked evidence or a cost.
+/// Registration order is composition order for noncommuting edits.
 #[derive(Default)]
-pub struct Library(BTreeMap<String, Definition>);
+pub struct Library(
+    cq_schedule_graph::Library<Datalog>,
+    Vec<(String, Box<Proposer>)>,
+    Vec<Offer>,
+);
 
+impl std::ops::Deref for Library {
+    type Target = cq_schedule_graph::Library<Datalog>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl std::ops::DerefMut for Library {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
 impl Library {
-    fn names<'a>(&'a self, operation: &'a str, parameters: &'a Parameters) -> Names<'a> {
-        Names {
-            library: self,
-            parameters,
-            namespace: operation.rsplit_once("::").map_or("", |(prefix, _)| prefix),
-        }
-    }
-
-    /// The identifier is not forwarded to the compiler. Binding another
-    /// name to the same value has the same meaning.
-    pub fn constant<T: 'static>(&mut self, name: &str, value: T) -> Result<()> {
-        self.register(
-            name,
-            Definition::Constant(Box::new(value), std::any::type_name::<T>()),
-        )
-    }
-
     pub fn define(
         &mut self,
         name: &str,
         make: impl Fn(Names<'_>, TokenStream) -> Result<Statement> + 'static,
     ) -> Result<()> {
-        self.register(name, Definition::Rule(Box::new(make)))
+        self.0.extend(name, Definition::Rule(Box::new(make)))
     }
 
     /// Register a property with an optional literal syntax and a projection
@@ -576,7 +565,7 @@ impl Library {
         if !matches!(original.0, Operation::Leaf(Action::Assert(_))) {
             return Err(error("a projection must produce a constraint"));
         }
-        self.register(
+        self.0.extend(
             name,
             Definition::Property(
                 literal.map(|parse| Box::new(parse) as Box<ParseRule>),
@@ -585,43 +574,112 @@ impl Library {
         )
     }
 
-    fn register(&mut self, name: &str, word: Definition) -> Result<()> {
-        use std::collections::btree_map::Entry;
-        identifier(name)?;
-        if matches!(name, "match" | "fn" | "backend" | "original") {
-            return Err(error(format!("`{name}` is reserved")));
-        }
-        match self.0.entry(name.to_owned()) {
-            Entry::Vacant(slot) => {
-                slot.insert(word);
+    /// Add candidates for a live compiler coordinate. The owner still
+    /// checks eligibility and prices them under the same model as its own.
+    pub fn offer<D: Domain>(
+        &mut self,
+        make: impl Fn(&PlannerInput, &D::Key) -> Result<Vec<D::Value>> + 'static,
+    ) {
+        self.2.push(Offer {
+            domain: TypeId::of::<D>(),
+            append: Rc::new(move |input, key, out| {
+                let key = key.downcast_ref::<D::Key>().expect("typed offer key");
+                let values = out
+                    .downcast_mut::<Vec<D::Value>>()
+                    .expect("typed offer values");
+                let more = make(input, key)?;
+                if values.is_empty() {
+                    *values = more;
+                } else {
+                    values.extend(more);
+                }
                 Ok(())
-            }
-            Entry::Occupied(_) => Err(error(format!("duplicate schedule definition `{name}`"))),
+            }),
+        });
+    }
+
+    fn link_offers(&self, strategy: Strategy) -> Strategy {
+        if self.2.is_empty() {
+            return strategy;
         }
+        let offers = self.2.clone();
+        strategy.then(move |program| {
+            let mut terms = Vec::with_capacity(offers.len() + 1);
+            terms.push(program);
+            terms.extend(
+                offers
+                    .iter()
+                    .cloned()
+                    .map(|offer| Program::leaf(Statement(Operation::Leaf(Action::Offer(offer))))),
+            );
+            Ok(sequence(terms))
+        })
+    }
+
+    /// Install a finite, input-dependent parameter. An empty list means
+    /// inapplicable (no site), not a failed implementation check.
+    pub fn propose(
+        &mut self,
+        site: &str,
+        alternatives: impl Fn(&PlannerInput, &DatasetEvidence) -> Result<Vec<(String, Program)>>
+        + 'static,
+    ) -> Result<()> {
+        identifier(site)?;
+        if self.1.iter().any(|(key, _)| key == site) {
+            return Err(error(format!("duplicate proposal site `{site}`")));
+        }
+        self.1.push((site.into(), Box::new(alternatives)));
+        Ok(())
+    }
+
+    /// Parameters.parameter + Parameters.subst: enumerate each installed
+    /// family once; sequencing the terms does not run any of their passes.
+    pub fn proposals(
+        &self,
+        input: &PlannerInput,
+        evidence: &DatasetEvidence,
+        manual: Strategy,
+    ) -> Result<Strategy> {
+        let manual = self.link_offers(manual);
+        if self.1.is_empty() {
+            return Ok(manual);
+        }
+        let mut terms = Vec::with_capacity(1 + self.1.len());
+        terms.push(manual);
+        for (site, propose) in &self.1 {
+            let alternatives = propose(input, evidence)?;
+            if alternatives.is_empty() {
+                continue;
+            }
+            let mut cases = Vec::with_capacity(alternatives.len());
+            for (label, term) in alternatives {
+                identifier(&label)?;
+                cases.push((label, Strategy::generate(move || Ok(term.clone()))));
+            }
+            terms.push(Strategy::choose(site.clone(), cases).map_err(error)?);
+        }
+        Ok(if terms.len() == 1 {
+            terms.pop().unwrap()
+        } else {
+            Expression::sequence(terms).then(|items| Ok(sequence(items)))
+        })
     }
 
     /// Link an entire vocabulary or none of it. Empty prefix imports the
     /// words directly. A nonempty prefix creates a qualified namespace.
     pub fn install(&mut self, prefix: &str, package: Library) -> Result<()> {
-        if !prefix.is_empty() {
-            identifier(prefix)?;
-            if matches!(prefix, "match" | "fn" | "backend" | "original") {
-                return Err(error(format!("`{prefix}` is a reserved namespace")));
+        let mut proposals = package.1;
+        for (site, _) in &mut proposals {
+            if !prefix.is_empty() {
+                *site = format!("{prefix}::{site}");
+            }
+            if self.1.iter().any(|(key, _)| key == site) {
+                return Err(error(format!("duplicate proposal site `{site}`")));
             }
         }
-        let incoming = if prefix.is_empty() {
-            package.0
-        } else {
-            package
-                .0
-                .into_iter()
-                .map(|(word, op)| (format!("{prefix}::{word}"), op))
-                .collect()
-        };
-        if let Some(name) = incoming.keys().find(|k| self.0.contains_key(*k)) {
-            return Err(error(format!("duplicate schedule definition `{name}`")));
-        }
-        self.0.extend(incoming);
+        self.0.install(prefix, package.0)?;
+        self.1.extend(proposals);
+        self.2.extend(package.2);
         Ok(())
     }
 
@@ -658,7 +716,12 @@ impl Library {
         if depth > 64 {
             return Err(p.error("schedule nesting exceeds 64"));
         }
-        parameters(p, outer, |scope| self.statements(p, depth, scope))
+        let body = parameters(p, outer, |scope| self.statements(p, depth, scope))?;
+        Ok(if depth == 0 {
+            self.link_offers(body)
+        } else {
+            body
+        })
     }
 
     fn statements(
@@ -682,39 +745,12 @@ impl Library {
                 }));
                 continue;
             }
-            if name == "original" {
-                let property = qualified.parse2(arguments(p)?)?;
-                let Some(Definition::Property(_, projection)) = self.0.get(&property) else {
-                    return Err(syn::Error::new(
-                        span,
-                        format!("no input projection for `{property}`"),
-                    ));
-                };
-                p.parse::<Token![;]>()?;
-                let projection = projection.clone();
-                children.push(Expression::generate(move || {
-                    Ok(Derivation::leaf(projection.clone()))
-                }));
-                continue;
-            }
-            let make = match self.0.get(&name) {
+            let make = match self.0.extension(&name)? {
                 Some(Definition::Rule(make) | Definition::Property(Some(make), _)) => make,
                 Some(Definition::Property(None, _)) => {
                     return Err(syn::Error::new(
                         span,
                         format!("`{name}` has no literal syntax"),
-                    ));
-                }
-                Some(Definition::Constant(..)) => {
-                    return Err(syn::Error::new(
-                        span,
-                        format!("`{name}` is a value, not a statement"),
-                    ));
-                }
-                Some(Definition::Transform(_)) => {
-                    return Err(syn::Error::new(
-                        span,
-                        format!("`{name}` requires a pipeline or function"),
                     ));
                 }
                 None => {

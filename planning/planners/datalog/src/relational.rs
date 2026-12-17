@@ -1,14 +1,14 @@
 //! Interpret provider constants at MiniLinq's Physical / Structures boundary.
 //! The package owns the requirements. No provider name enters the evaluator.
 use super::Library;
-use cq_cost::cost::formula::schedule::Decisions;
+use cq_stage_schedule::Stages;
 use cq_cost_model::record::{ExportError, Result};
 use cq_lang_structures::{
     self as ir, Declaration, Structure,
     provider::{Capability, base},
 };
 use cq_schedule::{
-    contract::Pass,
+    contract::{Optimization, Pass},
     symbolic::{Expression, Search},
 };
 use cq_stage::Language;
@@ -56,12 +56,12 @@ fn retype<F>(
     declaration: &Declaration,
     required: Capability,
     selector: F,
-) -> Result<impl Fn(&(), &mut Decisions) -> Result<Rewrite> + use<F>>
+) -> Result<impl Fn(&(), &mut ()) -> Result<Rewrite> + use<F>>
 where
     F: Fn(&Realization) -> Result<TokenStream> + Clone + 'static,
 {
     let replace = replacement(declaration, required)?;
-    Ok(move |_: &(), _: &mut Decisions| {
+    Ok(move |_: &(), _: &mut ()| {
         let selector = selector.clone();
         let replace = replace.clone();
         Ok(Pass::checked(
@@ -146,7 +146,7 @@ pub fn library() -> Result<Library> {
         let structures = cq_staging::compile_with(&input.physical, &input.structures, args)?;
         Ok(Realization::new(input.physical.clone(), structures))
     })?;
-    lib.optimization::<Realization, Realization, (), _>("probe_provider", |names, args| {
+    lib.optimization::<Realization, Realization, ()>("probe_provider", |names, args| {
         let (site, reader, rhs, arms) = (|p: ParseStream| {
             let site = ir::symbol_name(&p.parse()?);
             p.parse::<Token![,]>()?;
@@ -169,27 +169,37 @@ pub fn library() -> Result<Library> {
             Ok((site, reader, rhs, arms))
         }).parse2(args)?;
         let arms = Rc::new(arms.into_iter().map(|(arm, declaration)| {
-            Ok((arm, replacement(declaration, Capability::Exact)?))
+            Ok((arm, Rc::new(declaration.instance()), replacement(declaration, Capability::Exact)?))
         }).collect::<Result<Vec<_>>>()?);
-        Ok(move |_: &(), source: Realization| {
-            let index = match payload_entry(&source, &reader, &rhs) {
-                Ok(index) => index,
-                Err(error) => return Search::invalid(error.0),
-            };
-            let arms = Rc::clone(&arms);
-            let cases = arms.iter().enumerate().map(|(i, (arm, _))| {
-                (arm.clone(), Expression::generate(move || Ok(i)))
-            }).collect();
-            let choice = match Expression::choose(site.clone(), cases) {
-                Ok(choice) => choice,
-                Err(message) => return Search::invalid(message),
-            };
-            choice.then(move |i| {
-                let (_, replace) = &arms[i];
-                let structures = replace(&source, quote!(entry(#index)))?;
+        let labels = Rc::clone(&arms);
+        let expected = Rc::clone(&arms);
+        Ok(Optimization::checked(
+            move |_, source| payload_entry(source, &reader, &rhs),
+            move |_, source, _| {
+                let cases = labels.iter().enumerate().map(|(i, (arm, ..))| {
+                    (arm.clone(), Expression::generate(move || Ok(i)))
+                }).collect();
+                let source = Rc::new(source);
+                match Expression::choose(site.clone(), cases) {
+                    Ok(choice) => choice.then(move |i| Ok((Rc::clone(&source), i))).into(),
+                    Err(message) => Search::invalid(message),
+                }
+            },
+            move |_, index, (_, i)| Ok((index.clone(), Rc::clone(&expected[*i].1))),
+            move |(source, i), (index, _)| {
+                let structures = arms[i].2(&source, quote!(entry(#index)))?;
                 Ok(Realization::new(source.physical.clone(), structures))
-            }).into()
-        })
+            },
+            |_, _, (index, expected), result| {
+                result.check()?;
+                let selected = result.structures.structures.entries.get(index.index as usize)
+                    .and_then(|entry| entry.structure.provider());
+                if !selected.is_some_and(|(provider, _)| provider == expected.as_ref()) {
+                    return Err(ExportError("lowering did not realize the selected probe provider".into()));
+                }
+                Ok(())
+            },
+        ))
     })?;
     lib.pass("probe_index", |names, args| {
         retype(names.value::<Declaration>(args)?, Capability::Exact, |_| {

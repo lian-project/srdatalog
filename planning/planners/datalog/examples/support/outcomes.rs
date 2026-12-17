@@ -1,5 +1,8 @@
 use cq_lang_datalog_round::{Program, incremental::source};
-use cq_schedule::symbolic::{Bindings, Error};
+use cq_schedule::{
+    policy::{self, Mode, PlanError},
+    symbolic::{Bindings, Error},
+};
 
 fn receipt(b: &Bindings) -> String {
     let mut entries = Vec::new();
@@ -74,7 +77,10 @@ pub fn compare() {
             lib.compile_graph::<_, Program, _>((), &code).unwrap()(input.clone()).unwrap()
         })
         .collect();
-    println!("From Calculus Require ScheduleExample.");
+    println!("From Stdlib Require Import PeanoNat.");
+    println!("From Calculus Require ScheduleExample Eligibility BoundedSelection.");
+    println!("Definition limited := BoundedSelection.search Nat.eq_dec Nat.eq_dec \
+        ScheduleExample.program ScheduleExample.eligible ScheduleExample.price ScheduleExample.before.");
     for (i, mode) in ["", "broken", "strict", "wide", "unknown"]
         .iter()
         .enumerate()
@@ -97,12 +103,26 @@ pub fn compare() {
                     "Some (inr tt)".into()
                 }
             };
+            let eligible = |p: &Program| Ok(width(p) >= 2);
+            let validated = match search().validate(&pins, eligible) {
+                Ok(Some(plan)) => {
+                    let n = width(&plan);
+                    assert_eq!(plan, direct[n - 1]);
+                    format!("Some (inl (Some {n}))")
+                }
+                Ok(None) => "Some (inl None)".into(),
+                Err(Error::Binding(_)) => "None".into(),
+                Err(Error::Evaluation(e)) => {
+                    assert!(e.to_string().contains("exceeds width"), "{e}");
+                    "Some (inr tt)".into()
+                }
+            };
             let chosen =
-                match search().select_where(&pins, |p| Ok(width(p) >= 2), |p| Ok(3 - width(p))) {
+                match search().select_where(&pins, eligible, |p| Ok(3 - width(p))) {
                     Ok(Some((b, plan))) => {
                         let n = width(&plan);
                         assert_eq!(plan, direct[n - 1]);
-                        assert_eq!(search().replay(&b).unwrap(), plan);
+                        assert_eq!(search().validate(&b, eligible).unwrap().unwrap(), plan);
                         format!("inl (Some ({},{},{n}))", 3 - n, receipt(&b))
                     }
                     Ok(None) => "inl None".into(),
@@ -117,9 +137,40 @@ pub fn compare() {
                 "Example exact_{i}_{j} : ScheduleExample.replay {p} = {observed}. Proof. reflexivity. Qed."
             );
             println!(
+                "Example valid_{i}_{j} : option_map (Eligibility.validate ScheduleExample.eligible) (ScheduleExample.replay {p}) = {validated}. Proof. reflexivity. Qed."
+            );
+            println!(
                 "Example best_{i}_{j} : ScheduleExample.winner {p} = {chosen}. Proof. reflexivity. Qed."
             );
+            // Seven unpinned terminals. Include the cut immediately before
+            // the first failing width, and the budget that reaches it.
+            for limit in 0..=7 {
+                let result = policy::plan(
+                    search().constrain(pins.clone()),
+                    Mode::Search { limit },
+                    eligible,
+                    |plan| Ok(3 - width(plan)),
+                    Ok,
+                );
+                let bounded = match result {
+                    Ok((b, plan)) => {
+                        let n = width(&plan);
+                        assert_eq!(plan, direct[n - 1]);
+                        format!("Some (inl (Some ({},{},{n})))", 3 - n, receipt(&b))
+                    }
+                    Err(PlanError::Limit(n)) if n == limit => "None".into(),
+                    Err(PlanError::Empty) => "Some (inl None)".into(),
+                    Err(PlanError::Search(Error::Evaluation(e))) => {
+                        assert!(e.to_string().contains("exceeds width"), "{e}");
+                        "Some (inr tt)".into()
+                    }
+                    Err(e) => panic!("{e}"),
+                };
+                println!(
+                    "Example cut_{i}_{j}_{limit} : limited {p} {limit} = {bounded}. Proof. reflexivity. Qed."
+                );
+            }
         }
     }
-    eprintln!("Generated 25 whole-program replay and 25 constrained selection judgments.");
+    eprintln!("Compared 25 whole-program receipts and 200 bounded selections.");
 }

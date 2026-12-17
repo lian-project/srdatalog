@@ -462,16 +462,50 @@ returned winner is no worse than any eligible candidate in the supplied
 paths under a total transitive ordering of (cost, canonical receipt). It
 does not prove completeness of a producer or accuracy of its prices.
 
+[Eligibility](proofs/calculus/Eligibility.v) relates ranking to manual
+validation. `assess_validate` factors assessment into validation and
+pricing; `assess_rejected` makes rejection independent of price. In Rust,
+`Space::validate` and `Search::validate` consume an exact receipt before
+applying the predicate. `rank` uses the same check after restricting by pins.
+Missing or surplus bindings are structural errors, not `Ok(None)`. A failed
+computation or predicate returns an evaluation error, not a rejected plan.
+`validated_exact` specifies the validated result of a given exact path.
+`selected_agreement` shows that the selected receipt covers the pins and
+validates to the same artifact **on the same tree with the same predicate**.
+The winning path needs unique keys; Rust checks this before accepting a
+receipt. No ordering laws are needed for agreement. Changing a resource
+budget can invalidate a receipt without changing the generated code.
+Determinism of the Rust producer and predicate remains an obligation.
+
+**Bounded selection.** [BoundedSelection](proofs/calculus/BoundedSelection.v)
+applies `scan` to the ordered list of terminal outcomes **after** pin
+restriction, **before** eligibility. This is the contract of
+`Search::constrain` followed by `policy::plan`. `scan_spec` relates the
+one-pass implementation to collection on the allowed prefix. `prefix_error`
+and `overflow` distinguish an earlier error from the first unassessed row;
+`no_partial` rules out publishing any successful answer on overflow, including
+an empty optimum. `within_budget` identifies the left fold with
+`Outcomes.select` under totality and transitivity of the comparison.
+`selected_agreement` requires unique winning keys for exact replay;
+`selected_minimal` compares only the eligible, matching paths. A known
+static product has a different error precedence: `preflight_spec` and
+`preflight_precedence` permit rejecting it before any candidate evaluation.
+Rust only needs to observe that the count exceeds the limit, not compute
+the whole cardinality. Neither theorem bounds domain discovery, checks
+Rust closures or reasons about failure to link a graph.
+
 [ScheduleExample](proofs/calculus/ScheduleExample.v) models the maximum
 wave width of a particular recursive program. `make -C doc/formal linker`
 also runs the [parsed Rust schedule](../../planning/planners/datalog/examples/support/outcomes.rs)
 from Datalog source through stratification, incrementalization, storage,
-fork, dependent batching and a width check. It compares exact and selected
-outcomes to Rocq for 25 binding maps, including an invalid prefix,
+fork, dependent batching and a width check. It compares exact replay,
+validated replay and selection to Rocq for 25 binding maps, including an invalid prefix,
 a late checked failure, an ineligible result, a tie and non-prefix pins.
-Successful Rust outputs are compared as whole Round programs against
-directly specified schedules. Rocq compares receipts, failures and width,
-not the internal representation of those Round programs.
+The same comparison runs all 25 pin maps at limits 0 through 7 against
+`BoundedSelection.search` (200 judgments). Successful Rust outputs are
+compared as whole Round programs against directly specified schedules.
+Rocq compares receipts, failures and width, not the internal representation
+of those Round programs.
 
 ### 12. Partial transformations and package boundaries
 
@@ -540,11 +574,112 @@ excludes any solution after rejection. Equal denotations need not have
 equal concrete representations; deterministic lowering also requires the
 consumer to respect that equivalence.
 
+[Requests](proofs/calculus/Requests.v) connects solved coordinates to
+compiler-owned requests. `lower_exact` requires each **successful** update
+to denote the previous restrictions conjoined with the new one.
+`lower_permutation` equates the denotations of successful permutations;
+it does not establish that all orders succeed. An interpreter must also
+preserve definedness under permutation. `discharge_exact` characterizes
+the final checks as conjunction on one artifact. It makes no claim about
+the order of error messages.
+
+Correspondence with the [Rust interpreter](../../planning/planners/cost/src/cost/formula/schedule.rs):
+
+- `Decisions::assert` inserts the first assertion and calls `Domain::meet`
+  on repetitions (`Elaboration.solve`). `bind_with` finishes every assertion
+  before specializing passes. `Decisions::finish` rejects unread pass-only
+  coordinates and invokes `Domain::LOWER` once per solved key, not per use.
+  The typing and isolation of these tables rely on Rust and `TypeId`.
+- `Requests::bind` binds an export and invokes each request's `validate`.
+  `Schedule::realize` runs the solver, lowering, ordered edits, then the
+  typed transformation. `Requests::check` checks the resulting output type
+  and each applicable postcondition (`Contracts.guard_exact`). A request
+  claiming `!requires_output()` owes a proof that input validation and the
+  solver already establish the obligation. `PlanConstraints` claims this
+  only in the absence of physical pins. Its order requirements are still
+  resolved by the Datalog solver. The direct numeric API borrows one such
+  request. Membership in a report does not prove its invocation queue.
+- `Library::proposals` binds one nonempty finite parameter per applicable
+  family (`Parameters.parameter`); `Planner::select` applies pins, rechecks
+  each reached term, and prices eligible complete artifacts (`Outcomes.assess`).
+  Replay checks the current predicate without using a price. The stock
+  CLI has no additional application predicate after compiler checks.
+  An inapplicable family contributes the identity, not a failing branch.
+  Only the static product preflights the cap. `selection::candidates` can
+  also consume an export reached by `Search::bind` (`Outcomes.bind`):
+  the declarations are local to that continuation, and the accumulated
+  path, not an intermediate winner, is restricted and priced. A failure to
+  discover a domain is a structural error outside the finite-tree theorem.
+- `native::register` fixes graph endpoints before type erasure. Provider
+  and solution identity checks, sole ownership before emission, and Rust
+  namespace resolution are additional implementation conditions, not
+  conclusions of `Linker`. Provider semantic laws, compiler costs, rendered
+  schedule round trips and target-specific code generation remain unverified.
+
+`make linker` also compares the external [batch policy](../../planning/planners/cost/tests/support/requests.rs)
+with `Requests.batch` on all 27 pairs of assertions and candidate outputs
+from `{0,8,32}`, and with `Requests.best` for unrestricted and two pinned
+searches. The guard checks the observable size, score and binding, not
+arbitrary handlers. The Rust tests check the guide's two export lists and
+run its batch example. These are finite regression checks, not extraction
+or a proof that Rust implements the definitions for every input.
+
+#### Ordered local decisions and residualization
+
+[Planning](proofs/calculus/Planning.v) and the
+[Rust interpreter](../../planning/schedule/src/policy.rs) distinguish
+the following operations. None requires a fixed compiler stage list.
+
+| Rust operation | Model and implementation obligation |
+| --- | --- |
+| `Work::local`, `require`, `combine`, `quote` | `combine_union`, `total_extensional`, `charge_once`. A `BTreeSet` realizes membership modulo order and duplication. Prices must be pure, nonnegative and in the same units. `bounded_exact` describes the final bound; checked intermediate sums can fail early because no term is negative. Missing quotes and provider-defined products are additional Rust failure cases. |
+| `Alternatives::new`, `extend`, `map`, `bind` | `nonempty`, `bind_order`, `bind_laws`. Head then tail represents `leaves`; the first continuation's entire tail precedes any later continuation. Finiteness, determinism and absence of observable effects are requirements on Rust iterators, not type guarantees. |
+| `pin`, `try_select` | `pinned`, `stable_rank`, `first_minimum`. A pin substitutes a singleton before ranking. Strict comparison and known prices are necessary for replacement; unknown is not maximal. The cached head price assumes purity. A failing validator aborts, outside the pure ranking lemma. The minimum theorem uses naturals, not arbitrary floating-point estimates. |
+| `policy::plan` | `selection_origin`, `selected_replay`, `published_replay`, `BoundedSelection.selected_agreement`. Both spaces rank eligible proposals by score then canonical bindings. Replay requires exact unique keys and current eligibility. `PlanError` distinguishes the host limit, checked errors, no eligible result and emission rejection. `Residualize` sees only the chosen artifact (`residual_identity`); equality needs the same projection and deterministic emitter. |
+| `MacroProgram` | `CodegenPlan::prepare` checks variant membership and the common terminal ABI, serializes and resolves every reached packet before ranking. The macro residualizer publishes the checked bytes with their hash. Rust separately checks export and pipeline fingerprints. No theorem here proves a hash injective or this serialization faithful. |
+
+[Joint macro planning](../pipeline.md#searching-across-export) uses
+[`host::export`](../../planning/planners/datalog/src/host.rs) to observe the registered typed prefix, not to infer
+a VO from an arbitrary call packet. The exporter validates the CQ/VO pairs,
+origins and Round. `Compiler::check_incumbent` first checks the provider's
+target, then the complete record and the common logical reconstruction.
+`Provider::check_incumbent` is a partial identity on the export
+(`Contracts.guard_exact`): the default requires exact serial Round equality;
+parallel and device providers reconstruct their physical programs before
+comparison. A parallel certificate must also pass a guard **before**
+projecting its Round, since omitted fields cannot be checked afterward.
+A private provider owes the same preservation law. The Rust guards and
+[host comparisons](../../tools/check_schedule_expansion.py) do not prove
+that the provider implements the law for every input, or that the generated
+code runs correctly on hardware. Specialization recovery must reproduce
+the checked strata, not necessarily the original spelling of a decision.
+These are executable acceptance checks, **not** a Rocq proof of the
+compiler, the prefix observation, optimizer, macro reconstruction or timing.
+`Mode::select` checks the selected export and emitted identities before
+publication; provider-supplied identities are trusted, not equivalence proofs.
+
+The serial package combines startup and evaluation charges; the parallel
+package ranks complete scan settings before projecting manual fields.
+The device package restricts factorization to eligible variants, reuses
+only matching cuts, binds expansion to legal recursion and root placement,
+then checks both writers for cycle replacement. Merge offers share the
+same recorded-history or estimated publication model. These policies use
+the ordered interpreter; the graph recognizers, target restrictions,
+floating arithmetic, estimator accuracy and preservation by the resulting
+machine code are **not** derived from `Planning.v`.
+
+`make linker` compiles a third comparison emitted by
+[policy.rs](../../planning/schedule/tests/policy.rs): all 64 three-offer
+price vectors over `None`, 0, 1 and 2, repeated and distinct resource keys,
+dependent enumeration order, and successful or rejected publication under
+unrestricted and pinned search. The parallel fixture also executes the
+manual example from [the guide](../pipeline.md#competing-inside-a-compiler-decision).
+These checks guard the mapping above, not a source-level equivalence proof.
+
 A route is a list of arrows whose input and output ports are existentially
 packaged. `elaborates_exactly` proves that elaboration yields a typed arrow
 if and only if the declared endpoints and every adjacent port agree.
-The model uses the empty list as the identity for induction; the surface
-language requires at least one operation. `elaboration_sound` transfers the
+The empty list is identity; a graph may return its sole input directly. `elaboration_sound` transfers the
 arrow law to any accepted result. These statements assume lawful arrows;
 they do not certify Rust's `Any` representation, a package's validators or
 the correctness of the stock backend adaptation.
@@ -595,14 +730,28 @@ a closed, scoped execution with distinct receipt keys. Static scope alone
 does not ensure that separately linked components never reuse a key.
 The model starts after linking artifact ports, not at Rust token parsing.
 
-`nested` lifts a child optimization at a different specification type.
-Projection must establish the child goal and plugging a realization of that
-goal into the same parent must preserve its specification. `nested_exact`
-characterizes replay by **the same receipt** and a successful plug, not an
-independent local selection. [Rule focus](../../planning/planners/datalog/src/focus.rs)
+`nested` lifts `C → D` at specification `T` to `P → Q` at `S`. None of
+the four representations need coincide. In [Optimization::nested](../../planning/schedule/src/contract.rs)
+`project` returns the child goal, source and frame (`extract_law`); `child`
+supplies the computation; `plug` consumes its result, producing a candidate
+and witness; `validate` tests the candidate against that witness and frame
+(`checked_plug_exact`). `nested_resolve` preserves the ordered trace of
+consumed sites. `nested_exact` characterizes replay by **the same receipt**
+and successful reassembly. `nested_sound` assumes both `extract_law` and
+`plug_law` as well as the child preservation law. Rust cannot prove them.
+
+The [independent graph linker](../../planning/schedule-graph/src/graph.rs)
+checks ports before constructing a typed `Function`. Its `Host` controls
+specialization state, not the order of moves or search. `make -C doc/formal
+optimization` compares the [guide's private graphs](../../planning/schedule-graph/tests/private.rs)
+with `Graph.PackedRows.pack` for both tags, row counts 0–3 and both
+placements, including rejection and the successful trace. This is bounded
+agreement, not extraction. [Rule focus](../../planning/planners/datalog/src/focus.rs)
 uses the Round and MiniLinq rewrite contracts and checks the serialized
-annotation against its original input. These runtime checks are not a
-machine proof of the two compiler-specific hypotheses.
+annotation against its original input. For `Compiler::region` the child
+changes stage, but the parent remains Round. Correct capture of the linked
+input and demand and sufficiency of the later stage's rewrite checks remain
+compiler obligations.
 
 The ownership judgment numbers the input and fresh outputs in definition
 order. A borrow requires a live slot and a move spends it. A join checks
@@ -706,6 +855,870 @@ an admissible source witness. A projected constraint holds on the target
 only under an additional observation-preservation law (`lowering_projection`).
 These are abstract obligations, not a certification of Rust name resolution,
 validators, proposal generation, cost models, lowering or generated code.
+
+### 16. Planning as analysis of implementation derivations
+
+The analysis is over **the compiler's derivations**, not over the user's
+input rows or the successive rounds of a recursive query. Its output must
+include an executable witness. A sound overapproximation of possible plans
+alone cannot supply one. The following model gives a sufficient condition
+for retaining an optimum in a finite table even when the language admits
+infinitely many plans. It is a specification and executable reference
+checker, **not** a claim that the production optimizer is exhaustive.
+
+#### Concrete semantics
+
+[Deduction.v](proofs/calculus/Deduction.v) uses the existing
+[Schedule.theory](proofs/routes/Schedule.v) without adding syntax. Fix the
+linked rules, goal context, evidence, observations and target. A goal `g`
+can contain required physical properties and scope. A rule `r` computes
+ordered premises from `g`; a partial conclusion consumes their artifacts.
+Different implementations may use different rules. Artifacts must retain
+everything later consumers can distinguish, including any observable
+sharing, order, provenance or manual decisions. A derivation is a finite
+tree; its result can describe a DAG or a recursive machine.
+
+Order tables `X : G → P(A)` by pointwise inclusion. The immediate
+consequence operator `F` is `step`:
+
+```text
+a ∈ F(X)(g)  iff  some r has premises(g,r) = [g₁,…,gₙ],
+                  some aᵢ ∈ X(gᵢ) for each position,
+                  and conclude(g,r,[a₁,…,aₙ]) = Some a.
+```
+
+An empty premise list contributes one empty tuple. Repeated goals are
+separate argument positions. Failure here means that a rule does not derive
+an artifact, **not** that an arbitrary compiler error may be ignored.
+`monotone`, `unfolding`, `least` and `finite_proof` give the following
+equalities by membership, with no assumption of an acyclic grammar:
+
+$$
+P(g)=\{a\mid\exists d.\;\mathrm{replay}(d,g)=\mathrm{Some}(a)\}
+    =(\mu F)(g)=\bigcup_{n\geq 0} F^n(\bot)(g).
+$$
+
+Every rule has finite arity, so the maximum of its children's proof depths
+suffices. This does **not** bound all proof depths, prove termination of
+enumeration, or admit circular justification. Correctness for the query
+still requires `Schedule.rule_sound` for each linked rule.
+
+#### What may a memo discard?
+
+Write `x D_g y` when `x` can replace `y`. A sufficient proof is a preorder
+at each goal plus `compatible`: whenever a rule succeeds on `ys`, replacing
+each argument by a `D`-better one must let the **same rule** succeed with
+a `D`-better result. The converse is unnecessary. `contextual` lifts the
+local law through an arbitrary finite stack of enclosing rule applications
+with fixed siblings. This proves substitutability in these contexts, not
+that every safe replacement must pass the local test.
+
+The abstraction records **covered** artifacts, not just representatives:
+
+$$
+\rho(X)(g)=\{y\mid\exists x\in X(g).\;x\,D_g\,y\}.
+$$
+
+`extensive`, `up_monotone` and `flatten` make this an upper closure
+operator. The abstract domain consists of its closed sets, with inclusion
+as concretization. `complete` proves backward completeness for this
+particular abstraction; `abstract_fixed` and `abstract_least` give
+least-fixed-point completeness on that domain:
+
+$$
+\rho F\rho=\rho F,\qquad \mu(\rho F)=\rho(\mu F).
+$$
+
+This is equality of coverage, **not** equality of plan sets. For example,
+a covered plan may be an imaginary, expensive alternative. Never emit it
+merely because it belongs to the closure.
+
+#### A finite certificate and an executable winner
+
+[PlanSearch.v](proofs/calculus/PlanSearch.v) takes a memo of **derivation
+trees** per goal. `entries` reconstructs artifacts by replay. Let `M` be
+the resulting relation. `provenance` gives `M ⊆ P`. For each goal,
+`check` enumerates applicable rules and the ordered products of memoized
+children. Every successful conclusion must have a retained replacement:
+
+$$
+F(M)\subseteq\rho(M).
+$$
+
+`check_exact` needs a complete list of applicable rules. Checking all goals
+is a separate obligation: a finite list per goal does not imply finitely
+many goals. With compatibility and transitivity, `coverage` uses leastness
+to prove `P ⊆ ρ(M)`; `same_abstraction` gives `ρ(M) = ρ(P)`. A strategy
+may construct the memo by any means. These theorems neither require a
+particular worklist order nor guarantee a finite certificate exists.
+
+At the root, a manual predicate must accept each replacement of an
+accepted plan. For minimization the replacement must also be no worse
+under the objective. `winner` filters **replayed entries**, then uses
+`Policy.best`. `witness` and `sound` do not need saturation. With the
+certificate and predicate law, `no_plan` rules out every eligible finite
+derivation on failure. `optimal` additionally assumes a total transitive
+ranking and the cost law; it compares against **all derivable** eligible
+plans, not just those in the memo. This preserves an optimal value, not
+every tied witness. A tie key or a pin on a discarded property must be
+included in the observations and justified anew. The local incumbent
+policy for unknown prices in §13 is not a total ranking in general.
+
+[PlanSearchExample.v](proofs/calculus/PlanSearchExample.v) checks an
+infinite family using the shared-build cost of `Planning.total`. A scan
+costs 6; a probe costs 1 plus a common build of 8. A recursive copy rule
+adds 1. Keeping only the cheaper stand-alone scan passes the local table
+test under scalar comparison (`false_certificate`), yet yields 12 rather
+than 10. `scalar_not_compatible` proves the precise failure: a second
+probe has already paid for the build. Keeping distinct build lists and
+comparing local work within each list suffices. The checked memo omits all
+copies and one mixed order. `shared_minimum` and `manual_minimum` prove
+global minima of 10 and 12 respectively with and without permission to
+build; `no_circular_witness` excludes an unseeded copy cycle.
+
+#### Production obligations
+
+- [The current solver](../../planning/planners/cost/src/cost.rs) checks
+  changed valuations through production compilation, rejects failed
+  proposals and looks for missing provisions. A failure under one set of
+  sibling choices cannot by itself justify eliminating the same subplan
+  everywhere. A reusable exclusion needs a stable goal context and a
+  proof of impossibility or a covering alternative. This model does not
+  establish either for those heuristics.
+- [Order refinement](../../planning/planners/cost/src/cost/orders.rs)
+  distinguishes first reads from a complete valuation. A memo for a
+  valuation pin cannot forget the later read phases just because an
+  order-only consumer cannot observe them. A changed valuation, rule
+  package, scope or cost environment requires rechecking the affected
+  obligations. The model does not silently equate repricing with monotone
+  insertion of facts.
+- The reference checker is for partial **semantic** rules. A production
+  adapter must distinguish inapplicability from broken bindings, compiler
+  contract violations, incomplete evidence and resource limits. The last
+  three are not proofs of infeasibility. A selected artifact still needs
+  the lowering argument of §15. No Rust, GPU or measured-runtime optimality
+  follows from these results.
+
+#### Research basis
+
+- [Liu et al., Enabling Incremental Query Re-Optimization, §2](https://arxiv.org/html/1409.6288v1#S2)
+  separates recursive enumeration, estimation and selection. Our theorem
+  concerns a fixed environment, not incremental maintenance under updates.
+- [Eisner, Time-and-Space-Efficient Weighted Deduction, §2](https://aclanthology.org/2023.tacl-1.54/)
+  treats ordered premises as hyperedges. We collect witnesses before
+  choosing a ranking; no general sum/product law for physical cost is assumed.
+- [Giacobazzi, Ranzato and Scozzari, Making Abstract Interpretations Complete](https://doi.org/10.1145/333979.333989)
+  distinguishes completeness of operations from fixed-point completeness.
+  Here the abstraction is derived from a replacement preorder.
+- [Ji et al., Automating Thinning Theorem](https://arxiv.org/abs/2202.12208)
+  studies deriving dynamic programs by discarding dominated partial results.
+  [Roy et al., Efficient and Extensible Algorithms for Multi Query Optimization](https://arxiv.org/abs/cs/9910021)
+  motivate why local cost alone is insufficient when subexpressions are shared.
+- [Mell, Zdancewic and Bastani, Optimal Program Synthesis via Abstract Interpretation](https://doi.org/10.1145/3632858)
+  use abstract bounds for search. A bound on a family is different from
+  the replayable replacement used here; bounds alone are not witnesses.
+
+### 17. Exact finite-state dynamic programming
+
+[FiniteMemo.v](proofs/calculus/FiniteMemo.v) gives one constructive
+sufficient condition for obtaining the certificate in §16. It does not
+assume that the set of concrete artifacts or their costs is finite.
+Fix finite, exhaustive catalogs of goals and interface keys and a finite
+list of rules covering every applicable rule at each goal. These lists and
+the partial rule operations must be computable. Let `G` and `K` denote
+the two catalog lengths. A state is a pair `(goal, key)`, not a syntax
+tree. A key describes what remains observable to a parent. An artifact
+also carries a natural-number rank, which need not be its final price.
+
+```text
+x replaces y at g  iff  key(g,x) = key(g,y) and rank(x) ≤ rank(y).
+```
+
+Two separate conditions make this useful:
+
+1. **Substitution.** Each rule remains applicable to better arguments
+   and returns a result with the same key and no greater rank. This is
+   the optimal-substructure condition (`compatible` in §16). For example,
+   an access path may need to expose its available index to its parent.
+2. **Nondecreasing rank along each child-to-parent edge.** A successful
+   conclusion has rank at least that of each input (`superior`). This
+   rules out improving cycles. It is sufficient, not necessary. Monotone
+   substitution by itself does not imply this condition.
+
+**Why a finite bound exists.** Write `X₀ = ∅` and `Xₙ₊₁ = F(Xₙ)`.
+`progress` proves a disjunction for each result at depth at most `n+1`:
+either it already has a replacement at depth at most `n`, or there is a
+chain of `n+1` distinct states with witnesses of no larger rank. If every
+child has a shallower replacement, apply substitution. Otherwise extend
+a child's chain by the current state. If that state already occurs, use
+its earlier witness; the rank inequality makes this replacement legal.
+A chain longer than `G × K` is impossible. Thus `depth_bound` proves
+`F(X_N) ⊆ ρ(X_N)` for `N = G × K`. By `bounded_witness`, every finite
+derivation has a replacement by depth `N`. This is convergence of coverage,
+not stabilization of the syntax or an arbitrary timeout.
+
+**Executable algorithm.** [DynamicProgramming.v](proofs/calculus/DynamicProgramming.v)
+starts with an empty table. In each of `N` synchronous layers, for every
+goal and rule, it enumerates ordered products of the preceding layer's
+rows at the premise goals. A successful conclusion stores its artifact
+and a tree pointing to its child derivations. `prune` retains a minimum
+rank representative per populated key (the first on ties). `materialize`
+shares a layer between all lookups. The code uses lists for a transparent
+reference semantics, not an optimized physical index.
+
+- `cached` proves that every cached artifact agrees with replay.
+  `precise` and `sufficient` sandwich the table between concrete reachability
+  and coverage at every depth. `saturated` discharges the memo certificate
+  of §16, rather than requiring the caller to supply a closed table.
+- `solve` independently replays the final root trees, filters by the
+  manual predicate, and ranks the remaining artifacts. `sound_solution`
+  establishes replay, eligibility and validity **without** the finite-state
+  laws, assuming the semantic rule laws. This does not make an incomplete
+  catalog safe for proving absence.
+- With the finite-state laws, eligibility must be preserved by replacement
+  at the root. Then `infeasible` proves failure iff no eligible derivation
+  exists. `exact_solution` also requires a total transitive final order
+  respecting replacement. It certifies a minimum under that order, not
+  measured runtime or identical emitted bytes across tied choices.
+  A manual constraint distinguishing two entries in a bucket may require
+  refining the key or changing the grammar **before** pruning.
+
+**Cost of the reference search.** [PlanComplexity.v](proofs/calculus/PlanComplexity.v)
+bounds one layer by `G × K` retained rows and the number of rule-conclusion
+attempts over all layers by
+
+$$
+N\,G\,R\,\max(1,K)^b ,
+$$
+
+where `R` bounds the listed rules per goal and `b` bounds arity.
+`product_bound` counts the empty tuple for nullary rules too.
+`evaluation_bound` counts candidate tuples, not CPU instructions. It
+excludes per-rule work, list scans, key comparison, storage of witness
+trees and final replay. A goal may encode a subset of relations, making
+`G` exponential in query size. This is a decidability and search bound for
+the stated class, not a polynomial-time solution to general join ordering.
+
+**Positive and negative checks.** [DynamicProgrammingExample.v](proofs/calculus/DynamicProgrammingExample.v)
+constructs the memo for §16's grammar from scratch. The key says whether
+the only shared build is absent; rank counts local work. The root charges
+8 once if a build is present. Automatic search picks two probes at 10;
+the no-build pin selects two scans at 12. A local-work budget of 1 admits
+no pair. An unseeded copy cycle yields no witness. In contrast, the
+`Discount` grammar has one state, a leaf of rank 2 and a monotone unary
+rule that subtracts one down to zero. One layer returns 2, but two more
+applications yield 0. `Discount.rejected` proves why the bound does not
+apply. This counterexample is decidable; it refutes the proposed depth
+bound without the extra hypothesis, not decidability.
+
+This construction supplies a reference solver for admitted grammars. No
+proof here establishes that the production Rust optimizer's state keys,
+estimates, exclusions or cross-rule resource interactions meet these laws.
+
+### 18. Positive conjunctive queries: exact atom orders
+
+[Residual.v](proofs/calculus/Residual.v) specializes §17 to finite transition
+systems. A move contributes a nonnegative integer and has one successor.
+Stopping is allowed only at a final state. `characterization` proves both
+directions between tree replay and executing a list of moves. `optimal`
+and `impossible` therefore quantify over **all executable sequences**,
+not only the ones the algorithm happened to retain. The state must determine
+every legal continuation and charge. A prefix-dependent resource such as
+a shared first-use fee generally requires additional state.
+
+[AtomOrder.v](proofs/calculus/AtomOrder.v) instantiates this recurrence for
+a body of positive, variable-only atoms with one full read per occurrence.
+For `n` occurrences there are exactly `2^n` pending subsets. Bound variables
+are the union of the complement's variables. A read uses precisely the
+source columns whose variables are already bound. First drain the earliest
+fully bound atom, otherwise prefer a connected atom if one exists. A manual
+policy intersects these choices **before** minimization. An illegal choice
+cannot become legal by pinning it. This is a restriction of the search
+space, not a theorem that excluding Cartesian products preserves cost.
+
+- `permutation` proves that each accepted sequence reads exactly the
+  source occurrences, including distinct occurrences of the same relation.
+- `all_orders` proves the enumeration oracle complete for those sequences.
+  `minimum` proves optimality for any supplied natural-valued charge
+  depending on the pending subset, occurrence and key. `no_order` decides
+  emptiness of the constrained language.
+- `answers` proves equality at every complete valuation under set semantics.
+  A bucket is specified by equality of key projections, followed by the full
+  tuple test. This is a relational specification, not a proof of a concrete
+  hash table, iteration order, multiplicity, or emitted Rust.
+
+**Executable boundary.** After `make -C doc/formal proofs`, run
+`make -C doc/formal orders` (also included by `linker`).
+`planning/planners/cost/tests/cost_enumeration.rs` exports actual orders
+and `IndexDemand.key` columns from the pinned MiniLinq enumerator on five
+small CQs with distinct relations. [OrderExample.v](proofs/calculus/OrderExample.v)
+checks both inclusions and the minimum under a shared integer test metric.
+Each Rust candidate also passes the production valuation contract.
+The guard does not equate that metric with Rust's estimator.
+
+The MiniLinq source boundary is `planning/planners/model/src/enumerate.rs`:
+`demand`, `Problem::drain`, `moves`, `key`, `memoized`, and `Prepared::best`.
+The reference fragment omits partial reads, constants, delta/frontier
+versions, incumbents outside the generated space and cost-dependent filter
+tie breaking. Rust also tracks previously demanded builds. The earlier
+pairwise tolerance for comparing estimates is nontransitive. See §22 for
+the revised ranking and the limits of the budgeted search guarantee.
+
+### 19. Shared resources and first-use charges
+
+[Shared.v](proofs/calculus/Shared.v) lifts any §18 residual graph through
+a finite set of paid resource identities. A move requests zero or one
+identity. The catalog lists permitted resources. Missing identities reject
+the move **even if prepaid**. Every use still incurs its local work.
+Only the first use of a not-yet-paid identity adds a construction charge.
+
+For a trace `t`, let `D(t)` be its list of requests, `B` the already-paid
+resources, `L(t)` the work of the base graph, and `C` the sum of build
+charges over distinct identities (`Planning.total` with zero local work).
+`account` and `quotation` prove equality of online execution and the
+following independent, whole-trace definition:
+
+$$
+L(t) + C(D(t) \cup B) - C(B).
+$$
+
+Both reject exactly when the base path is illegal or the trace requests a
+disallowed identity. No bounded arithmetic or order-dependent fee is used.
+`minimum` and `infeasible` quantify over this whole-trace specification.
+The reference table enumerates `|states| × 2^m` states for `m` catalog
+entries, not a recommended allocation strategy for production.
+
+[SharedOrder.v](proofs/calculus/SharedOrder.v) specializes the result to
+positive CQ orders. A key is a provider identity and a list of bound
+source columns. The caller must distinguish different physical providers.
+Unkeyed CQ scans request nothing. `answers` preserves §18's relational
+specification. In `R(a,b), R(b,c), R(c,d)` both forward probes use the
+same build. After `0,1` and `1,0`, the same read remains, but its marginal
+cost is respectively 1 and 6. Pending atoms alone are not a sufficient
+memo key.
+
+`make -C doc/formal shared` (included in `orders`) compares every full-atom
+order and distinct key set for this self-join against pinned Rust candidates,
+checks cold and prepaid prices for each and compares both minima. The
+fixture uses §18's integer test work and build fees of 5 and 7. It exercises
+the real demand generator, **not** Rust's floating-point estimator.
+
+MiniLinq `planning/planners/model/src/rank.rs`, `Estimator::work`, checks
+forbidden demands before looking up a bit, suppresses maintenance for
+already shared indexes and charges a new identity only once. Its `bit`
+interns identities into a `u64`; a rank beyond 63 returns no estimate.
+That implementation limit is not a proof of infeasibility. The reference
+model assumes an explicit catalog and prices, not dynamic interning,
+relative costing or optimal coordination of multiple holes.
+
+### 20. Projected reads and complete valuations
+
+[PartialReads.v](proofs/calculus/PartialReads.v) models the positive,
+variable-only, full-prefix fragment of MiniLinq's `Problem::moves` in
+`planning/planners/model/src/enumerate.rs`. The search language does not
+know the read modes. They belong to this particular transition system:
+
+- Expansion consumes one pending occurrence and checks the entire row.
+- Lookup keeps only previously bound columns. It requires a key containing
+  a freshly introduced variable, and introduces nothing.
+- Binding keeps those columns plus one previously unbound join variable.
+  This choice requires the distinct-projection policy and at least two
+  missing variables. An occurrence can bind more than once.
+
+The phase limit counts **occurrences**, not reads. It is part of the
+specified search space, not a timeout. Lookup order, the preceding partial
+read and the last introduction restrict subsequent choices. Checks drain
+before introducing another variable; as in §18, simultaneous ready
+checks use source order. A check does not reset the lookup floor.
+
+[Descending.v](proofs/calculus/Descending.v) proves a generic exact
+enumeration and selection theorem for decreasing transition systems.
+Here the rank is the number of pending occurrences plus the number of
+unbound variables plus the remaining phase allowance. Every permitted step
+strictly decreases this sum. `exact_paths` equates enumeration with the
+inductive path judgment, and `optimal` and `impossible` quantify over
+every path satisfying the supplied constraint. This is an exhaustive
+oracle, not an assertion that two partial prefixes can be memoized together.
+
+`coverage` proves that erasing projected reads leaves a permutation of the
+source occurrences. `semantics` proves equivalence at any complete
+valuation under relational set semantics: the full tuple witnesses every
+early projection, and each pending occurrence must still be expanded.
+Independent witnesses for projections do not suffice. For example, rows
+`(0,1)` and `(1,0)` support zero in each column separately but not `(0,0)`.
+
+`make -C doc/formal partial` (included in `orders`) compares full read
+sequences from pinned Rust against [PartialExample.v](proofs/calculus/PartialExample.v).
+It compares occurrence, mode, retained source columns and bound key for
+each step, in both directions, and compares the minimum with an integer
+test charge of nine for full unkeyed scans and one otherwise. The fixtures
+cover a chain, a cycle and a multi-variable occurrence, both partial-read
+policies and phase limits of zero, one and the number of occurrences.
+Rust checks every candidate with the production valuation contract.
+
+This does not certify Rust's cost estimates, memo equivalence, a separate
+variable-order heuristic, multiplicities, nested scopes, delta reads or
+physical execution. The proof is for the specified set semantics and
+transition relation; the Rust comparison is a finite differential test.
+
+### 21. When suffix memoization is sound
+
+[Memoized.v](proofs/calculus/Memoized.v) implements top-down dynamic
+programming on §20's decreasing transition systems. Two states with the
+same key must agree on termination, offer the same moves and, on each
+offered move, agree on both the incremental charge and the successor key.
+`transport` proves by induction that every suffix from either state is
+available at equal cost from the other. This is a **right congruence**;
+prefix prices need not be equal. A constraint or cost depending on more
+history must refine the state before using this algorithm.
+
+The table stores an optimal suffix and price or a proved dead end, distinct
+from a missing entry. `invariant` proves that threading the table from
+one branch to the next preserves every entry's validity. `oracle` proves
+agreement with exhaustive search on feasibility and minimum price, not on
+the identity of a tied winner. The proof requires the initial rank bound;
+the recursion parameter is not a timeout.
+
+[PartialMemo.v](proofs/calculus/PartialMemo.v) instantiates this theorem
+with §20's transition state and additive test work. `make -C doc/formal partial`
+compares its minimum on all 18 configurations against the same Rust traces
+as the exhaustive solver. The state includes phase histories and the
+unbound variables. It does not claim that this key suffices for estimates
+which also observe projections, shared builds or predicate statistics.
+
+**First-source obligation.** In a star join, prefixes `0,1,2` and `1,0,2`
+can leave the same pending atoms, bound variables and fresh variables.
+A predicate on the shared variable may nevertheless use statistics from
+different source columns. `preserved` proves that recording the first
+binding, including absence, for every observed variable preserves equality
+of those bindings under any common extension. In MiniLinq the relevant
+sites are `planning/planners/model/src/rank.rs` (`Estimator::frames`) and
+`enumerate.rs` (`Problem::key`, `memoized`, `replay`). The local MiniLinq
+source and the pinned SRDatalog dependency are separate. The differential
+test checks valuations and an integer metric, not the production estimator
+or the floating-point comparator.
+
+### 22. Numerical order and search budgets
+
+[EstimateOrder.v](proofs/calculus/EstimateOrder.v) exhibits a counterexample
+to treating pairwise relative closeness as equality. The comparison threshold
+is one part in a billion. At that threshold 4,000,000,000 ties 4,000,000,003,
+and 4,000,000,003 ties 4,000,000,006, but the endpoints differ.
+
+The replacement theorem orders admissible prices by numerical rank. The
+operation that prepends a charge must preserve order and remain defined
+for cheaper suffixes whenever defined for a more expensive one. `minimum`
+proves that discarding more expensive suffixes then remains safe even with
+partial addition. It needs no associativity assumption. `checked_add`
+discharges this contract for bounded natural numbers, **not** Rust `f64`.
+
+The local MiniLinq valuation search now admits finite nonnegative estimates,
+normalizes zero, uses `total_cmp` and breaks ties structurally. It accumulates
+step prices from the suffix back to the root. The margin for replacing
+an incumbent is separate. Rust tests exercise the rounding boundary at
+`2^53`, forced checks, invalid estimates and overflow. The numerical proof
+does not verify the machine arithmetic implementation or its calibration.
+
+[Budget.v](proofs/calculus/Budget.v) refines §21's solver with a global
+allowance. A cache hit is free. A miss reserves a slot before visiting
+children, so active calls also count. `refinement` proves that successful
+evaluation produces the unbounded table and answer, accounting exactly
+for the unused allowance. `cutoff` proves that the exact branch completes
+iff the allowance covers the unbounded table size. On exhaustion the
+solver discards the incomplete search and starts a greedy walk at the root.
+
+- `complete` inherits §21's correctness under its congruence premises.
+  Only here can an empty result prove absence in the reference model.
+- `heuristic` carries a legal witness and price, without an optimality claim.
+- `unknown` carries no absence claim. The example has a feasible path even
+  though the cheapest first move leads to a dead end.
+
+MiniLinq `Problem::optimize` records the search strategy independently of
+the optional winner. An unavailable Rust estimate is not evidence of logical
+infeasibility, even if the attempted strategy was exact. The local checkout
+and SRDatalog's Git pin still require separate verification.
+
+### 23. Variable-order branch and bound
+
+[VariableOrder.v](proofs/calculus/VariableOrder.v) concerns the local
+MiniLinq `planning/planners/model/src/variables.rs` search, **not** the
+valuation memo in §22. Its objective is the sum of prefix binding counts.
+`lower_bound` allows a step to reduce bindings, even to zero. For integral
+work it proves that no suffix reduces the accumulated price. Rust `Prefix`
+uses finite nonnegative degrees and totals; applying the same inequality
+to rounded addition remains a machine-arithmetic obligation.
+
+`offer` takes an optional feasible lowering, represented by an ID and a
+price. It rejects dominated duplicates and inserts after ties. `sorted`
+preserves cost order. `skip_branch` proves that, given a full sorted list
+and a lower bound at least its last price, processing **every** completion
+of that branch leaves the list unchanged. `validate_first` shows why
+discarding infeasible lowerings after taking the cheapest is incorrect.
+The whole-rule ranking policies require a witness from `Prepared::ordered`
+before a candidate can replace any entry. This checks readiness and
+completion, not backend acceptance. Late-placement component searches
+are not whole rules; they validate only after assembling the components.
+
+`make variables` here compares a local sibling checkout (`MINI_LINQ` to
+override) with executable `collect` after compiling `VariableOrder.v`.
+It compares all 24 permutations of four variables, with and without a
+binding prerequisite, at four shortlist widths. It is a finite comparison,
+not a proof of Rust, degree collection, or enumeration completeness.
+
+The 200,000-order cap is per search and counts completed orders examined,
+not internal nodes. `truncated` records an unpruned branch left behind.
+`different_objective` shows that index charges can reverse the ranking.
+The 16-lowering list is now diagnostic only in the local sibling.
+
+### 24. Pruning with a fixed cost function
+
+[PhysicalCost.v](proofs/calculus/PhysicalCost.v) compares branch and bound
+with an exhaustive scan **of the same finite stream**, with one fixed price
+and tie policy. `valid` requires a lower bound on *every* candidate in a
+skipped branch. `equivalent` proves the selected witness is unchanged under
+this hypothesis. `minimum` proves its price is minimal in that stream.
+The skip test is strict: a tie might change the witness. No bound means
+scan the branch. Neither result applies to a budget cutoff.
+
+`serial_branch` discharges the bound for natural-number prices of the form
+`weight × (prefix work + remaining work) + additional index cost`. Both
+extra terms are nonnegative. `invalid_bound` shows the failure when a
+different implementation can cost less than that bound. There is no
+machine-checked refinement of rounded `f64` operations here.
+
+In the local MiniLinq sibling, `Physical::prune` uses the serial test only
+with known charges, no factoring, and no active parallel comparison.
+`Comparison` maintains the serial minimum even during parallel comparison:
+missing expansion data switches the entire comparison to serial. Missing
+index prices instead leave the prefix-work choice unpriced. Orders with
+the same lowering can have different factored work. `make variables`
+also compares four synthetic build prices on 24 orders against exhaustive
+enumeration and Rocq. This checks cost comparison, not whether actual
+index demands or degree estimates are correct.
+
+`physical` means per-rule planning, not optimal runtime. The proof does
+not cover generation of all legal plans, the search budget, separate
+late-placement subproblems, or joint choices across rules sharing indexes.
+The SRDatalog Git pin is separate from this sibling comparison.
+
+### 25. Which orders does enumeration cover?
+
+[VariableEnumeration.v](proofs/calculus/VariableEnumeration.v) separates
+a variable permutation from its physical implementations. Fix the initial
+bindings, a duplicate-free list of remaining variables, a predicate for
+which variable may be bound next at each prefix, and an acceptance test
+on the whole order. A scheduler may reorder the remaining variables but
+must preserve their multiset. `coverage` proves both directions: the
+unpruned traversal emits precisely the permutations satisfying the prefix
+and final tests. `image` characterizes the resulting physical candidates:
+each must come from at least one such order, and every implementation
+returned by the supplied lowering for any such order is included.
+
+**This does not prove that lowering covers every legal physical plan.**
+`Examples.omitted_scan` exhibits `R(x), S(x)`. There is only one variable
+permutation. A lowering that always scans `R` first misses the legal scan
+of `S` followed by a probe of `R`. Proving a minimum over the image (§24)
+would still leave this gap.
+
+In MiniLinq, `Search::whole` pins the changing occurrence's variables and
+`Search::extend` sorts proposed moves by expected degree. The theorem treats
+proposal and acceptance as parameters, not proved implementations. It
+assumes successful traversal without missing statistics, arithmetic
+failure, pruning or budget cutoff. `make variables` compares the unpruned
+Rust traversal with a separately specified connected-order predicate for
+a five-variable rule with a pinned delta and a disconnected component.
+
+`Prepared::ordered` also checks equality connectivity on the actual reads.
+The degree proposer may not be the occurrence scanned, so proposal alone
+does not certify VO-Order I3. The Rust test compares all permutations of a
+three-read rule with and without a prerequisite. This is not the compiler's
+full legality check: access windows, nested scopes and preprocessing remain
+outside the equality-key model.
+
+### 26. Full-read implementations of a variable order
+
+[Lowering.v](proofs/calculus/Lowering.v) defines an inductive relation
+`lowers` and executable `lower`. Skip a supplied variable. Otherwise choose
+any occurrence containing it, emit its identity and add *all* its variables
+to the supplied set. A pinned read is outside this relation: its variables
+enter the initial set. Mandatory checks are not introducing reads.
+
+`lower_exact` proves membership in the executable result iff the judgment
+holds. `lower_nodup` excludes repeated occurrences within a trace;
+`lower_coverage` accounts for every requested variable. `reverse_coverage`
+is stronger: over **all permutations** of a domain the traces are exactly
+those that introduce a fresh domain variable at every read and cover the
+domain by the end. This is not a theorem that a particular prefix policy
+in §25 permits the witnessing permutation, or that a backend accepts it.
+
+The sibling MiniLinq `Model::lowerings` uses a bit set, an occurrence
+stack and a visitor. `ReadOrders::Preferred` stops after the first trace;
+`ReadOrders::All` explores siblings. Both keep the delta pin outside the
+choice. `Prepared::ordered` drains checks and tests the resulting physical
+order before pricing. The degree proposer is a logical estimate, not a
+proof of the cost of scanning a particular occurrence. Late placement
+still chooses its two variable orders separately. Its expanded search
+uses the supplied variables before and at the changing read when lowering
+the suffix, and has a separate limit on completed combinations.
+
+`make variables` checks Rust traces against an independent partial-permutation
+oracle and `Lowering.agrees` in both directions, ignoring traversal order.
+The cases include identical occurrence schemas, a fixed prefix, missing
+holders, and two different holder preferences. This guard is finite. It
+does not prove the Rust traversal, costing, compiler acceptance, or runtime
+equivalence. The Cargo Git pin and the explicit sibling comparison differ.
+
+### 27. From introducing reads to a legal full order
+
+[Replay.v](proofs/calculus/Replay.v) covers positive full reads with variable
+columns, prerequisite sets and a fixed priority among simultaneous checks.
+All occurrences are selectable and identified by normalized clause position.
+`legal` describes full executions independently of any proposed order.
+`follows` says how the checker consumes a list of suggested introductions:
+insert ready checks without consuming suggestions, skip occurrences already
+placed, and take the next pending suggestion. A missing introduction fails.
+A disconnected read is allowed only when no **ready** connected read remains.
+
+- `exact_replay`: the checker returns a particular execution iff it is legal
+  and follows the suggestions. Fuel is the number of pending occurrences,
+  not a planning budget.
+- `permutation` and `answers`: if priority is a permutation of the body,
+  every admitted execution reads each occurrence once and accepts exactly
+  the same valuations as the original conjunction under `AtomOrder`'s
+  set semantics, with a full tuple test after each key lookup.
+- `coverage`: take **all** variable permutations and **all** introducing
+  reads from §26, then replay. The result is exactly the legal full orders.
+  For the reverse direction, erase the forced checks from a legal execution.
+  Every remaining read supplies a fresh query variable; §26 constructs a
+  witnessing variable order. This does not require a cost model.
+
+In MiniLinq `Problem::full_order` implements replay, `Spec::eligible`
+is shared with full-order search, and `Problem::drain` with no work
+estimator gives deterministic priority. Unlike the source-order example
+in `AtomOrder.choices`, priority here is a parameter. For these ready
+positive atoms the Rust shape compares logical relation, delta flag,
+bound-column vector (all true), then normalized clause. `make variables`
+compares acceptance **and rejection**, completed occurrence order and key
+columns on every partial permutation of seven small problems, including a
+prerequisite cycle, a nullary atom, repeated columns and simultaneous checks.
+Rust also compares the image against its full-read search and tries repeated
+suggestions. This is a finite comparison, not extraction.
+
+The result does not cover restricted variable proposals, delta pins,
+partial reads, fixed columns, opaque steps, work-dependent check ordering,
+source selector translation, backend code generation or cost optimality.
+Those require additional hypotheses or separate proofs.
+
+### 28. Order policies and source occurrence identities
+
+[OrderPolicy.v](proofs/calculus/OrderPolicy.v) quantifies over the output of
+any analysis. Assume a permutation of normalized clause IDs for check
+priority and a left inverse from source IDs to the corresponding clauses.
+`exact_order` proves that decoding, replay and projection accept exactly
+legal full orders with the requested source IDs. `self_replay` proves the
+nontrivial converse: hints for checks inserted automatically are harmless
+because they are consumed only after they cease to be pending.
+`preservation` derives equality of accepted valuations in §27's fragment,
+without assuming the heuristic predicts performance correctly.
+
+MiniLinq `Orders::recommend` accepts a complete order, not a trusted
+`Candidate`. `Prepared::replay_order` resolves source occurrences within
+the selectable prefix, runs the same admission check and compares the
+projection. `make variables` compares this operation against the Rocq
+fixture with non-contiguous, reordered source IDs, including duplicates,
+unknown IDs, incomplete orders and misplaced checks. The Rust model may
+also contain clauses outside the positive fragment; the theorem does not
+establish that the exporter and all those extra steps implement it.
+
+The stock measured policy and an external policy use the same model entry.
+SRDatalog selects a policy via ordinary domain intersection and a typed
+request. `cost::solve` owns revaluation and production exclusions. The
+[external example](../../tools/order_policy.rs) checks an independent
+derivation with `cq_schedule::replay`, then submits its order. The
+implementation of an analysis, the source mapping, evidence provenance,
+and the semantic laws of private witnesses remain provider obligations.
+No theorem here certifies a cost model, the optimality of a recommendation
+or the compilation of an arbitrary new IR.
+
+### 29. Valuation policies
+
+[ValuationPolicy.v](proofs/calculus/ValuationPolicy.v) separates the
+generator's legal traces from two partial interpretations of each ordered
+prefix: frame count and step charge. `value_error` distinguishes a reached
+failure from a missing price. `selected` gives a legal winner of minimum
+known price on the visited subfamily. `prefix_valid` requires monotone
+checked addition with the same right association; `pruning` preserves
+selection with strict lower-bound cuts and the same tie rule. `complete`
+needs coverage of **all priced legal traces**, not just a budget. Neither
+the theorem nor `Search::Exact` says a prediction is an accurate runtime
+or that the eventual compiler choice minimizes the prediction.
+`same_certificate` is conditional on replaying the same trace with the
+same certificate function, including its evidence and already shared keys.
+
+Correspondence with the sibling MiniLinq `cq-cost-model`:
+
+- `rank::Pricing` supplies the two interpretations. `Estimator` checks
+  external predictions and propagates errors; unknown steps cannot extend
+  a priced prefix. Diagnostic listings are not themselves the search.
+  `MemoWork::history_sensitive` prevents folding distinct ordered histories
+  under the stock memo key. Function purity is a provider obligation.
+- `enumerate::Traversal` owns candidate construction and accounting.
+  A visitor can choose legal successors or reject completions, but not
+  mark its own omissions safe. Its strict cost cut uses a right fold.
+  The proof models a finite family of blocks, not Rust's recursion, memo
+  table, floating-point implementation or precise callback visitation
+  order. Previewing a legal successor can itself reach a callback error.
+- `Optimizer::decide` handles adoption **after** search. The separate
+  stock comparison of first-read fanout, compiler rejections, manual pins,
+  and stratum-local priorities are not minimum-preservation theorems.
+  `plan_hole` calls `BoundModel::cost` independently for the retained
+  candidates. New estimates do not grant new evidence or IR permissions.
+
+After building the calculus, `make valuation` (Python 3.11+, sibling
+MiniLinq) runs the [external policy](../../tools/valuation_policy.rs) and
+compares production search with `ValuationPolicy.fixture` on the two legal
+orders of a real binary join: different winners, zero, unknown, no priced
+completion and a reached error. It also runs the documented schedule,
+checks shared and forbidden demands, recursive estimates without measured
+sizes and the emitted CPU routes. This is a finite differential check,
+not extraction or a proof of all external procedures.
+
+### 30. Checked optimization families
+
+[Optimization.v](proofs/calculus/Optimization.v) factors an input-dependent
+search into preparation, generation of a finite tree of private artifacts,
+analysis, lowering and validation. These correspond to the arguments of
+[`Optimization::checked`](../../planning/schedule/src/contract.rs).
+`Library::optimization` accepts that type rather than an arbitrary function
+returning a search over the public output. The goal and both public ports
+remain checked by the graph linker. Private artifacts and property witnesses
+remain owned by the extension.
+
+`preparation_failure` distinguishes failure to construct a choice domain
+from a check that fails at a particular receipt. `coverage` characterizes
+successful paths, not completeness of the generator. The `Laws` premises
+are representation preservation on entry and exit, sound analysis of the
+private artifact, and a final check establishing that the public artifact
+realizes the same property. With those premises, `manual` and `automatic`
+give preservation for exact replay and selection under partial pins.
+`ranked` additionally needs a total, transitive comparison and ranges only
+over generated, eligible paths. `same_ir` uses identical input and private
+artifact, deterministic functions and a fixed emitter; it is not a
+performance claim about different implementations of the same query.
+
+`make optimization` after compiling the calculus compares Rust with
+`check_chunks` on empty, oversized, reordered, missing and faithfully
+lowered partitions. A postcondition compares both the flattened sequence
+and the sizes, not just peak width. The [application example](../../planning/planners/datalog/tests/application.rs)
+instead checks ordered visits and per-wave positive resource sums. CI
+compares its selected CPU expansion with the direct schedule and executes
+the result. The finite comparison does not prove that example's Rust,
+the built-in provider implementations, or arbitrary extension code
+satisfies `Laws`. In particular, a callback that always reports success
+does not constitute a semantic proof.
+
+### 31. Parallel storage replay
+
+[LayoutReplay.v](proofs/calculus/LayoutReplay.v) models an exact assignment
+as a list of physical addresses paired with opaque provider labels. A
+successful `replay` has unique addresses, exactly the saved domain, and a
+matching label at each requested address (`replay_exact`). The
+[parallel backend](../../backends/parallel/partition/src/sharded/layouts.rs)
+rejects duplicate entries on insertion, consumes an entry for each keyed
+derived layout and requires an empty remainder. The same address includes
+the relation, lifetime, key length and ordered columns. Reordering is
+harmless; inventing a provider for a new demand is not.
+
+`make layout-replay` compares the Rust pass with Rocq after building the
+calculus. Relations and provider names in the fixture are mapped injectively
+to naturals. The proof covers exact lookup, not the parser, derivation of the
+layout domain, the choice of a uniform shorthand, or provider semantics.
+`CK-DL-ShardStorage` separately checks bulk admission, permitted substitutions
+and exact erasure. The executable planner test reads the guide's relation
+assignment and checks both providers after export, selection and replay.
+
+### Typed prefix observations
+
+[Prefix.v](proofs/calculus/Prefix.v) models a linked prefix projected onto
+one requested report type. In [report.rs](../../planning/stage-schedule/src/report.rs)
+`begin` skips to the designated slot (`skipn`); `Direct` accepts a report
+there, otherwise `finish` enters `Pending` only for a matching output.
+Linking makes the next input that same type. `report_input` marks a transfer;
+`finish` moves the actual operand after validation. An intervening change
+of representation without transfer ends the chain (`lost_forever`).
+`report_exact` characterizes the publisher position, not the truth of the
+reported facts. `failed_prefix` corresponds to returning an error before
+releasing any report. Transparent wrappers can only rewrite a representation;
+they have neither a separate queue position nor access to the report channel.
+
+`make -C doc/formal prefix` compares the Rust registry and Rocq for all
+three-step paths from a fixed input with two port types, three publication
+actions per instruction and four owner positions (including past the end).
+This is bounded agreement. The theorem assumes linked ports and one action
+per step for the requested type. It does not model token parsing, the
+unowned last-report mode, the macro ABI, or proof of a package's claims.
+
+### 32. Lookup requirements across layout selection
+
+[LookupDemand.v](proofs/calculus/LookupDemand.v) proves
+`final_lookups_covered`: if every key of the final implementation has a
+recorded counterpart up to permutation, and recorded keys lead their
+bound layouts, all reported final lookups are covered. `leading_keys_nested`
+and `incomparable_keys_impossible` justify rejecting incomparable demands
+on a single read. They do not prove that the chosen layouts minimize cost.
+
+[`datalog::requirements`](../../planning/planners/datalog/src/datalog.rs)
+links the actual prefix up to physical lowering. `Context::report`
+publishes an observation, not a second plan proposal. The
+[Round adapter](../../frontends/datalog/languages/dl-round/src/demands.rs)
+binds the reported positive occurrence to the live read and normalizes
+source names to sorted, distinct column sets. The Storage contract checks
+the leading sets; `check_with` checks inclusion after Fork. The two checks
+are different premises. An empty lookup family is legal, but a registered
+planning prefix missing its observation is an error.
+
+The proof assumes the observation covers the implementation's accesses,
+not that a Rust callback is truthful. It does not establish the connection
+between a custom macro and its registered interpreter. The standalone
+Plan-Prefix adapter retains its partial interpretation of opaque queues.
+
+### 33. Selective materialization
+
+[SelectiveViews.v](proofs/calculus/SelectiveViews.v) interprets one rule
+after reflexive simplification. `materialized_iff` and `covered_iff` separate
+building a view from assigning a specific conjunct to it. `coverage_iff`
+says keeping every unassigned predicate is necessary and sufficient for
+equivalence **for all interpretations** of the factored reads. Particular
+queries may have redundancies. `selected_read`, `selective_body` and
+`selective_results` cover arbitrary overlapping assignments.
+`drop_without_selected_target_unsound` shows why a view enforcing another
+predicate is not sufficient.
+
+In [specialize](../../frontends/datalog/passes/specialize/src/lib.rs):
+
+- `local_predicates` preserves original clause numbers and excludes dropped
+  reflexive tests. `visit_filters` enumerates patterns and H-Local edges;
+  `default_placement` supplies the stock proposal, not a legality check.
+- `Derivation::of` intersects requested edges with the covering relation
+  (`edge`). `predicates` computes `assigned`; `removed` drops `covered`
+  tests. `slots` implements `materialized`, using an identity projection
+  for predicate-only views. `verify` checks the resulting read arguments,
+  renamed tests, residual clauses, sharing, component and exact erasure.
+  Counting distinct assignments against the requested set rejects stale
+  requests even when the same atom has another valid assignment.
+- `check` verifies the stock policy. `check_selected` checks the exact
+  supplied assignment. `views::select` generates a product from `eligible`;
+  `views::default_bindings` makes the default proposal replayable.
+
+`make selective-views` checks Rust's emitted reads, assigned predicates and
+residual tests against Rocq for all 32 subsets of one overlap fixture. The
+planner tests compile the guide. `tools/check_schedule_expansion.py` checks
+default and manual expansion equality, mixed replay and CPU answer sets
+including a seed pattern and a sole-delta predicate.
+
+The proof assumes slot projection, view membership and local renaming. The
+finite comparison does not establish those premises for arbitrary Rust, prove
+target extraction, verify maintenance code or establish profitability.
 
 ## Consumer findings
 

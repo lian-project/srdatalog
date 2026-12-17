@@ -6,6 +6,7 @@
 use std::fmt;
 
 pub mod contract;
+pub mod policy;
 pub mod symbolic;
 
 /// Evidence supplied by a strategy. No claimed goals or intermediate results:
