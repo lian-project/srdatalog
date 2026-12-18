@@ -4,17 +4,13 @@ use super::super::{
     ExecutionModel, ExpansionPolicy, GpuRulePlan, HostRates, ParallelPlan, PhysicalPlan,
     PlanConstraints, Price, Recursion, native::SerialPlans,
 };
-use super::{Names, RuleProperty, Target};
-use proc_macro2::TokenStream;
+use super::{RuleProperty, Target};
 use std::{collections::BTreeMap, fmt};
 pub use super::relations::JoinOrder;
 use super::{
     CodegenPlan, Domain, Library, Origin, PlannerInput, Request, Requests, Result, Statement,
 };
-use syn::{
-    Ident, LitBool, LitInt, Token,
-    parse::{Nothing, ParseStream, Parser},
-};
+use syn::{Ident, LitInt, parse::Nothing};
 
 // This is the numeric request understood by the stock solver, not an
 // enumeration of the domains that may occur in a schedule.
@@ -101,20 +97,6 @@ impl fmt::Display for ExpansionPolicy {
     }
 }
 
-fn integer(names: Names<'_>, args: TokenStream) -> Result<usize> {
-    match syn::parse2::<LitInt>(args.clone()) {
-        Ok(n) => Ok(n.base10_parse()?),
-        Err(_) => names.evaluate(args),
-    }
-}
-
-fn boolean(names: Names<'_>, args: TokenStream) -> Result<bool> {
-    match syn::parse2::<LitBool>(args.clone()) {
-        Ok(b) => Ok(b.value),
-        Err(_) => names.evaluate(args),
-    }
-}
-
 // Native packages keep the same decision tables before and after emission.
 trait Rows: Sized {
     type Row;
@@ -150,17 +132,14 @@ impl Rows for DeviceRules {
 }
 
 macro_rules! variant {
-    ($name:ident, $plan:ty, $field:ident, $wire:literal, $ty:ty, $parse:path
+    ($name:ident, $plan:ty, $field:ident, $wire:literal, $ty:ty $(as $property:literal)?
         $(, |$origin:ident, $value:ident| $check:block)?) => {
         pub enum $name {}
         impl RuleProperty for $name {
             type Value = $ty;
             type Plan = $plan;
-            const NAME: &'static str = stringify!($field);
+            const NAME: &'static str = variant!(@name $field $($property)?);
             const FIELD: &'static str = $wire;
-            fn parse(names: Names<'_>, args: TokenStream) -> Result<$ty> {
-                $parse(names, args)
-            }
             fn validate(target: Target, _origin: &Origin, _value: &$ty) -> Result<()> {
                 if target != <$plan>::TARGET {
                     return Err(super::error(format!("{} does not apply to this target", Self::NAME)));
@@ -177,22 +156,24 @@ macro_rules! variant {
             }
         }
     };
+    (@name $field:ident) => { stringify!($field) };
+    (@name $field:ident $property:literal) => { $property };
 }
 
-variant!(QueryExecution, SerialPlans, execution_model, "delivery", ExecutionModel, Names::evaluate);
-variant!(GrainSize, ParallelPlan, grain_size, "grain", usize, integer);
-variant!(ChunksPerWorker, ParallelPlan, chunks_per_worker, "chunks", usize, integer);
-variant!(SequentialThreshold, ParallelPlan, sequential_threshold, "inline_below", usize, integer);
-variant!(ExpansionPool, DeviceRules, expansion_pool, "pool", ExpansionPolicy, Names::evaluate,
+variant!(QueryExecution, SerialPlans, execution_model, "delivery", ExecutionModel);
+variant!(GrainSize, ParallelPlan, grain_size, "grain", usize);
+variant!(ChunksPerWorker, ParallelPlan, chunks_per_worker, "chunks", usize);
+variant!(SequentialThreshold, ParallelPlan, sequential_threshold, "inline_below", usize);
+variant!(ExpansionPool, DeviceRules, expansion_pool, "pool", ExpansionPolicy as "expansion_strategy",
     |_origin, value| {
         if matches!(value, ExpansionPolicy::ResumePasses(0 | 1)) {
             return Err(super::error("resume_passes needs at least two passes"));
         }
     });
-variant!(SplitLevels, DeviceRules, split_levels, "split", bool, boolean);
-variant!(FactorRoot, DeviceRules, factor_root, "factor", bool, boolean);
-variant!(DistributeRoots, DeviceRules, distribute_roots, "spread", bool, boolean);
-variant!(ReservePreviousOutput, DeviceRules, reserve_previous_output, "reserve_previous", bool, boolean,
+variant!(SplitLevels, DeviceRules, split_levels, "split", bool);
+variant!(FactorRoot, DeviceRules, factor_root, "factor", bool);
+variant!(DistributeRoots, DeviceRules, distribute_roots, "spread", bool);
+variant!(ReservePreviousOutput, DeviceRules, reserve_previous_output, "reserve_previous", bool,
     |origin, value| {
         if *value && matches!(origin, Origin::Rule { seed: true, .. }) {
             return Err(super::error("seed has no previous publication"));
@@ -216,14 +197,13 @@ pub fn core() -> Result<Library> {
         }
     })?;
     lib.define("delta", |_, args| super::relations::delta(args))?;
-    lib.property(
+    lib.list_property(
         "join_order",
-        Some(|_, args| super::relations::join_order(args)),
-        Statement::project::<JoinOrder>(|_, hole| crate::cost::orders::first_reads(hole)),
+        Some(Statement::project::<JoinOrder>(|_, hole| crate::cost::orders::first_reads(hole))),
+        super::relations::join_order,
     )?;
-    lib.property(
+    lib.projection(
         "valuation",
-        None,
         Statement::project::<Valuation>(|_, hole| Ok(hole.vo_hash.clone())),
     )?;
     for (name, seed) in [("seed", true), ("recursive", false)] {
@@ -246,14 +226,7 @@ pub fn serial() -> Result<Library> {
     for model in [ExecutionModel::Pull, ExecutionModel::Push] {
         lib.constant(model.name(), model)?;
     }
-    lib.constructor("price", |_, args| {
-        Ok((|p: ParseStream| {
-            let startup = p.parse::<LitInt>()?.base10_parse()?;
-            p.parse::<Token![,]>()?;
-            let per_work = p.parse::<LitInt>()?.base10_parse()?;
-            Ok(Price { startup, per_work })
-        }).parse2(args)?)
-    })?;
+    lib.constructor("price", |(startup, per_work): (u64, u64)| Ok(Price { startup, per_work }))?;
     lib.define("execution_costs", |names, args| {
         let [pull, push] = names.table(args, [ExecutionModel::Pull, ExecutionModel::Push])?;
         Ok(Statement::global::<ExecutionCosts>((), HostRates { pull, push }))
@@ -272,24 +245,13 @@ pub fn parallel() -> Result<Library> {
 
 pub fn device() -> Result<Library> {
     let mut lib = Library::default();
-    lib.define("size_ratio", |_, args| {
-        let (name, _, n) = (|p: ParseStream| {
-            Ok((
-                p.parse::<Ident>()?,
-                p.parse::<Token![,]>()?,
-                p.parse::<LitInt>()?,
-            ))
-        })
-        .parse2(args)?;
-        Ok(Statement::global::<SizeRatio>(
-            name.to_string(),
-            n.base10_parse()?,
-        ))
+    lib.indexed_property("size_ratio", |name: Ident, ratio: usize| {
+        Ok(Statement::global::<SizeRatio>(name.to_string(), ratio))
     })?;
     lib.constant("sweep", Recursion::Sweep)?;
     lib.constant("rounds", Recursion::Rounds)?;
-    lib.define("recursion", |names, args| {
-        let sweep = match names.evaluate::<Recursion>(args)? {
+    lib.property("recursion", None, |mode: Recursion| {
+        let sweep = match mode {
             Recursion::Sweep => true,
             Recursion::Rounds => false,
             Recursion::Adaptive | Recursion::CycleMembers => {
@@ -302,9 +264,7 @@ pub fn device() -> Result<Library> {
     })?;
     lib.constant("shared", ExpansionPolicy::Shared)?;
     lib.constant("private", ExpansionPolicy::Private)?;
-    lib.constructor("resume_passes", |_, args| {
-        Ok(ExpansionPolicy::ResumePasses(syn::parse2::<LitInt>(args)?.base10_parse()?))
-    })?;
+    lib.constructor("resume_passes", |(n,): (u32,)| Ok(ExpansionPolicy::ResumePasses(n)))?;
     lib.rule_property::<ExpansionPool>(None)?;
     lib.rule_property::<SplitLevels>(None)?;
     lib.rule_property::<FactorRoot>(None)?;

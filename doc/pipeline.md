@@ -30,10 +30,10 @@ For `Extend: Path(*x, *z) :- Path(x, y), Path(y, z);` on a serial host:
 rule(Extend) {
     delta(Path@0) {
         original(valuation);
-        execution_model(pull);
+        require execution_model == pull;
     }
     delta(Path@1) {
-        execution_model(push);
+        require execution_model == push;
     }
 }
 ```
@@ -42,18 +42,74 @@ A **rule** is one source clause. A recursive rule can have several **versions** 
 
 An atom is named by its source relation. If a relation occurs more than once, `Path@1` names the occurrence at zero-based body clause 1. This is the same syntax as seminaive advice. Physical index and generated view names are not part of this interface.
 
+### Properties, values and search
+
+```text
+require size_ratio(Path) == 4;
+rule(Extend) {
+    delta(Path@0) {
+        require expansion_strategy == resume_passes(3);
+        require distribute_roots == true;
+    }
+}
+```
+
+The first requirement concerns the relation `Path` throughout the program.
+The other two apply only to the selected rule version. `resume_passes(3)`
+constructs **one policy value**; it does not run three passes at planning time.
+`==` compares a plan property to a value. It neither assigns a variable
+nor compares two arbitrary expressions. The example needs an eligible GPU
+implementation; parsing alone does not establish eligibility.
+
+```ebnf
+requirement = "require" property "==" rhs ";" ;
+property    = path [ "(" source_key ")" ] ;
+rhs         = value | "[" references "]" ;
+value       = unsigned_integer | "true" | "false" | path
+            | path "(" [ value { "," value } ] ")" ;
+path        = identifier { "::" identifier } ;
+```
+
+The registered property determines the key and result types. `source_key`
+and each item in the comma-separated `references` list denote source objects,
+not package bindings. For example `size_ratio(Path)` names a relation's
+ratio, and `[Path@1, Path@0]` is a list of atom occurrences for `join_order`.
+A scalar property cannot take an index or a list. Constructor arguments
+are values, never schedule statements, graph steps or assignments.
+
+For a selected set of versions $S$, a property $p$ and a term $e$ that
+evaluates to $a$, a plan $P$ satisfies `require p == e;` exactly when
+$p(P,v)$ is defined and equals $a$ for every $v$ in $S$. A program or
+relation property instead has one key. Source references are resolved for
+each version before comparison. Requirements combine by conjunction:
+repeating the same equality changes nothing; disagreement is an error.
+
+This describes **legality**, not an enumeration algorithm. A solver can
+construct a requested order or strategy it would never propose automatically.
+It must still check applicability and the emitted result. Ranking compares
+only the legal implementations actually searched. A parameter and `match`
+describe alternatives; a requirement does not introduce a search branch.
+
+**Migrating saved schedules:** regenerate with `--save-schedule` or change
+property calls to equalities. For example, `expansion_pool(resume_passes(3));`
+becomes `require expansion_strategy == resume_passes(3);`. The old call
+form is rejected. `original(property);` still projects the recorded value
+for each version; `execution_costs(...)` supplies prices, not a required
+execution model. Do not rewrite compiler macro arguments or JSON fields.
+
 ### Stock schedule vocabulary
 
 These are the exports of `Library::standard()`, **not keywords**. The
 guide check compares this list to `Library::vocabulary()` in both directions.
-The grammar provides sequencing, blocks, finite parameters, `match`,
-first-order `fn` graphs and `return`. Packages parse their own arguments.
+The grammar provides sequencing, blocks, `require`, finite parameters,
+`match`, first-order `fn` graphs and `return`. The library defines the
+properties, constant values and constructor signatures.
 
 ```text
 rule delta seed recursive original valuation join_order
 execution_model execution_costs pull push price
 grain_size sequential_threshold chunks_per_worker
-size_ratio recursion sweep rounds shared private expansion_pool resume_passes
+size_ratio recursion sweep rounds shared private expansion_strategy resume_passes
 split_levels factor_root distribute_roots reserve_previous_output
 ```
 
@@ -69,26 +125,26 @@ all selectors. They may still refer to a particular relation.
 | `seed { original(valuation); }` | Selector | Select initial versions. |
 | `recursive { original(valuation); }` | Selector | Select recursive step versions. |
 | `delta(Path@1) { original(join_order); }` | Selector | Select versions whose delta comes from `Path` at body clause 1. This does not force it to be read first. |
-| `join_order(A, B);` | Constraint | Require the complete first-read order of reorderable positive atoms. This does not select a join algorithm. |
+| `require join_order == [A, B];` | Constraint | Require the complete first-read order of reorderable positive atoms. This does not select a join algorithm. |
 | `original(join_order);` | Constraint | Preserve each version's recorded first-read order. Partial reads may differ. |
 | `original(valuation);` | Constraint | Preserve the complete recorded valuation, including partial reads, not the entire physical plan. |
 | `original(execution_model);` | Serial CPU constraint | Preserve each version's recorded delivery model. |
-| `execution_model(push);` | Serial CPU constraint | Require the producer to send rows to the consumer. |
-| `execution_model(pull);` | Serial CPU constraint | Require an iterator from which the consumer requests rows. |
+| `require execution_model == push;` | Serial CPU constraint | Require the producer to send rows to the consumer. |
+| `require execution_model == pull;` | Serial CPU constraint | Require an iterator from which the consumer requests rows. |
 | `execution_costs(pull => price(0,3), push => price(1,1));` | Serial CPU program | Supply startup and per-work costs for both models. Prices do not force either model. |
-| `grain_size(8);` | Parallel CPU constraint | Set the scan grain to 8 rows. The runtime can widen it; the final chunk may be shorter. |
-| `sequential_threshold(32);` | Parallel CPU constraint | Run the scan inline below 32 rows. Larger scans can still run inline. |
-| `chunks_per_worker(3);` | Parallel CPU constraint | Target 3 chunks per worker, not an exact chunk count. The budget must be 1–65,535. |
-| `size_ratio(Path, 4);` | GPU program | Set the sorted-run merge ratio for `Path` to 4. The relation must own its maintenance and the ratio must be at least 2. |
-| `expansion_pool(private);` | GPU constraint | Disable work sharing through the expansion pool. |
-| `expansion_pool(shared);` | GPU constraint | Allow idle blocks to claim batches from eligible expansions. |
-| `expansion_pool(resume_passes(3));` | GPU constraint | Use 3 launches, including the first, to resume unfinished expansion work. Requires at least 2 launches, distributed roots and an eligible terminal. |
-| `factor_root(true);` | GPU constraint | Group an eligible delta-first read by key so the rest of the rule can run once per group. |
-| `split_levels(true);` | GPU constraint | Request separate launches for eligible first or final range expansions. |
-| `distribute_roots(true);` | GPU constraint | Spread root rows across blocks. This is separate from sharing descendant work. |
-| `reserve_previous_output(true);` | GPU constraint | Use the previous validated output count as a capacity hint. Invalid for seeds. |
-| `recursion(rounds);` | GPU program | Keep ordinary recursive rounds. |
-| `recursion(sweep);` | GPU program | Request immediate closure on eligible propagation steps. Other steps keep rounds. |
+| `require grain_size == 8;` | Parallel CPU constraint | Set the scan grain to 8 rows. The runtime can widen it; the final chunk may be shorter. |
+| `require sequential_threshold == 32;` | Parallel CPU constraint | Run the scan inline below 32 rows. Larger scans can still run inline. |
+| `require chunks_per_worker == 3;` | Parallel CPU constraint | Target 3 chunks per worker, not an exact chunk count. The budget must be 1–65,535. |
+| `require size_ratio(Path) == 4;` | GPU program | Set the sorted-run merge ratio for `Path` to 4. The relation must own its maintenance and the ratio must be at least 2. |
+| `require expansion_strategy == private;` | GPU constraint | Disable work sharing through the expansion pool. |
+| `require expansion_strategy == shared;` | GPU constraint | Allow idle blocks to claim batches from eligible expansions. |
+| `require expansion_strategy == resume_passes(3);` | GPU constraint | Use 3 launches, including the first, to resume unfinished expansion work. Requires at least 2 launches, distributed roots and an eligible terminal. |
+| `require factor_root == true;` | GPU constraint | Group an eligible delta-first read by key so the rest of the rule can run once per group. |
+| `require split_levels == true;` | GPU constraint | Request separate launches for eligible first or final range expansions. |
+| `require distribute_roots == true;` | GPU constraint | Spread root rows across blocks. This is separate from sharing descendant work. |
+| `require reserve_previous_output == true;` | GPU constraint | Use the previous validated output count as a capacity hint. Invalid for seeds. |
+| `require recursion == rounds;` | GPU program | Keep ordinary recursive rounds. |
+| `require recursion == sweep;` | GPU program | Request immediate closure on eligible propagation steps. Other steps keep rounds. |
 
 Nested selectors intersect; empty selections fail. Repeated constraints
 must agree. For example, `push` and `pull` above are alternatives, not
@@ -134,8 +190,8 @@ rule(Extend) {
         search => {
             delta(Path@1) {
                 extend::execution_model <- {stream, iterator}; match extend::execution_model {
-                    stream => { execution_model(push); }
-                    iterator => { execution_model(pull); }
+                    stream => { require execution_model == push; }
+                    iterator => { require execution_model == pull; }
                 }
             }
         }
@@ -203,12 +259,12 @@ lab.define("recorded", |_, args| {
     Ok(Statement::project::<packages::Valuation>(|_, h| Ok(h.vo_hash.clone())))
 })?;
 words.install("lab", lab)?;
-let policy = words.compile(&input, "rule(Extend) { lab::recorded; cpu::execution_model(push); }")?;
+let policy = words.compile(&input, "rule(Extend) { lab::recorded; require cpu::execution_model == push; }")?;
 let result = policy.plan(&input, &evidence, None, Default::default())?;
 ```
 
 `install` consumes a vocabulary. A collision rejects the entire import;
-`match` and `fn` are reserved at statement heads. `original` is an ordinary
+`require`, `match`, `fn` and the Boolean literals are reserved. `original` is an ordinary
 operation installed by `core`; `Names::extension` resolves its property argument.
 The stock provider recognizes a leading `backend(x) { ... }` function
 or a [graph strategy](#backend-choices-in-the-cli) in `backend { ... }`.
@@ -229,14 +285,14 @@ compare reading 8 or 32 rows ahead. With the application library installed
 as `lab`, the manual policy is:
 
 ```text
-lab::batch(32);
+require lab::batch == 32;
 ```
 
 The [executable example](../planning/planners/cost/tests/support/requests.rs)
 runs this block and compares the resulting pipeline with automatic selection
 and exact replay. No batch field is added to the stock plan. The application:
 
-1. Defines `Batch` as a `Domain`. The plain statement and both automatic
+1. Defines `Batch` as a `Domain`. The equality and both automatic
    alternatives construct `Statement::global::<Batch>((), n)`. For a
    per-version decision use `Statement::constrain` with a variant key.
 2. Implements `Domain::LOWER` to store the solved value with
@@ -269,7 +325,9 @@ let (plan, receipt) = planner.select(
 )?;
 ```
 
-`Library::define` alone makes an operation callable, not searchable.
+`library.property("batch", None, |n: usize| Ok(Statement::global::<Batch>((), n)))?`
+registers a typed equality, not a search strategy. Likewise,
+`Library::define` makes an operation callable, not searchable.
 Use `Library::propose` for input-dependent **schedule** alternatives,
 `Library::refine` for alternatives derived from a **solved query**, and
 `Library::optimization` for alternatives discovered at an **IR** boundary.
@@ -368,7 +426,7 @@ this schedule both policies must produce the same first read, even when
 the price favors `R`:
 
 ```text
-join_order(S, R);
+require join_order == [S, R];
 ```
 
 The generator runs once per reached rule schedule, before selection.
@@ -415,7 +473,7 @@ let (receipt, (report, assembly)) = policy::plan(
 from `cq_schedule_graph::Backend`. `price` sees a candidate's report,
 physical plan and checked backend program. `delivery_0=pull` and
 `delivery_0=push` are labels chosen by the application and the serial
-library, not language keywords. With `execution_model(push)` pinned,
+library, not language keywords. With `require execution_model == push` pinned,
 only one value remains and `delivery_0` disappears. Replaying the old
 receipt then fails rather than ignoring a stale binding.
 
@@ -517,7 +575,7 @@ lab::start(1);
 omits partial reads and lets MiniLinq enumerate the remaining legal steps.
 The package opts into accepting its best completion even on a tie. The
 report says `truncated`: deliberately restricting search is not evidence
-that the other root was more expensive. `join_order(Edge@0,Edge@1)` still
+that the other root was more expensive. `require join_order == [Edge@0, Edge@1]` still
 wins over this preference. Both routes to the same order must emit the
 same pipeline. The check below executes this block from this file.
 
@@ -623,7 +681,7 @@ wins under the fixture's low task cost. This manual schedule then changes
 only the chunk budget:
 
 ```text
-rule(Large) { chunks_per_worker(1); }
+rule(Large) { require chunks_per_worker == 1; }
 ```
 
 The [test](../planning/planners/cost/tests/parallel_formula.rs) reads this
@@ -752,16 +810,12 @@ objectives on already fingerprinted `PhysicalPlan`s.
 An identifier can be a binding, an operation, a source name or a choice
 label. These play different roles. `rule(Extend)` refers to the query;
 `mode <- {stream, iter};` introduces labels for replay. Neither
-`Extend` nor `stream` denotes an implementation. In `execution_model(push)`,
-the operation resolves `push` to a typed value, `ExecutionModel::Push`.
-The same mechanism binds recursion strategies and expansion pools. Use
+`Extend` nor `stream` denotes an implementation. In `require execution_model == push`,
+the property determines the expected type of `push`, `ExecutionModel`.
+The same mechanism binds recursion and expansion strategies. Use
 bare or qualified names in schedules, not serialized JSON enum values.
 
-The parentheses do not always denote a function call. A rule property is
-a predicate on a candidate. In scope `S`, `execution_model(push);` requires
-`model(plan, v) = Push` for every `v` in `S`. It does not execute a query,
-set a mutable variable or apply `push` to anything. A second constraint
-intersects with the first. `push` and `pull` are constants; `price(0,3)`
+`push` and `pull` are constants; `price(0,3)`
 is a constructor application producing a `Price`. In `execution_costs`,
 `=>` pairs each model with a price. Either side accepts a constant or a
 constructor of the corresponding type, including one from another package.
@@ -772,47 +826,62 @@ another name for a protocol is not the same as implementing another one.
 receives `(names, args)` and can use `names.value::<T>(args)` for a single
 identifier or `names.resolve::<T>(input)` within a larger argument. Bare
 names are local to the operation's namespace, with no fallback to an outer
-scope. Qualified names are absolute. For example, `cpu::execution_model(push)`
+scope. Qualified names are absolute. For example, `require cpu::execution_model == push`
 uses `cpu::push`, even if an unrelated package defines `push` at the root.
 A new binding `lab::stream` of type `ExecutionModel` is usable as
-`cpu::execution_model(lab::stream)`. Wrong types, undeclared values and
+`require cpu::execution_model == lab::stream`. Wrong types, undeclared values and
 using an operation as a value reject during elaboration, including in arms
 not selected. A constant does not add a variant to a closed Rust enum.
 
-`Names::evaluate::<T>` accepts a constant or a constructor application.
+`Names::evaluate::<T>` checks a literal, constant or constructor application.
+Unsigned integer literals must fit the expected type (`u8` through `u128`
+or `usize`); a written suffix must match. Booleans have type `bool`.
 For multiple terms, parse each as `cq_schedule_graph::ValueTerm` and call
 `names.evaluate_term::<T>(term)` after parsing the enclosing syntax.
 `names.table(args, domain)` checks a total map on a finite domain and
 returns values in domain order. Aliases of one key cannot cover two keys.
 The serial package supplies `[ExecutionModel::Pull, ExecutionModel::Push]`;
 the lookup API does not know these names or require a two-element domain.
-The constructor's result type is checked **before** calling its elaborator.
+Each value tree is parsed and checked against the expected result type,
+arity and argument types **before** any constructor in that tree runs.
+The Rust API provides tuple signatures of arity 0–12. A nullary constructor
+`x()` and a constant `x` are different forms. The reader permits at most
+64 nested argument levels. A typed graph embedding uses `name[graph]`
+via `Library::graph_value` and `Names::graph_value`; it is not a value
+expression and cannot appear on the right of `==`.
 Inside a constructor, bare identifiers refer to its own package, not the
 calling operation's package. An application can supply another spelling
 of the same GPU policy without changing a parser or adding a plan field:
 
 ```rust
 let mut lab = Library::default();
-lab.constructor("resume", |_, args| {
-    Ok(ExpansionPolicy::ResumePasses(syn::parse2::<syn::LitInt>(args)?.base10_parse()?))
-})?;
+lab.constructor("resume", |(n,): (u32,)| Ok(ExpansionPolicy::ResumePasses(n)))?;
+lab.constant("launches", 3u32)?;
 library.install("lab", lab)?;
 ```
 
-`expansion_pool(lab::resume(3));` and `expansion_pool(resume_passes(3));`
-constrain the same coordinate. Saving the plan prints the latter, regardless
-of input spelling. Replace old `resume_passes(n);` statements with
-`expansion_pool(resume_passes(n));`. `resume_passes` is a constructor, not a statement.
-Numeric scan properties and Boolean rule properties also accept registered
-values of their respective types (`usize` and `bool`).
+`require expansion_strategy == lab::resume(launches);` and
+`require expansion_strategy == resume_passes(3);` impose the same requirement.
+The printer emits the latter. The Rust tuple `(u32,)` declares one argument;
+the callback receives an already checked number, not tokens. Constructors
+can be nested when their argument and result types match. Packages must
+supply deterministic, side-effect-free implementations.
+
+Use `Library::property` for a scalar equality, `indexed_property` for
+a source key and a scalar, `list_property` for a list of source references,
+and `projection` for properties readable only from the original plan.
+Each binding must return an assertion. An edit or selector cannot serve as
+an equality. The library author is responsible for proving the assertion
+denotes the stated property and that the printer preserves its meaning.
 
 For a new per-version equality on a Datalog macro result, implement
 [`RuleProperty`](../planning/planners/cost/src/cost/formula/schedule/property.rs).
 Register it with `package.rule_property::<P>(None)?` and register its
 rendering with `printer.rule_property::<P>("lab")` for the chosen namespace.
-The property supplies parsing, applicability, observation of the selected
-plan and recovery from the report. `Display` writes the argument, not the
-enclosing operation. The provider still has to implement the decision;
+The property supplies its value type, applicability, observation of the
+selected plan and recovery from the report. `Display` writes just the
+right-hand term. `Statements::require` prints the enclosing equality.
+The provider still has to implement the decision;
 recording a value in a report does not implement it. The
 [external width policy](../planning/planners/cost/tests/support/requests.rs)
 checks the emitted stage, including rejection after an incompatible edit.
@@ -1133,13 +1202,13 @@ rule optimizations. No `lab` package is linked into the stock CLI. Run
 ```text
 rule(L1003_reg_def_use_def_used) {
     delta(r_reg_def_use_def_used) {
-        join_order(r_reg_def_use_def_used, r_reg_def_use_live_var_used, r_reg_def_use_live_var_at_prior_used);
-        execution_model(pull);
+        require join_order == [r_reg_def_use_def_used, r_reg_def_use_live_var_used, r_reg_def_use_live_var_at_prior_used];
+        require execution_model == pull;
     }
 }
 ```
 
-Change `pull` to `push` here to change only the version driven by `r_reg_def_use_def_used`. Delete `join_order(...)` to reopen that choice. Regenerating with `--schedule selected.dl` still runs the planner. Keep the same export, evidence, profile and search settings for comparison. Use `--replay-selection` to verify the result of symbolic search, or the generated `pipeline.rs` to avoid planning entirely.
+Change `pull` to `push` here to change only the version driven by `r_reg_def_use_def_used`. Delete `require join_order == [...];` to reopen that choice. Regenerating with `--schedule selected.dl` still runs the planner. Keep the same export, evidence, profile and search settings for comparison. Use `--replay-selection` to verify the result of symbolic search, or the generated `pipeline.rs` to avoid planning entirely.
 
 ### Functions and decisions
 
@@ -1577,8 +1646,8 @@ when the number of view holes changes.
 rule(Seed) {
     delivery <- {stream, iter};
     match delivery {
-        stream => { execution_model(push); }
-        iter => { execution_model(pull); }
+        stream => { require execution_model == push; }
+        iter => { require execution_model == pull; }
     }
 }
 ```
@@ -1942,7 +2011,7 @@ See the [vector-to-byte example](../planning/planners/cost/tests/support/request
 `Schedule::realize` is the equivalent interface for a Rust transformation
 instead of a parsed graph. Read `env.request::<R>()` for a linked request.
 Solver-only obligations such as a fixed valuation do not require a macro
-packet. A physical pin such as `execution_model(push)` requires its declared
+packet. A physical pin such as `require execution_model == push` requires its declared
 output type and postcondition; returning a private byte index cannot
 silently discharge it. A custom backend still owns its output contract.
 Use `Schedule::plan` for the normal `PhysicalPlan` and replay pipeline.
@@ -2201,7 +2270,7 @@ variant. Reports are output only; replay the saved schedule, not this map.
 
 ## Writing a planner policy
 
-Prefer a `chunks_per_worker(3);` constraint for planning. For low-level integration in Rust, given a parallel `input` and `evidence`, restrict the budget before selecting a plan:
+Prefer a `require chunks_per_worker == 3;` constraint for planning. For low-level integration in Rust, given a parallel `input` and `evidence`, restrict the budget before selecting a plan:
 
 ```rust
 use cq_cost::cost::formula;

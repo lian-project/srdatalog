@@ -120,7 +120,7 @@ Write a separate `strategy.dl` file. For a recursive rule `Transitive: Reach(*x,
 
 ```text
 rule(Transitive) {
-    delta(Reach@1) { execution_model(push); }
+    delta(Reach@1) { require execution_model == push; }
 }
 ```
 
@@ -129,16 +129,16 @@ rule(Transitive) {
   --schedule strategy.dl --out formulas/reach.json --pipeline pipeline.rs
 ```
 
-`delta(Reach@1)` names the second occurrence of `Reach` in the rule body. `@1` is its zero-based clause index. For a relation that appears only once, write its name alone. `delta` selects **which input supplies new rows**, not which input is read first. `execution_model(push)` sends each result to its consumer; `pull` lets the consumer request the next row.
+`delta(Reach@1)` names the second occurrence of `Reach` in the rule body. `@1` is its zero-based clause index. For a relation that appears only once, write its name alone. `delta` selects **which input supplies new rows**, not which input is read first. `require execution_model == push` sends each result to its consumer; `pull` lets the consumer request the next row.
 
-To **edit a generated plan**, run `plan` with `--save-schedule selected.dl`, then edit the file and pass it back with `--schedule selected.dl`. For example, a rule `Path(x,z) :- Edge(x,y), Reach(y,z)` can specify `join_order(Reach, Edge);`. The planner can check and price a complete positive-atom permutation even when its search did not propose it. Use `original(join_order);` to retain first reads or `original(valuation);` to retain partial reads as well. Delete a constraint to let the planner choose. No compiler passes are required in a query plan. See [scheduling and extending the planner](doc/pipeline.md#offline-schedules).
+To **edit a generated plan**, run `plan` with `--save-schedule selected.dl`, then edit the file and pass it back with `--schedule selected.dl`. For example, a rule `Path(x,z) :- Edge(x,y), Reach(y,z)` can specify `require join_order == [Reach, Edge];`. The planner can check and price a complete positive-atom permutation even when its search did not propose it. Use `original(join_order);` to retain first reads or `original(valuation);` to retain partial reads as well. Delete a constraint to let the planner choose. No compiler passes are required in a query plan. See [scheduling and extending the planner](doc/pipeline.md#offline-schedules).
 
 To let the planner choose between named alternatives, bind a finite parameter and match its value in `strategy.dl`:
 
 ```text
 rule(Transitive) {
-    delta(Reach@0) { reach::left <- {iter, stream}; match reach::left  { iter => { execution_model(pull); } stream => { execution_model(push); } } }
-    delta(Reach@1) { reach::right <- {iter, stream}; match reach::right { iter => { execution_model(pull); } stream => { execution_model(push); } } }
+    delta(Reach@0) { reach::left <- {iter, stream}; match reach::left  { iter => { require execution_model == pull; } stream => { require execution_model == push; } } }
+    delta(Reach@1) { reach::right <- {iter, stream}; match reach::right { iter => { require execution_model == pull; } stream => { require execution_model == push; } } }
 }
 ```
 
@@ -180,7 +180,7 @@ Build your application with `CQ_DATALOG_FORMULAS="$PWD/formulas" cargo run`. The
 Use `--schedule`, not the old numeric `--tuning` JSON input. For the transitive closure example, force push on just the left delta, leaving join order open:
 
 ```sh
-printf '%s\n' 'rule(Transitive) { delta(Reach@0) { execution_model(push); } }' > tuned.dl
+printf '%s\n' 'rule(Transitive) { delta(Reach@0) { require execution_model == push; } }' > tuned.dl
 mkdir -p tuned
 "$cost" plan --plans plans.json --evidence evidence.json \
   --expected-input-hash "$(jq -r .report.input_hash formulas/reach.json)" \
@@ -192,12 +192,17 @@ Keep the same `--profile` if one was used. `basis: "pinned"` confirms the overri
 
 | Schedule statement | Effect |
 | --- | --- |
-| `execution_model(push);` | Select serial CPU delivery for a rule version |
+| `require execution_model == push;` | Select serial CPU delivery for a rule version |
 | `execution_costs(pull => price(0,3), push => price(1,1));` | Map each serial model to its startup and per-work prices at program scope |
-| `grain_size(64); sequential_threshold(128);` | Set parallel CPU scan grain and inline threshold |
-| `distribute_roots(true); reserve_previous_output(false);` | Control GPU root distribution and reservation |
+| `require grain_size == 64; require sequential_threshold == 128;` | Set parallel CPU scan grain and inline threshold |
+| `require distribute_roots == true; require reserve_previous_output == false;` | Control GPU root distribution and reservation |
+| `require expansion_strategy == resume_passes(3);` | Require three GPU launches to process and resume expansion work |
 
 `join_order` uses source relation names. `original(valuation);` retains the recorded valuation. Delete a constraint to reopen that decision.
+
+`require` states an equality, not an assignment. The planner must satisfy
+all requirements together. Regenerate older call-style schedules with
+`--save-schedule`, or [migrate their property constraints](doc/pipeline.md#properties-values-and-search).
 
 To compare both builds, use identical inputs and execution conditions, verify their answers and record timings in a [campaign](planning/planners/cost/src/cost/formula/feedback.rs). Hash the exact bytes of each candidate file, including any final newline. `compare` reads those measurements; it does not benchmark the candidates. Pass the baseline first:
 
@@ -300,9 +305,9 @@ mode. Do not append a second, conflicting order.
 ```diff
  rule(N3) {
      delta(subset) {
--        join_order(subset, cfg_edge, origin_live_on_entry@2, origin_live_on_entry@3);
-+        join_order(cfg_edge, subset, origin_live_on_entry@2, origin_live_on_entry@3);
-         execution_model(pull);
+-        require join_order == [subset, cfg_edge, origin_live_on_entry@2, origin_live_on_entry@3];
++        require join_order == [cfg_edge, subset, origin_live_on_entry@2, origin_live_on_entry@3];
+         require execution_model == pull;
      }
  }
 ```
@@ -312,9 +317,9 @@ If neither prefix matches, edit `tuned.dl` by hand before replanning.
 
 ```bash
 sed '/^rule(N3) {/,/^}/ {
-  s/join_order(subset, cfg_edge,/join_order(cfg_edge, subset,/
+  s/require join_order == \[subset, cfg_edge,/require join_order == [cfg_edge, subset,/
   t
-  s/join_order(cfg_edge, subset,/join_order(subset, cfg_edge,/
+  s/require join_order == \[cfg_edge, subset,/require join_order == [subset, cfg_edge,/
 }' "$run/auto.dl" > "$run/tuned.dl"
 if diff -u "$run/auto.dl" "$run/tuned.dl"; then
   echo 'No change: edit the N3 block in tuned.dl first.' >&2
@@ -327,10 +332,10 @@ fi
 ```
 
 If the saved version has `original(valuation);` instead, **replace it**
-with the desired `join_order(...);`. A valuation can also encode partial
+with the desired `require join_order == [...];`. A valuation can also encode partial
 reads; this is then a different experiment. For a new dataset, a short file
-containing just `rule(N3) { delta(subset) { join_order(subset, cfg_edge,
-origin_live_on_entry@2, origin_live_on_entry@3); } }` lets the planner
+containing just `rule(N3) { delta(subset) { require join_order == [subset, cfg_edge,
+origin_live_on_entry@2, origin_live_on_entry@3]; } }` lets the planner
 reconsider everything else. For a fixed experiment, keep the complete file.
 
 **4. Measure the builds, not the planner.** Compile without calibration.

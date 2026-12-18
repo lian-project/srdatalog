@@ -90,7 +90,7 @@ fn only_the_complete_program_price_selects_an_exposed_terminal() {
     let (_, replayed, seen) = run(rates, policy::Mode::Replay(receipt.clone())).unwrap();
     assert!(seen.is_empty());
     assert_eq!(replayed.serial[&0].execution_model, ExecutionModel::Pull);
-    let source = format!("{rates} rule(Seed) {{ execution_model(push); }}");
+    let source = format!("{rates} rule(Seed) {{ require execution_model == push; }}");
     let (fixed, code, seen) = run(&source, policy::Mode::Search { limit: 1 }).unwrap();
     assert!(fixed.is_empty());
     assert!(code.routes.contains_key(&0));
@@ -118,7 +118,7 @@ fn replacing_serial_selection_and_lowering_preserves_the_macro_pipeline() {
     };
     let rates = "execution_costs(push => price(1,1), pull => price(0,3));";
     let priced = compare(rates, ExecutionModel::Push);
-    let forced = compare(&format!("{rates} rule(Seed) {{ execution_model(pull); }}"), ExecutionModel::Pull);
+    let forced = compare(&format!("{rates} rule(Seed) {{ require execution_model == pull; }}"), ExecutionModel::Pull);
     assert_ne!(priced, forced);
-    compare("rule(Seed) { original(valuation); execution_model(push); }", ExecutionModel::Push);
+    compare("rule(Seed) { original(valuation); require execution_model == push; }", ExecutionModel::Push);
 }

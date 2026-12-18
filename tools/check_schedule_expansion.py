@@ -32,16 +32,16 @@ SOURCE = '''
 '''
 SCHEDULE = '''
 rule(Transitive) {
-    delta(Reach@0) { execution_model(pull); }
-    delta(Reach@1) { execution_model(push); }
+    delta(Reach@0) { require execution_model == pull; }
+    delta(Reach@1) { require execution_model == push; }
 }
 '''
 
 
 SYMBOLIC = '''
 rule(Transitive) {
-    delta(Reach@0) { reach::left <- {stream, iter}; match reach::left  { stream => { execution_model(push); } iter => { execution_model(pull); } } }
-    delta(Reach@1) { reach::right <- {stream, iter}; match reach::right { stream => { execution_model(push); } iter => { execution_model(pull); } } }
+    delta(Reach@0) { reach::left <- {stream, iter}; match reach::left  { stream => { require execution_model == push; } iter => { require execution_model == pull; } } }
+    delta(Reach@1) { reach::right <- {stream, iter}; match reach::right { stream => { require execution_model == push; } iter => { require execution_model == pull; } } }
 }
 '''
 
@@ -554,8 +554,8 @@ fn main() {{
     if saved['bindings'] != [['reach::left', 'iter'], ['reach::right', 'stream']]:
         raise SystemExit('Selection did not record the active symbolic decisions')
 
-    strategy.write_text(SYMBOLIC.replace('stream => { execution_model(push); } iter => { execution_model(pull); }',
-                                         'iter => { execution_model(pull); } stream => { execution_model(push); }'))
+    strategy.write_text(SYMBOLIC.replace('stream => { require execution_model == push; } iter => { require execution_model == pull; }',
+                                         'iter => { require execution_model == pull; } stream => { require execution_model == push; }'))
     replay_flags = (*named, '--replay-selection', receipt)
     replayed = formula(*replay_flags)
     if replayed != selected or expand(replayed, 'pull', 'push') != reference:
@@ -593,10 +593,10 @@ fn main() {{
     invalid_graph.write_text('backend(plan) { x <- chunks_per_worker(&plan); return x; }\n' + editable.read_text())
     reject('--schedule', invalid_graph)
     invalid_order = work / 'invalid-order.dl'
-    for constraint in ['delta(Reach) { execution_model(push); }',
-                       'join_order(Reach, Reach);',
-                       'join_order(Reach@1, Reach@1);',
-                       'join_order(Reach@0, Reach@2);']:
+    for constraint in ['delta(Reach) { require execution_model == push; }',
+                       'require join_order == [Reach, Reach];',
+                       'require join_order == [Reach@1, Reach@1];',
+                       'require join_order == [Reach@0, Reach@2];']:
         invalid_order.write_text('rule(Transitive) { ' + constraint + ' }')
         reject('--schedule', invalid_order)
     reject(*named, '--bind', 'missing=stream')
@@ -609,7 +609,7 @@ fn main() {{
         receipt.write_text(json.dumps(invalid))
         reject(*replay_flags)
     receipt.write_text(json.dumps(saved))
-    strategy.write_text(SYMBOLIC.replace('execution_model(pull)', 'execution_model(push)'))
+    strategy.write_text(SYMBOLIC.replace('require execution_model == pull', 'require execution_model == push'))
     reject(*replay_flags)
     for invalid in ['a <- {}; match a {}', 'a <- {x}; match a { x => {} x => {} }',
                     'a <- {x}; a <- {y}; match a { x => {} }']:

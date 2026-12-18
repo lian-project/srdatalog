@@ -195,7 +195,7 @@ fn device_search_keeps_unpriced_offers_and_replays_the_joint_winner() {
     let plans = |source| builder.search(
         Search::pure(input.clone()), &evidence, None, Default::default(), &rules, rules.strategy(source).unwrap(),
     );
-    let manual = "recursive { factor_root(false); }";
+    let manual = "recursive { require factor_root == false; }";
     let mut seen = Vec::new();
     let (bindings, (_, winner)) = policy::plan(
         plans(manual).constrain(Default::default()), policy::Mode::Search { limit: 8 },
@@ -224,14 +224,14 @@ fn device_search_keeps_unpriced_offers_and_replays_the_joint_winner() {
 
     // A manual ratio need not be in any family. Resume passes require spread,
     // so neither selected coordinate should require a receipt entry now.
-    let pinned = "size_ratio(R, 5); recursive { factor_root(false); expansion_pool(resume_passes(3)); }";
+    let pinned = "require size_ratio(R) == 5; recursive { require factor_root == false; require expansion_strategy == resume_passes(3); }";
     let fixed = plans(pinned).replay(&Default::default()).unwrap();
     assert_eq!(fixed.plan().maintenance["R"].ratio, 5);
     assert_eq!(fixed.plan().maintenance["R"].basis, "pinned");
     assert!(fixed.plan().scheduling[&1].distribute_roots);
     assert_eq!(fixed.program().expansion.resume_passes, [(1, 3)]);
     assert!(plans(pinned).replay(&bindings).is_err());
-    let conflict = "size_ratio(R, 5); recursive { factor_root(false); expansion_pool(resume_passes(3)); distribute_roots(false); }";
+    let conflict = "require size_ratio(R) == 5; recursive { require factor_root == false; require expansion_strategy == resume_passes(3); require distribute_roots == false; }";
     let failure = plans(conflict).replay(&Default::default()).err().unwrap();
     assert!(failure.to_string().contains("resume passes require spread"), "{failure}");
 }
@@ -273,7 +273,7 @@ fn diagonal_search_depends_on_the_chosen_factor_and_both_writers() {
             _ => None,
         }));
     let plans = |extra: &str| {
-        let manual = format!("recursive {{ join_order(P,E); split_levels(false); distribute_roots(true); }} {extra}");
+        let manual = format!("recursive {{ require join_order == [P,E]; require split_levels == false; require distribute_roots == true; }} {extra}");
         builder.search(Search::pure(input.clone()), &evidence, None, Default::default(),
             &rules, rules.strategy(&manual).unwrap())
     };
@@ -292,19 +292,19 @@ fn diagonal_search_depends_on_the_chosen_factor_and_both_writers() {
     receipt.insert("closure".into(), "cycle_members".into());
     assert!(plans("").replay(&receipt).is_err());
 
-    let ordinary = "recursive { factor_root(false); }";
+    let ordinary = "recursive { require factor_root == false; }";
     let closure = BTreeMap::from([("closure".into(), "cycle_members".into())]);
     let cycle = plans(ordinary).replay(&closure).unwrap();
     assert_eq!(cycle.plan().adaptive, [1]);
     assert_eq!(cycle.plan().scheduling[&1].recursion, Some(Recursion::CycleMembers));
-    for extra in ["seed { split_levels(true); }", "recursion(rounds);"] {
+    for extra in ["seed { require split_levels == true; }", "require recursion == rounds;"] {
         let pinned = format!("{ordinary} {extra}");
         assert!(plans(&pinned).replay(&closure).is_err());
         let fallback = plans(&pinned).replay(&Default::default()).unwrap();
         assert_eq!(fallback.plan().scheduling[&1].recursion, Some(Recursion::Rounds));
         assert!(fallback.plan().adaptive.is_empty());
     }
-    let invalid = plans("seed { factor_root(true); }").select(&Default::default(), |_| Ok(())).err().unwrap();
+    let invalid = plans("seed { require factor_root == true; }").select(&Default::default(), |_| Ok(())).err().unwrap();
     assert!(invalid.to_string().contains("ineligible factor root"), "{invalid}");
 }
 
@@ -385,7 +385,7 @@ fn offered_rules_keep_coupled_fields_and_bind_the_driver_after_expansion() {
             (choice == DeviceChoice::Rule(1)).then(|| "step".into())
         }));
     let plans = |extra: &str| {
-        let source = format!("recursive {{ factor_root(false); }} {extra}");
+        let source = format!("recursive {{ require factor_root == false; }} {extra}");
         builder.search(Search::pure(input.clone()), &evidence, None, Default::default(),
             &library, library.strategy(&source).unwrap())
     };
@@ -421,16 +421,16 @@ fn offered_rules_keep_coupled_fields_and_bind_the_driver_after_expansion() {
     let route = &round.holes[step.hole].pipeline.passes;
     assert!(!route.iter().any(|p| p.path.segments.last().unwrap().ident == "output"));
     assert_eq!(chosen.scheduling[&1].recursion, Some(Recursion::Rounds));
-    assert!(plans("recursion(sweep);").replay(&receipt).is_err());
-    assert!(plans("recursive { reserve_previous_output(true); }").replay(&receipt).is_err());
+    assert!(plans("require recursion == sweep;").replay(&receipt).is_err());
+    assert!(plans("recursive { require reserve_previous_output == true; }").replay(&receipt).is_err());
     let mut local_roots = 0;
-    plans("recursive { distribute_roots(false); }").select(&Default::default(), |candidate| {
+    plans("recursive { require distribute_roots == false; }").select(&Default::default(), |candidate| {
         local_roots += 1;
         assert!(!candidate.plan().scheduling[&1].distribute_roots);
         Ok(())
     }).unwrap();
     assert_eq!(local_roots, 3);
-    let fixed = plans("recursive { expansion_pool(private); distribute_roots(true); }")
+    let fixed = plans("recursive { require expansion_strategy == private; require distribute_roots == true; }")
         .replay(&Default::default()).unwrap();
     assert_eq!(fixed.plan().adaptive, [1]);
 
@@ -445,7 +445,7 @@ fn offered_rules_keep_coupled_fields_and_bind_the_driver_after_expansion() {
     // The single input scan is priced, unlike the cold recursive step.
     // Its quote cannot be transferred to a manually split implementation.
     assert!(local.scheduling[&0].declared_cost.is_some());
-    let manual = library.compile(&input, "seed { split_levels(true); }").unwrap()
+    let manual = library.compile(&input, "seed { require split_levels == true; }").unwrap()
         .plan(&input, &evidence, None, Default::default()).unwrap();
     assert!(manual.scheduling[&0].declared_cost.is_none());
     assert!(manual.scheduling[&0].spread_cost.is_none());
@@ -540,7 +540,7 @@ fn gpu_formula_replays_per_variant_ownership_and_seed_history() {
         }).unwrap();
         let custom = lab.compile(&input, "changing(R@0) { path([R, E, F]); }").unwrap()
             .plan(&input, &evidence, None, Default::default()).unwrap();
-        let stock = Library::standard().unwrap().compile(&input, "delta(R@0) { join_order(R,E,F); }")
+        let stock = Library::standard().unwrap().compile(&input, "delta(R@0) { require join_order == [R,E,F]; }")
             .unwrap().plan(&input, &evidence, None, Default::default()).unwrap();
         assert_eq!(custom.tuning.join_orders, BTreeMap::from([(1, vec![0,1,2])]));
         assert_eq!(custom.pipeline, stock.pipeline);
@@ -608,7 +608,7 @@ fn gpu_formula_replays_per_variant_ownership_and_seed_history() {
     library.install("stacked", entry).unwrap();
     library.install("emit", exit).unwrap();
     let chain = "fn(q) { a <- stacked::enter(q); b <- emit::leave(a); return b; }";
-    let program = format!("size_ratio(R, 4); recursive {{ expansion_pool(resume_passes(3)); split_levels(true); {chain} stacked::budget(2,4); stacked::budget(1,2); }}");
+    let program = format!("require size_ratio(R) == 4; recursive {{ require expansion_strategy == resume_passes(3); require split_levels == true; {chain} stacked::budget(2,4); stacked::budget(1,2); }}");
     let manual = library.compile(&input, &program).unwrap();
     let scheduled = manual.plan(&input, &evidence, None, Default::default()).unwrap();
     assert_eq!(chosen.pipeline, scheduled.pipeline);
@@ -636,10 +636,10 @@ fn gpu_formula_replays_per_variant_ownership_and_seed_history() {
         |env| replacement.compose(env)).unwrap();
     assert_eq!(fused.pipeline, scheduled.pipeline);
     assert_eq!(chosen.pipeline_hash, scheduled.pipeline_hash);
-    assert!(library.compile(&input, "seed { reserve_previous_output(true); }").is_err());
-    assert!(library.compile(&input, "size_ratio(R, 4); size_ratio(R, 2);").is_err());
-    assert!(library.compile(&input, "recursive { size_ratio(R, 4); }").is_err());
-    assert!(library.compile(&input, "recursion(sweep); recursion(rounds);").is_err());
+    assert!(library.compile(&input, "seed { require reserve_previous_output == true; }").is_err());
+    assert!(library.compile(&input, "require size_ratio(R) == 4; require size_ratio(R) == 2;").is_err());
+    assert!(library.compile(&input, "recursive { require size_ratio(R) == 4; }").is_err());
+    assert!(library.compile(&input, "require recursion == sweep; require recursion == rounds;").is_err());
     let repeated = format!("recursive {{ stacked::budget(2,2); {chain} {chain} }}");
     assert!(library.compile(&input, &repeated).unwrap()
         .plan(&input, &evidence, None, Default::default()).err().unwrap().0.contains("already lowered"));
@@ -664,25 +664,25 @@ fn gpu_formula_replays_per_variant_ownership_and_seed_history() {
     }
     let named = "fn(q) { entered <- stacked::enter(q); out <- emit::leave(entered); return out; }";
     let mut custom = formula::schedule::Library::default();
-    custom.constructor("resume", |_, args| {
-        Ok(ExpansionPolicy::ResumePasses(syn::parse2::<syn::LitInt>(args)?.base10_parse()?))
-    }).unwrap();
+    custom.constructor("resume", |(n,): (u32,)| Ok(ExpansionPolicy::ResumePasses(n))).unwrap();
+    custom.constant("launches", 3u32).unwrap();
+    custom.constructor("count", |(n,): (u32,)| Ok(n)).unwrap();
     library.install("lab", custom).unwrap();
-    let reordered = format!("size_ratio(R,4); recursive {{ stacked::budget(1,2); expansion_pool(lab::resume(3)); stacked::budget(2,4); {named} split_levels(true); }}");
+    let reordered = format!("require size_ratio(R) == 4; recursive {{ stacked::budget(1,2); require expansion_strategy == lab::resume(launches); require expansion_strategy == resume_passes(lab::count(launches)); stacked::budget(2,4); {named} require split_levels == true; }}");
     let direct = library.compile(&input, &reordered).unwrap()
         .plan(&input, &evidence, None, Default::default()).unwrap();
     assert_eq!(direct.pipeline, scheduled.pipeline);
     for invalid in [
-        "recursive { expansion_pool(resume_passes(3)); expansion_pool(private); }",
-        "recursive { expansion_pool(resume_passes(1)); }",
-        "recursive { expansion_pool(lab::resume(0)); }",
-        "recursive { expansion_pool(sweep); }",
-        "recursive { expansion_pool(resume_passes(3,4)); }",
+        "recursive { require expansion_strategy == resume_passes(3); require expansion_strategy == private; }",
+        "recursive { require expansion_strategy == resume_passes(1); }",
+        "recursive { require expansion_strategy == lab::resume(0); }",
+        "recursive { require expansion_strategy == sweep; }",
+        "recursive { require expansion_strategy == resume_passes(3,4); }",
     ] {
         assert!(library.compile(&input, invalid).is_err(), "{invalid}");
     }
     let saved = formula::native::schedule(&input, &scheduled).unwrap();
-    assert!(saved.contains("expansion_pool(resume_passes(3));"));
+    assert!(saved.contains("require expansion_strategy == resume_passes(3);"));
     let restored = library.compile(&input, &saved).unwrap()
         .plan(&input, &evidence, None, Default::default()).unwrap();
     assert_eq!(restored.scheduling[&1].expansion_pool, ExpansionPolicy::ResumePasses(3));

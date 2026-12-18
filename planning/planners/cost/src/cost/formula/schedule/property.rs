@@ -1,13 +1,12 @@
 //! Equality constraints on observable properties of individual rule versions.
 //! The property type identifies the decision. Its report key is only a codec.
-use super::{Domain, Library, Names, Origin, Requests, Result, Statement, Target, error};
+use super::{Domain, Library, Origin, Requests, Result, Statement, Target, error};
 use super::super::{CodegenPlan, PhysicalPlan, PlanConstraints, native::printer::Printer};
-use proc_macro2::TokenStream;
 use serde::{Serialize, Serializer, ser::SerializeMap};
 use std::{any::Any, fmt::Display, sync::Arc};
 
 /// A package supplies both a decision and its observation on the result.
-/// `parse` and Display must round-trip in the defining namespace. `reported`
+/// Display must produce a term of `Value` in the defining namespace. `reported`
 /// must agree with `selected` after residualization. Neither law is inferred
 /// from Rust types. A private non-macro result can instead implement Request.
 pub trait RuleProperty: 'static {
@@ -15,7 +14,6 @@ pub trait RuleProperty: 'static {
     type Plan: 'static;
     const NAME: &'static str;
     const FIELD: &'static str = Self::NAME;
-    fn parse(names: Names<'_>, args: TokenStream) -> Result<Self::Value>;
     fn validate(target: Target, origin: &Origin, value: &Self::Value) -> Result<()>;
     fn output(plan: &CodegenPlan) -> Option<&Self::Plan>;
     fn selected(plan: &Self::Plan, variant: usize) -> Option<Self::Value>;
@@ -33,11 +31,7 @@ impl<P: RuleProperty> Domain for P {
 
 impl Library {
     pub fn rule_property<P: RuleProperty>(&mut self, original: Option<Statement>) -> Result<()> {
-        let literal = |names: Names<'_>, args| Ok(Statement::constrain::<P>(P::parse(names, args)?));
-        match original {
-            Some(projection) => self.property(P::NAME, Some(literal), projection),
-            None => self.define(P::NAME, literal),
-        }
+        self.property(P::NAME, original, |value| Ok(Statement::constrain::<P>(value)))
     }
 }
 
@@ -47,7 +41,7 @@ impl<'a> Printer<'a> {
         self.rule(move |rule, out| {
             if let Some(value) = P::reported(rule.plan, rule.variant)? {
                 let sep = if namespace.is_empty() { "" } else { "::" };
-                out.push(format_args!("{namespace}{sep}{}({value})", P::NAME));
+                out.require(format_args!("{namespace}{sep}{}", P::NAME), value);
             }
             Ok(())
         });

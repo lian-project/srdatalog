@@ -42,6 +42,7 @@ fn schedule_guide_lists_the_linked_vocabulary() {
 #[test]
 fn schedule_table_examples_parse_in_the_documented_library() {
     let library = Library::standard().unwrap();
+    library.parse(example("### Properties, values and search")).unwrap();
     let (_, rows) = GUIDE.split_once("| Schedule statement | Role | Meaning |\n").unwrap();
     let (table, _) = rows.split_once("\n\n").unwrap();
     let mut examples = table.lines().skip(1).peekable();
@@ -49,6 +50,35 @@ fn schedule_table_examples_parse_in_the_documented_library() {
     for row in examples {
         let statement = row.strip_prefix("| `").and_then(|r| r.split_once("` | ")).unwrap().0;
         library.parse(statement).unwrap_or_else(|e| panic!("{statement}: {e}"));
+    }
+}
+
+#[test]
+fn requirements_are_not_operations_or_assignments() {
+    let mut lib = Library::standard().unwrap();
+    assert!(lib.constant("require", 1usize).is_err());
+    assert!(lib.install("require", Library::default()).is_err());
+    lib.property("bad", None, |_: bool| Ok(Statement::focus(|_| true))).unwrap();
+    for invalid in [
+        "execution_model(push);",
+        "expansion_pool(resume_passes(3));",
+        "expansion_strategy(resume_passes(3));",
+        "require execution_model = push;",
+        "require execution_model == push == pull;",
+        "require execution_model == push { original(valuation); }",
+        "require execution_model() == push;",
+        "require push == pull;",
+        "require rule == true;",
+        "require valuation == true;",
+        "require bad == true;",
+        "require size_ratio == 4;",
+        "require size_ratio(R,S) == 4;",
+        "require size_ratio(R) == 4u32;",
+        "require join_order == R, S;",
+        "require grain_size == resume_passes(3);",
+        "require expansion_strategy == resume_passes(require chunk == 3);",
+    ] {
+        assert!(lib.parse(invalid).is_err(), "{invalid}");
     }
 }
 
@@ -75,16 +105,13 @@ fn stock_names_have_no_privileged_meaning() {
 
 #[test]
 fn application_rule_property_is_checked_printed_and_replayed() {
-    use cq_cost::cost::formula::{PlanConstraints, schedule::{Names, RuleProperty}};
+    use cq_cost::cost::formula::{PlanConstraints, schedule::RuleProperty};
     use cq_cost_model::record::Origin;
     struct Width;
     impl RuleProperty for Width {
         type Value = usize;
         type Plan = CodegenPlan;
         const NAME: &'static str = "width";
-        fn parse(_: Names<'_>, args: proc_macro2::TokenStream) -> Result<usize> {
-            Ok(syn::parse2::<syn::LitInt>(args)?.base10_parse()?)
-        }
         fn validate(target: Target, _: &Origin, n: &usize) -> Result<()> {
             if target == Target::Cpu && matches!(n, 8 | 32) { Ok(()) }
             else { Err(ExportError("unsupported batch".into())) }
@@ -115,7 +142,7 @@ fn application_rule_property_is_checked_printed_and_replayed() {
             Ok(output)
         })
     };
-    let text = "lab::width(32); execution_model(push);";
+    let text = "require lab::width == 32; require execution_model == push;";
     let plan = apply(text, None).unwrap();
     assert_eq!(size(&plan), 32);
     assert_eq!(serde_json::to_value(&plan.tuning).unwrap()["variants"]["0"]["width"], 32);
@@ -124,8 +151,8 @@ fn application_rule_property_is_checked_printed_and_replayed() {
     let saved = printer.render(&input, &plan).unwrap();
     assert_eq!(apply(&saved, None).unwrap().pipeline, plan.pipeline);
     assert!(apply(text, Some(8)).err().unwrap().0.contains("width constraint"));
-    assert!(lib.compile(&input, "lab::width(0);").is_err());
-    assert!(lib.compile(&input, "lab::width(32); lab::width(8);").is_err());
+    assert!(lib.compile(&input, "require lab::width == 0;").is_err());
+    assert!(lib.compile(&input, "require lab::width == 32; require lab::width == 8;").is_err());
 }
 
 #[derive(Default)]
@@ -168,12 +195,7 @@ impl Request for Batch {
 
 fn package() -> Result<Library> {
     let mut package = Library::default();
-    package.define("batch", |_, args| {
-        Ok(Statement::global::<Batch>(
-            (),
-            syn::parse2::<syn::LitInt>(args)?.base10_parse()?,
-        ))
-    })?;
+    package.property("batch", None, |n: usize| Ok(Statement::global::<Batch>((), n)))?;
     package.propose("size", |input, _| {
         if input.configuration.target != Target::Cpu {
             return Ok(Vec::new());
@@ -250,9 +272,7 @@ fn private_programs_are_ranked_and_replayed_without_a_macro_packet() {
     let facts = evidence(&files);
     let input = program(&facts);
     let mut library = Library::default();
-    library.define("width", |_, args| {
-        Ok(Statement::global::<Lanes>((), syn::parse2::<syn::LitInt>(args)?.base10_parse()?))
-    }).unwrap();
+    library.property("width", None, |n: u8| Ok(Statement::global::<Lanes>((), n))).unwrap();
     library.define("vectorize", |_, args| {
         syn::parse2::<syn::parse::Nothing>(args)?;
         Ok(Statement::edit::<Vector>(|env, variants, vector| {
@@ -275,7 +295,7 @@ fn private_programs_are_ranked_and_replayed_without_a_macro_packet() {
         .into_iter()
         .map(|(name, n)| (name.into(), Program::leaf(Statement::global::<Lanes>((), n))))
         .collect())).unwrap();
-    let manual = library.parse("width(8); vectorize;").unwrap();
+    let manual = library.parse("require width == 8; vectorize;").unwrap();
     let backend = library.backend::<Vector, Read>(
         &input, &manual, 8u8, "fn(x) { bytes <- emit(x); return bytes; }",
     ).unwrap();
@@ -384,7 +404,7 @@ fn solved_join_refinements_compete_and_replay_with_their_parent() {
     // The same reverse arm now contradicts the parent. Neither replay nor
     // a pin may discard that constraint to reproduce the old winner.
     for mode in [Mode::Replay(receipt), Mode::Search { limit: 2 }] {
-        let err = run("join_order(R,S);", Some("lab::order=reverse"), mode).err().unwrap();
+        let err = run("require join_order == [R,S];", Some("lab::order=reverse"), mode).err().unwrap();
         assert!(err.to_string().contains("conflicting constraints"), "{err}");
     }
 }
@@ -422,7 +442,7 @@ fn solver_and_backend_choices_share_a_receipt_across_export() {
     pins.bind("order=other").unwrap();
     pins.bind("assembly=fused").unwrap();
     let (winner, receipt) = run(pins, 1).unwrap();
-    let direct = planner.library.compile(&input, "join_order(R,S);").unwrap()
+    let direct = planner.library.compile(&input, "require join_order == [R,S];").unwrap()
         .plan(&input, &facts, None, Default::default()).unwrap();
     assert_eq!(winner.pipeline, direct.pipeline);
     let saved = serde_json::to_value(&receipt).unwrap();
@@ -460,7 +480,7 @@ fn schedule_request_correspondence() {
     // repetitions, and both orders. Check the actual post-edit artifact.
     for a in [0, 8, 32] {
         for b in [0, 8, 32] {
-            let text = format!("lab::batch({a}); lab::batch({b});");
+            let text = format!("require lab::batch == {a}; require lab::batch == {b};");
             let solution = library.compile(&input, &text);
             for actual in [0, 8, 32] {
                 let accepted = solution.as_ref().is_ok_and(|policy| {
@@ -553,7 +573,7 @@ fn schedule_request_correspondence() {
     let (_, stale) = search(Pins::default(), Mode::Search { limit: 2 }).unwrap();
     let replay = planner.select(
         &library,
-        library.strategy("execution_model(push);").unwrap(),
+        library.strategy("require execution_model == push;").unwrap(),
         Pins::default(),
         Mode::Replay(stale),
         compile,

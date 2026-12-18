@@ -1,7 +1,10 @@
 //! A graph is a topologically ordered sequence of typed bindings. Only
 //! registration can pair a signature with its executor. Text cannot forge
 //! slot indices, type identities, or an implementation of a check.
-use super::{Backend, CheckedProgram, Definition, Host, Library, Names, Parameters, cases, error, parameters, qualified};
+use super::{
+    Backend, CheckedProgram, Definition, Elaborator, Host, Library, Names, Parameters, cases, error,
+    parameters, qualified, wrong_type,
+};
 use cq_schedule::{
     contract::{Observation, Optimization, Pass},
     symbolic::{Expression, Search},
@@ -27,6 +30,10 @@ type Prepare<H> = dyn Fn(
     [usize; 2],
 ) -> Result<Run<<H as Host>::Error>, <H as Host>::Error>;
 type Alternatives<T, E> = Search<'static, T, E>;
+
+/// A checked child graph with its enclosing parameters still in scope.
+pub type ChildGraph<A, B, S, E> = Box<dyn Fn(S, Box<dyn Fn() -> Result<A, E>>) -> Search<'static, B, E>>;
+
 type Optimize<E> = dyn Fn(&dyn Any, Value) -> Alternatives<Value, E>;
 enum Implementation<H: Host> {
     Pass(Box<Prepare<H>>),
@@ -192,6 +199,25 @@ impl<E> Block<E> {
 /// child transformation names. Its generator supplies one owner per branch.
 /// Bind, rather than replay or rank, so decisions belong to the whole graph.
 impl<H: Host> Names<'_, H> {
+    /// Elaborate `name[graph]` in a graph position, never as a first-order term.
+    pub fn graph_value<T: 'static>(self, tokens: TokenStream) -> Result<T, H::Error> {
+        let (span, name, graph) = (|p: ParseStream| {
+            let span = p.span();
+            let name = self.qualify(qualified(p)?);
+            let inner;
+            syn::bracketed!(inner in p);
+            Ok((span, name, inner.parse::<TokenStream>()?))
+        })
+        .parse2(tokens)?;
+        let Some(Definition::GraphValue(make, sort)) = self.library.0.get(&name) else {
+            return Err(syn::Error::new(span, format!("expected a graph embedding, got `{name}`")).into());
+        };
+        let make = make
+            .downcast_ref::<Elaborator<H, T>>()
+            .ok_or_else(|| wrong_type::<T>(span, &name, sort))?;
+        make(self.library.names(&name, self.parameters), graph)
+    }
+
     pub fn subgraph<A: 'static, B: 'static, S: Copy + 'static>(
         self,
         p: ParseStream,
@@ -218,6 +244,19 @@ fn search_graphs<'a, H: Host, A: 'static, B: 'static, S: Copy + 'static>(
 }
 
 impl<H: Host> Library<H> {
+    /// Register an embedding of a checked graph, separate from value constructors.
+    pub fn graph_value<A: 'static, B: 'static, S: Copy + 'static, T: 'static>(
+        &mut self,
+        name: &str,
+        make: impl Fn(ChildGraph<A, B, S, H::Error>) -> Result<T, H::Error> + 'static,
+    ) -> Result<(), H::Error> {
+        let embed: Elaborator<H, T> = Box::new(move |names, graph| {
+            let child = (|p: ParseStream| names.subgraph::<A, B, S>(p)).parse2(graph)?;
+            make(Box::new(child))
+        });
+        self.register(name, Definition::GraphValue(Box::new(embed), type_name::<T>()))
+    }
+
     fn edge<S: Copy + 'static, B: 'static, F: 'static>(
         &mut self,
         name: &str,
