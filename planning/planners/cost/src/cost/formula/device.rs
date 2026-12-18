@@ -92,18 +92,24 @@ pub fn factor_roots(eligible: bool) -> Alternatives<bool, impl Iterator<Item = b
 #[derive(Clone, Copy)]
 pub enum Propagation { Ordinary, Linear, Guarded }
 
+fn propagation(planned: &round::Program, i: usize, sweep: Option<bool>) -> Option<(usize, Propagation)> {
+    let shape = round::propagation::single_mask(planned, i)?;
+    let kind = if sweep.is_none() && shape.guarded_input(planned) {
+        Propagation::Guarded
+    } else {
+        Propagation::Linear
+    };
+    Some((shape.variant, kind))
+}
+
 /// Indexed by stable Seminaive variant, never by hole number.
 pub fn propagations(planned: &round::Program, sweep: Option<bool>) -> Vec<Propagation> {
     let mut shapes = vec![Propagation::Ordinary; planned.storage.seminaive.variants.len()];
     if sweep != Some(false) {
         for i in 0..planned.context.strata.len() {
-            let Some(shape) = round::propagation::recognize(planned, i) else { continue };
-            if shape.guards.iter().filter(|g| g.positive).count() > 1 { continue; }
-            shapes[shape.variant] = if sweep.is_none() && shape.guarded_input(planned) {
-                Propagation::Guarded
-            } else {
-                Propagation::Linear
-            };
+            if let Some((variant, shape)) = propagation(planned, i, sweep) {
+                shapes[variant] = shape;
+            }
         }
     }
     shapes
@@ -131,6 +137,12 @@ pub fn expansions(
     factor_root: bool, cuts: &[usize], levels: usize, pin: &RuleConstraints,
 ) -> Alternatives<Expansion, impl Iterator<Item = Expansion>> {
     Alternatives::new(Expansion::suggested(factor_root, cuts, levels).pinned(pin))
+}
+
+impl GpuRulePlan {
+    pub(super) fn expansion(&self) -> Expansion {
+        Expansion { factor_root: self.factor_root, split_levels: self.split_levels, pool: self.expansion_pool }
+    }
 }
 
 impl Expansion {
@@ -390,7 +402,7 @@ fn realizations<'a>(
     let d = env.proposals.realization(h);
     let constraints = env.constraints();
     let pin = constraints.variants.get(&variant).map(std::borrow::Cow::Borrowed).unwrap_or_default();
-    let eligible = round::seminaive::factorized_delta(v).is_some();
+    let eligible = round::seminaive::can_factor_delta(v);
     let pinned = pin.get::<FactorRoot>().copied();
     if pinned == Some(true) && !eligible {
         return Err(error(format!("variant {variant}: ineligible factor root")));
@@ -423,25 +435,57 @@ fn realizations<'a>(
     Ok((realize(first)?, other.map(realize).transpose()?))
 }
 
+fn cycle_writers(
+    planned: &round::Program, stratum: usize, scheduling: &BTreeMap<usize, GpuRulePlan>,
+) -> Option<(usize, bool)> {
+    let cycle = round::cycle::recognize(planned, stratum)?;
+    let seed = planned.context.strata[stratum].seeds[0].variant;
+    let eligible = [seed, cycle.variant].iter().all(|v| {
+        scheduling.get(v).is_some_and(|r| !r.expansion().scheduled())
+    });
+    Some((cycle.variant, eligible))
+}
+
 /// Diagonal closure replaces *both* writers. Offer the replacement only
 /// after seeing the complete schedule, including pins on the seed. The
 /// separate diagonal-use proof remains a replay obligation (Diagonal.v).
 pub fn cycle_recursions(
     planned: &round::Program, stratum: usize, scheduling: &BTreeMap<usize, GpuRulePlan>,
 ) -> Option<(usize, Alternatives<Recursion, impl Iterator<Item = Recursion>>)> {
-    let cycle = round::cycle::recognize(planned, stratum)?;
-    let seed = planned.context.strata[stratum].seeds[0].variant;
-    let current = scheduling.get(&cycle.variant)?.recursion?;
+    let (variant, eligible) = cycle_writers(planned, stratum, scheduling)?;
+    let current = scheduling.get(&variant)?.recursion?;
     // The recognized diagonal recurrence is unguarded. Never replace an
     // already selected immediate driver or add its ID to the packet twice.
     if current != Recursion::Rounds { return None; }
-    let eligible = [seed, cycle.variant].iter().all(|v| scheduling.get(v).is_some_and(|r| {
-        let expansion = Expansion {
-            factor_root: r.factor_root, split_levels: r.split_levels, pool: r.expansion_pool,
-        };
-        !expansion.scheduled()
-    }));
-    Some((cycle.variant, Alternatives::new(current).extend(eligible.then_some(Recursion::CycleMembers))))
+    Some((variant, Alternatives::new(current).extend(eligible.then_some(Recursion::CycleMembers))))
+}
+
+impl GpuPlan {
+    // Recompute witnesses from the replayed Round, not from the candidate's
+    // claims. A global sweep covers every eligible step; adaptive is opt-in.
+    pub(super) fn check_recursion(&self, planned: &round::Program) -> Result<()> {
+        let sweep = self.sweep.then_some(true);
+        for (i, stratum) in planned.context.strata.iter().enumerate() {
+            for step in &stratum.steps {
+                let v = step.variant;
+                let rule = &self.scheduling[&v];
+                let valid = match rule.recursion {
+                    Some(Recursion::CycleMembers) => cycle_writers(planned, i, &self.scheduling) == Some((v, true)),
+                    Some(Recursion::Rounds) if !self.sweep || rule.expansion().scheduled() => true,
+                    _ => {
+                        let shape = propagation(planned, i, sweep)
+                            .filter(|&(variant, _)| variant == v)
+                            .map_or(Propagation::Ordinary, |(_, shape)| shape);
+                        rule.recursion == rule.expansion().driver(false, shape, sweep)
+                    }
+                };
+                if !valid {
+                    return Err(error(format!("recursive driver cannot implement variant {v}")));
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Coordinates are stable Seminaive variants or independent storage owners.

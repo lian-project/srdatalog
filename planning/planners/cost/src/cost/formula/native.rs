@@ -4,7 +4,7 @@
 use crate::export::CheckInput;
 
 use super::{
-    CodegenPlan, ExecutionModel, ExpansionPolicy, GpuRulePlan, LoweringContext, MergePolicy,
+    CodegenPlan, ExecutionModel, ExpansionPolicy, LoweringContext, MergePolicy,
     Origin, ParallelPlan, PhysicalPlan, PlanConstraints, PlanningContext, Recursion, Result,
     SerialPlan, Target, device, emit, error, parallel, round,
     schedule::{Decisions, Library, OrderPolicy, Schedule, Strategy, TargetContext},
@@ -418,11 +418,7 @@ impl Provider for Gpu {
                 || (seed && s.reserve_previous_output)
                 || matches!(s.expansion_pool, ExpansionPolicy::ResumePasses(0 | 1))
                 || (resume_passes && !s.distribute_roots)
-                || (s.factor_root
-                    && round::seminaive::factorized_delta(
-                        &env.planned.storage.seminaive.variants[v],
-                    )
-                    .is_none())
+                || (s.factor_root && !round::seminaive::can_factor_delta(&env.planned.storage.seminaive.variants[v]))
             {
                 return Err(error(format!("invalid device policy for variant {v}")));
             }
@@ -433,7 +429,7 @@ impl Provider for Gpu {
                 adaptive.insert(v);
             }
             if (s.recursion == Some(Recursion::Sweep) && !device.sweep)
-                || (s.recursion.is_some_and(|r| r != Recursion::Rounds) && expansion_scheduled(s))
+                || (s.recursion.is_some_and(|r| r != Recursion::Rounds) && s.expansion().scheduled())
             {
                 return Err(error(format!("incompatible recursion for variant {v}")));
             }
@@ -490,51 +486,9 @@ impl Backend for Gpu {
     }
 }
 
-fn expansion_scheduled(s: &GpuRulePlan) -> bool {
-    s.factor_root || s.split_levels || matches!(s.expansion_pool, ExpansionPolicy::ResumePasses(_))
-}
-
 impl GpuPlan {
     pub(super) fn driver(&self) -> Option<bool> {
         self.adaptive.is_empty().then_some(self.sweep)
-    }
-
-    // The printer has one global sweep switch. Adaptive propagation and
-    // diagonal closure share an ID packet, but require different proofs.
-    fn check_recursion(&self, planned: &round::Program) -> Result<()> {
-        for (i, stratum) in planned.context.strata.iter().enumerate() {
-            for step in &stratum.steps {
-                let v = step.variant;
-                let s = &self.scheduling[&v];
-                if expansion_scheduled(s) {
-                    continue;
-                }
-                let valid = match s.recursion {
-                    Some(Recursion::CycleMembers) => round::cycle::recognize(planned, i)
-                        .is_some_and(|cycle| {
-                            cycle.variant == v
-                                && !expansion_scheduled(&self.scheduling[&stratum.seeds[0].variant])
-                        }),
-                    Some(Recursion::Rounds) if !self.sweep => true,
-                    _ => {
-                        let propagation = round::propagation::recognize(planned, i).filter(|p| {
-                            p.variant == v && p.guards.iter().filter(|g| g.positive).count() <= 1
-                        });
-                        if self.sweep {
-                            propagation.is_some() == (s.recursion == Some(Recursion::Sweep))
-                        } else {
-                            propagation.is_some_and(|p| p.guarded_input(planned))
-                        }
-                    }
-                };
-                if !valid {
-                    return Err(error(format!(
-                        "recursive driver cannot implement variant {v}"
-                    )));
-                }
-            }
-        }
-        Ok(())
     }
 }
 

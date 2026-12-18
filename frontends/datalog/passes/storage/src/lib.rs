@@ -267,10 +267,10 @@ fn bind<'a>(
                     .push(columns.clone());
                 Binding::Layout { columns, key }
             } else {
+                // Seminaive already checked the split. Even an identity
+                // J ++ P permutation must not be rebound to another order.
                 ensure(
-                    !(position == 0
-                        && variant.factorize_delta
-                        && seminaive::factorized_delta(variant).is_some()),
+                    !(position == 0 && variant.factorize_delta),
                     atom,
                     "DL-DemandLayout: a factored delta root keeps its J ++ P order, which does not lead with its lookups",
                 )?;

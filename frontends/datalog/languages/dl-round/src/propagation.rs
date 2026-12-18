@@ -94,6 +94,13 @@ pub fn recognize(program: &Program, index: usize) -> Option<Propagation> {
     Some(Propagation { variant: step.variant, relation, point, edge, from, to, guards })
 }
 
+/// A single allow mask can take one positive input and subtract any
+/// number of negative guards. This is a representation restriction, not
+/// a restriction on the linear recursion recognized above.
+pub fn single_mask(program: &Program, index: usize) -> Option<Propagation> {
+    recognize(program, index).filter(|p| p.guards.iter().filter(|g| g.positive).nth(1).is_none())
+}
+
 impl Propagation {
     pub fn guarded_input(&self, program: &Program) -> bool {
         program.context.relations[self.edge].declaration.value.is_some()

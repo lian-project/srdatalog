@@ -482,6 +482,39 @@ fn device_offers_cannot_authorize_an_unimplemented_rule() {
 }
 
 #[test]
+fn two_positive_guards_are_linear_but_cannot_share_one_sweep_mask() {
+    use cq_cost::cost::formula::{self, Recursion, PlanConstraints};
+    let mut p = program();
+    p.inputs.push(("G", 2));
+    p.rules[1] = rule(atom("R", &[Var("a"), Var("c")]), &[
+        atom("R", &[Var("a"), Var("b")]),
+        atom("E", &[Var("b"), Var("c")]),
+        atom("F", &[Var("c"), Var("a")]),
+        atom("G", &[Var("a"), Var("c")]),
+    ]);
+    let db = Database::from([
+        ("Base", Rows::from([vec![0, 1]])),
+        ("E", Rows::from([vec![1, 2], vec![1, 3]])),
+        ("F", Rows::from([vec![2, 0]])),
+        ("G", Rows::from([vec![0, 3]])),
+    ]);
+    let (input, evidence, plain) = gpu_input(&p, &db);
+    for sweep in [None, Some(true)] {
+        let tuning = PlanConstraints { sweep, input_hash: Some(input.input_hash.clone()), ..Default::default() };
+        let plan = formula::plan_constrained(&input, &evidence, None, Default::default(), &tuning, |env| env.standard()).unwrap();
+        let replay = device_round(&plain, syn::parse_str(&plan.pipeline).unwrap()).unwrap();
+        let shape = cq_lang_datalog_round::propagation::recognize(&replay, 0).unwrap();
+        assert_eq!(plan.scheduling[&shape.variant].recursion, Some(Recursion::Rounds));
+        let hooks = cq_gpu_datalog_core::print::HoleHooks {
+            recursion: Some(cq_gpu_datalog_core::print::Recursion::Adaptive([shape.variant].into())),
+            ..Default::default()
+        };
+        let err = cq_gpu_datalog_core::print::compile_with(&replay, &hooks).unwrap_err();
+        assert!(err.to_string().contains("adaptive recursion"), "{err}");
+    }
+}
+
+#[test]
 fn guarded_step_can_be_pinned_without_changing_its_seed_or_expansion_policy() {
     use cq_cost::cost::formula::{self, Recursion, PlanConstraints};
     let (input, evidence, plain) = guarded();

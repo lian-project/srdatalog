@@ -12,9 +12,9 @@ pub(crate) struct Plan {
 }
 
 pub(crate) fn plan(program: &Program, index: usize, automatic: bool) -> Option<Plan> {
-    let shape = propagation::recognize(program, index)?;
+    let shape = propagation::single_mask(program, index)?;
     let guarded_input = shape.guarded_input(program);
-    if (automatic && !guarded_input) || shape.guards.iter().filter(|g| g.positive).count() > 1 {
+    if automatic && !guarded_input {
         return None;
     }
     let context = &program.context;

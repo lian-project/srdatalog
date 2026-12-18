@@ -150,6 +150,32 @@ fn delta_first_keeps_source_priority_over_incomparable_invariant_keys() {
 }
 
 #[test]
+fn factorization_keeps_every_suffix_dependency_in_declaration_order() {
+    let source: source::Program = syn::parse_quote! {
+        struct Groups;
+        relation Seed(a:i32,b:i32,c:i32,d:i32) = (seeds);
+        relation Edge(b:i32,d:i32) = (edges);
+        relation R(a:i32,b:i32,c:i32,d:i32);
+        output R;
+        R(*a,*b,*c,*d) :- Seed(a,b,c,d);
+        R(a,b,c,d) :- R(a,b,c,d), Edge(b,d);
+        R(a,b,c,d) :- R(a,b,c,d), Edge(b,d), where a != c;
+        R(a,b,c,d) :- R(a,b,c,d);
+    };
+    let strata = stratify::compile(&source).unwrap();
+    let mut planned = seminaive::compile_with_driver(&strata, seminaive::DriverPolicy::DeltaFirst).unwrap();
+    ir::factorize_deltas(&mut planned, false);
+    for variant in &planned.variants {
+        // A predicate reads both potential payloads in rule 2;
+        // rule 3 has only payloads and therefore no grouping key.
+        let expected = (variant.rule == 1).then_some(vec![1, 3, 0, 2]);
+        assert_eq!(variant.factorize_delta, expected.is_some());
+        assert_eq!(ir::factorized_delta(variant), expected);
+    }
+    roundtrip(&planned);
+}
+
+#[test]
 fn rejoin_payload_reads_the_root_by_key_and_restores_its_payload_before_use() {
     let source: source::Program = syn::parse_quote! {
         struct Dispatch;

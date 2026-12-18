@@ -121,29 +121,21 @@ fn wildcard(argument: &syn::Expr) -> bool {
     matches!(cq_syntax::rust::unparen(argument), syn::Expr::Infer(_))
 }
 
-/// Formal rule DL-KeyFactorization: a delta variant whose first read is its changing
-/// occurrence splits that read's columns into J, whose arguments anything else
-/// in the query constrains or reads, then P, distinct bare variables read only
-/// as whole head arguments. Every row of a J group reaches the same suffix, so
-/// the suffix may run once per group and the head take each row's P. Returns
-/// the columns J ++ P (each in column order), or `None` unless both are nonempty.
-/// A DL-RejoinPayload root's P are its wildcard columns (the re-read reads them).
-pub fn factorized_delta(variant: &Variant) -> Option<Vec<usize>> {
-    let delta = variant.delta?;
-    if variant.order.first() != Some(&delta) || variant.query.group.is_some() {
+fn delta_root(variant: &Variant) -> Option<&cq_syntax::Atom> {
+    if variant.order.first() != Some(&variant.delta?) || variant.query.group.is_some() {
         return None;
     }
-    let Some(BodyItem::Positive { atom }) = variant.query.body.first() else {
-        return None;
-    };
-    if variant.rejoin_payload {
-        let (mut keys, payload): (Vec<_>, Vec<_>) =
-            (0..atom.args.len()).partition(|&column| !wildcard(&atom.args[column]));
-        return (!keys.is_empty() && !payload.is_empty()).then(|| {
-            keys.extend(payload);
-            keys
-        });
+    match variant.query.body.first()? {
+        BodyItem::Positive { atom } => Some(atom),
+        _ => None,
     }
+}
+
+// Factorization.factor: only the work before payload restoration must be
+// independent of P. For a rejoin the wildcards mark P explicitly. Otherwise
+// conservatively count even identifiers inside opaque Rust expressions.
+fn delta_payload(variant: &Variant) -> Option<impl Iterator<Item = bool> + '_> {
+    let atom = delta_root(variant)?;
     fn count(tokens: TokenStream, counts: &mut BTreeMap<String, usize>) {
         for token in tokens {
             match token {
@@ -154,26 +146,45 @@ pub fn factorized_delta(variant: &Variant) -> Option<Vec<usize>> {
         }
     }
     let mut counts = BTreeMap::new();
-    count(variant.query.to_token_stream(), &mut counts);
     let mut head = BTreeMap::<String, usize>::new();
-    for argument in variant.query.head.args.iter() {
-        if let Some(id) = cq_syntax::rust::variable(argument) {
-            *head.entry(symbol_name(id)).or_default() += 1;
+    if !variant.rejoin_payload {
+        count(variant.query.to_token_stream(), &mut counts);
+        for argument in &variant.query.head.args {
+            if let Some(id) = cq_syntax::rust::variable(argument) {
+                *head.entry(symbol_name(id)).or_default() += 1;
+            }
         }
     }
-    let (mut keys, mut payload) = (Vec::new(), Vec::new());
-    for (column, argument) in atom.args.iter().enumerate() {
-        let head_only = cq_syntax::rust::variable(argument).is_some_and(|id| {
+    Some(atom.args.iter().map(move |argument| {
+        if variant.rejoin_payload {
+            return wildcard(argument);
+        }
+        cq_syntax::rust::variable(argument).is_some_and(|id| {
             let name = symbol_name(id);
-            let reads = head.get(&name).copied().unwrap_or(0);
-            reads > 0 && counts.get(&name) == Some(&(reads + 1))
-        });
-        if head_only { payload.push(column) } else { keys.push(column) }
+            head.get(&name).is_some_and(|reads| counts.get(&name) == Some(&(reads + 1)))
+        })
+    }))
+}
+
+/// Both J and P must occur. Planning and validation need no column vectors.
+pub fn can_factor_delta(variant: &Variant) -> bool {
+    let Some(mut roles) = delta_payload(variant) else { return false };
+    let Some(first) = roles.next() else { return false };
+    roles.any(|role| role != first)
+}
+
+/// DL-KeyFactorization: group the changing first read by J, then restore
+/// each row's payload P for the head or by DL-RejoinPayload. Storage needs
+/// the stable J ++ P permutation, not just eligibility.
+pub fn factorized_delta(variant: &Variant) -> Option<Vec<usize>> {
+    let mut keys = Vec::new();
+    let mut payload = Vec::new();
+    for (column, deferred) in delta_payload(variant)?.enumerate() {
+        if deferred { payload.push(column) } else { keys.push(column) }
     }
-    (!keys.is_empty() && !payload.is_empty()).then(|| {
-        keys.extend(payload);
-        keys
-    })
+    if keys.is_empty() || payload.is_empty() { return None; }
+    keys.extend(payload);
+    Some(keys)
 }
 
 /// Formal rule DL-RejoinPayload (distinct-key rule B): a delta variant with an
@@ -188,23 +199,17 @@ pub fn factorized_delta(variant: &Variant) -> Option<Vec<usize>> {
 /// whether the variant was rewritten; it requires a nonempty J-closure and a
 /// P-reading positive atom after it.
 pub fn rejoin_payload(variant: &mut Variant, source_length: usize) -> bool {
-    let Some(delta) = variant.delta else { return false };
     if variant.rejoin_payload
         || variant.authored
         || variant.known.is_some()
         || !variant.steps.is_empty()
         || !variant.smallest.is_empty()
-        || variant.order.first() != Some(&delta)
-        || variant.query.group.is_some()
     {
         return false;
     }
-    let body: Vec<BodyItem> = variant.query.body.iter().cloned().collect();
-    let Some(BodyItem::Positive { atom: root }) = body.first() else { return false };
-    let end = 1 + body[1..]
-        .iter()
-        .take_while(|item| matches!(item, BodyItem::Positive { .. }))
-        .count();
+    let Some(root) = delta_root(variant) else { return false };
+    let body = &variant.query.body;
+    let end = body.iter().take_while(|item| matches!(item, BodyItem::Positive { .. })).count();
     if end < 3 {
         return false;
     }
@@ -252,7 +257,7 @@ pub fn rejoin_payload(variant: &mut Variant, source_length: usize) -> bool {
     }
     let reread = BodyItem::Positive { atom: root.clone() };
     let mut items = vec![BodyItem::Positive { atom: reduced }];
-    let mut order = vec![delta];
+    let mut order = vec![variant.order[0]];
     items.extend(closure.iter().map(|&position| body[position].clone()));
     order.extend(closure.iter().map(|&position| variant.order[position]));
     items.push(reread);
@@ -271,7 +276,7 @@ pub fn rejoin_payload(variant: &mut Variant, source_length: usize) -> bool {
 
 /// Prefer DL-KeyFactorization, falling back to DL-RejoinPayload only when permitted.
 pub fn factorize_delta(variant: &mut Variant, strata: &strata::Program, allow_rejoin_payload: bool) -> bool {
-    variant.factorize_delta = factorized_delta(variant).is_some();
+    variant.factorize_delta = can_factor_delta(variant);
     variant.factorize_delta
         || (allow_rejoin_payload && rejoin_payload(variant, strata.source.rules[variant.rule].body.len()))
 }
@@ -630,7 +635,7 @@ fn check_variants(program: &Program, analysis: &Analysis) -> syn::Result<()> {
             )?;
         }
         ensure(
-            !v.factorize_delta || factorized_delta(v).is_some(),
+            !v.factorize_delta || can_factor_delta(v),
             &v.query,
             "factorize_delta names a variant without a key-factored delta root",
         )?;
