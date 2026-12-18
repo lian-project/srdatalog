@@ -1689,7 +1689,7 @@ predicates still require separate checking after lowering. The theorem
 does not guarantee coverage of all feasible solutions or verify a custom
 consumer's final solve. See the [join-order and backend tests](../../planning/planners/cost/tests/support/requests.rs).
 
-[`native::search_orders`](../../planning/planners/cost/src/cost/formula/native.rs)
+[`PlanSearch::search_orders`](../../planning/planners/cost/src/cost/formula/native.rs)
 binds a policy tree to a prepared model **before** solving. In
 [`Solver::solve`](../../planning/planners/cost/src/cost.rs) only the model
 and recording are shared. Each invocation creates its own order search,
@@ -1711,6 +1711,31 @@ and [index sharing across strata](../../planning/planners/cost/tests/static_advi
 The proof assumes pure callbacks; it does not verify Rust lifetimes, resource
 usage or the physical adequacy of a proposed order.
 
+[`Alternatives::named`](../../planning/schedule/src/policy.rs) presents
+a nonempty local family as a finite parameter, not a locally ranked winner.
+[`Planning.named_valid` and `named_exact`](proofs/calculus/Planning.v)
+require a domain with the same members as the offers, distinct labels and
+a left inverse on that domain. The Rust adapter collapses equal offers,
+rejects inconsistent or ambiguous names, and delegates to `Expression::choose`
+in canonical label order. A singleton is a constant with empty receipt.
+The proof does not identify equality of values with semantic equivalence of
+programs. Providers must supply lawful equality and stable labels. The
+[comparison](../../planning/schedule/tests/policy.rs) checks concrete paths
+with duplicates, permuted offers and singleton erasure.
+
+`Backend.selected_joint` composes `PolicySearch.shared_exact` with
+`Backend.alternatives` for `PlanSearch::with_plans`. It factors the winning
+receipt into policy, physical and packet paths. Under solver soundness and
+the provider laws, successful emission implements that plan and preserves
+the specification. The input to the physical generator is the
+owned checked solution, and `plans` is the generated tree **after** typed
+edits. `PlanSearch::physical` lends the solution's model to this tree, calls
+`P::validate` on every reached success and uses that same plan for the packet
+check. Its frame retains the exact solved order until emission. The
+[private consumer](../../planning/planners/cost/tests/support/provider.rs)
+rejects a well-typed but reordered plan before pricing. The stock default
+is a singleton, not a claim that local ranking always minimizes global cost.
+
 The separate `ProviderV1.Backend` module models lowering one solved input
 `x`. The provider chooses a graph goal `g : G`, a private plan stage `A`,
 a packet stage `B` and a result stage `O`. The semantic specification `s`
@@ -1726,7 +1751,7 @@ graph g a = Some b, check b a, emit x a b = Some o
 | [`native::Provider`, `Resolved::resolve`, `register`](../../planning/planners/cost/src/cost/formula/native.rs) | `Backend.acceptance` characterizes successful composition exactly in the model. `check_input` precedes selection, including a supplied plan. Validation precedes graph execution. The graph is specialized at `GOAL`; `check` compares its actual `Program` with the selected `Plan` before `emit` produces `Output`. `Target` selects stock defaults; neither it nor `CodegenPlan` occurs in the law. |
 | [`Library::compile_backend`](../../planning/schedule-graph/src/lib.rs) | `Backend.preservation` requires `Backend.Laws`: the **caller** establishes the plan's specification. The graph's `check` must establish both the packet specification and agreement with that exact plan. `emit` must preserve the specification given this relation. `Backend.checked` packages composition as a `Contracts.Arrow`. The Datalog adapter calls this same graph interpreter after checking the provider and solution identities. |
 | [`Library::search_backend`](../../planning/schedule-graph/src/graph.rs), [`CheckedProgram`](../../planning/schedule-graph/src/lib.rs) | `Backend.alternatives_exact` decomposes a successful path into the upstream receipt and its dependent graph receipt. Each `then` checks the actual packet against that plan before yielding the pair. `Backend.alternatives_sound` requires the provider laws for every projected graph result, not just the cheapest one. The Rust sole-owner check at emission is additional, not proved by the tree model. |
-| [`native::search`, `Candidate::emit`](../../planning/planners/cost/src/cost/formula/native.rs) | `Backend.selected_emission` uses `Outcomes.select` on the pin-restricted tree, then emits the selected pair without another search. The Datalog adapter validates the edited plan and retains its solved query for emission. Output predicates may reject this result. The theorem is conditional on successful emission, lawful providers and a valid input; it neither verifies Rust nor asserts optimality outside the enumerated paths. |
+| [`PlanSearch::search`, `Candidate::emit`](../../planning/planners/cost/src/cost/formula/native.rs) | `Backend.selected_emission` uses `Outcomes.select` on the pin-restricted tree, then emits the selected pair without another search. The Datalog adapter validates the edited plan and retains its solved query for emission. Output predicates may reject this result. The theorem is conditional on successful emission, lawful providers and a valid input; it neither verifies Rust nor asserts optimality outside the enumerated paths. |
 | [`BackendSearch::plans`, `MacroCandidate::finish`](../../planning/planners/cost/src/cost/formula/native.rs) and [`Schedule::finish_macro`](../../planning/planners/cost/src/cost/formula/schedule.rs) | `Backend.selected_output` combines successful selection with emission, the linked assembly edits, discharge of every request on the edited assembly and its encoding. These arrows must be lawful. `EditContext` exposes only the recording and bound requests. A failure is not a reason to pick the next candidate. `Graph.observe_join_fusion` describes the split and fused serial graphs; their concrete expansion comparison is a regression check, not a general equivalence proof. |
 | [`Statement::edit`, `Schedule::realize`](../../planning/planners/cost/src/cost/formula/schedule.rs) and [`Library::backend`](../../planning/planners/cost/src/cost/formula/schedule/chain.rs) | `Edits.ports_exact` links a heterogeneous list of edits exactly when **every** nominal port agrees with the assembly input. `Elaboration.elaborate` links the entire list before execution. An empty list is identity; a mismatched edit is not skipped. Each edit must preserve its stage. |
 | [`Requests::check`](../../planning/planners/cost/src/cost/formula/schedule/domain.rs) | `Edits.realize_exact` threads the lowered value through that queue in source order and then through the typed transform. Every applicable predicate must accept the **same final output**, not an intermediate assembly. A failed output downcast is a false predicate. `Edits.preservation` also gives specification preservation for lawful lowering, edits and transform. |

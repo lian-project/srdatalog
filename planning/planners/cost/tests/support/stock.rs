@@ -50,6 +50,55 @@ fn replacement(env: &PlanningContext<'_, '_>) -> Result<CodegenPlan> {
 }
 
 #[test]
+fn only_the_complete_program_price_selects_an_exposed_terminal() {
+    use cq_cost::cost::formula::native::{self, PlanSearch, Serial};
+    use cq_schedule::{policy, symbolic::Search};
+    use cq_schedule_graph::Backend;
+    use std::{cell::Cell, rc::Rc};
+
+    let files = Fixture::new();
+    let facts = evidence(&files);
+    let input = program(&facts);
+    let calls = Rc::new(Cell::new(0));
+    let mut rules = Library::standard().unwrap();
+    let observed = Rc::clone(&calls);
+    rules.offer::<QueryExecution>(move |_, _| {
+        observed.set(observed.get() + 1);
+        Ok(vec![ExecutionModel::Push, ExecutionModel::Pull])
+    });
+    let rates = super::requests::example("### Comparing physical plans after one solve");
+    let planner = PlanSearch::<Serial>::new(&native::serial_operations().unwrap(), Serial::GRAPH)
+        .unwrap().with_plans(|env| tuning::serial_plans(env, |v| Some(format!("delivery_{v}"))));
+    let run = |source: &str, mode| {
+        let plans = planner.search(Search::pure(input.clone()), &facts, None, Default::default(),
+            &rules, rules.strategy(source).unwrap());
+        let mut seen = Vec::new();
+        let (receipt, (_, code)) = policy::plan(plans.constrain(Default::default()), mode,
+            |_| Ok(true), |candidate| {
+                let row = &candidate.plan()[&0];
+                assert!(row.push_cost.unwrap() < row.pull_cost.unwrap());
+                seen.push(row.execution_model);
+                Ok(row.execution_model != ExecutionModel::Pull)
+            }, native::Candidate::emit)?;
+        Ok::<_, policy::PlanError<_>>((receipt, code, seen))
+    };
+    let (receipt, code, seen) = run(rates, policy::Mode::Search { limit: 2 }).unwrap();
+    assert_eq!(calls.get(), 1);
+    assert_eq!(seen, [ExecutionModel::Pull, ExecutionModel::Push]);
+    assert_eq!(receipt["delivery_0"], "pull");
+    assert!(!code.routes.contains_key(&0));
+    let (_, replayed, seen) = run(rates, policy::Mode::Replay(receipt.clone())).unwrap();
+    assert!(seen.is_empty());
+    assert_eq!(replayed.serial[&0].execution_model, ExecutionModel::Pull);
+    let source = format!("{rates} rule(Seed) {{ execution_model(push); }}");
+    let (fixed, code, seen) = run(&source, policy::Mode::Search { limit: 1 }).unwrap();
+    assert!(fixed.is_empty());
+    assert!(code.routes.contains_key(&0));
+    assert_eq!(seen, [ExecutionModel::Push]);
+    assert!(run(&source, policy::Mode::Replay(receipt)).is_err());
+}
+
+#[test]
 fn replacing_serial_selection_and_lowering_preserves_the_macro_pipeline() {
     let files = Fixture::new();
     let facts = evidence(&files);

@@ -1,6 +1,8 @@
 //! Replay the serialized recipe through the real host passes, with no Rayon
 //! runtime, instead of inferring the task policy from the report.
 use cq_cost::{cost::formula, export, selection::{self, Mode, Pins}};
+use cq_schedule_graph::Backend;
+use formula::{native::{self, Parallel, PlanSearch}, parallel};
 use cq_cost_model::record::{self, Configuration, PlannerInput, Target};
 use cq_datalog_configuration::{DatalogConfiguration, passes};
 use cq_datalog_partition as partition;
@@ -11,7 +13,7 @@ use cq_load::{
     stats_source::SourceOptions,
 };
 use cq_lang_datalog_round as round;
-use cq_schedule::symbolic::Search;
+use cq_schedule::symbolic::{Bindings, Search};
 use quote::quote;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -327,24 +329,117 @@ fn offered_chunking_beats_stock_and_supplies_unpinned_scan_fields() {
     assert_eq!(replay(&plain, &pinned.pipeline).certificate.chunks[1].per_worker, 1);
 }
 
+fn scan_planner(site: impl Fn(usize) -> Option<String> + 'static) -> PlanSearch<'static, Parallel> {
+    let operations = native::parallel_operations().unwrap();
+    PlanSearch::<Parallel>::new(&operations, Parallel::GRAPH).unwrap()
+        .with_plans(move |env| parallel::plans(env, &site))
+}
+
+#[test]
+fn joint_scan_search_can_prefer_a_locally_losing_offer_and_replay_the_checked_packet() {
+    use formula::{ParallelScan, ScanSettings, schedule::Library};
+
+    let (plain, input, evidence) = input(Some(1));
+    let stock = formula::plan(&input, &evidence, None, Default::default()).unwrap().parallel.unwrap();
+    let mut rules = Library::standard().unwrap();
+    rules.offer::<ParallelScan>(|_, _| {
+        // Both run inline, more expensive than the stock winner. They are
+        // distinct on Large but collapse after projecting Small's budget.
+        let inline = ScanSettings { grain_size: 512, chunks_per_worker: 7, sequential_threshold: 19 };
+        Ok(vec![inline, ScanSettings { chunks_per_worker: 8, ..inline }])
+    });
+    let planner = scan_planner(|id| Some(format!("scan_{id}")));
+    let search = |export| planner.search(
+        Search::pure(export), &evidence, None, Default::default(), &rules,
+        rules.strategy("rule(Small) { chunks_per_worker(3); }").unwrap(),
+    );
+    let mut matching = 0;
+    let (receipt, selected) = search(input.clone()).select(&Bindings::new(), |candidate| {
+        let scans = &candidate.plan().variants;
+        let (small, large) = (&scans[&0], &scans[&1]);
+        let price = (small.grain_size.abs_diff(large.grain_size), large.chunks_per_worker.abs_diff(8));
+        if price == (0, 0) { matching += 1; }
+        Ok(price)
+    }).unwrap();
+    assert_eq!(matching, 1);
+    assert_eq!(receipt, Bindings::from([
+        ("scan_0".into(), "grain_512_chunks_3_inline_below_19".into()),
+        ("scan_1".into(), "grain_512_chunks_8_inline_below_19".into()),
+    ]));
+    let scans = &selected.plan().variants;
+    let (small, large) = (&scans[&0], &scans[&1]);
+    assert!(small.manual && small.cost.is_none());
+    assert_eq!(small.incumbent_cost, stock.variants[&0].incumbent_cost);
+    assert_eq!(small.driver_rows_per_call, Some(32));
+    assert_eq!(large.driver_rows_per_call, Some(256));
+    assert!(!large.manual && large.cost.unwrap() > stock.variants[&1].cost.unwrap());
+    let program = selected.emit().unwrap().1.program;
+    let restored = search(input).replay(&receipt).unwrap().emit().unwrap().1.program;
+    let pipeline = quote!(#restored).to_string();
+    assert_eq!(quote!(#program).to_string(), pipeline);
+    let actual = replay(&plain, &pipeline);
+    for (variant, chunks) in [(0, 3), (1, 8)] {
+        assert_eq!(actual.certificate.chunks[variant].per_worker, chunks);
+        let policy = &actual.round.schedule.strata[0].policy[variant];
+        assert_eq!((policy.grain, policy.inline_below), (Some(512), Some(19)));
+    }
+}
+
+#[test]
+fn unpriced_offers_are_searchable_only_on_exposed_unpinned_scans() {
+    use formula::{ParallelScan, ScanSettings, schedule::Library};
+
+    let (_, input, evidence) = input(None);
+    let mut rules = Library::standard().unwrap();
+    rules.offer::<ParallelScan>(|_, _| Ok(vec![
+        ScanSettings { grain_size: 17, chunks_per_worker: 3, sequential_threshold: 8 },
+    ]));
+    let planner = scan_planner(|id| (id == 1).then(|| "large".into()));
+    let search = |manual| planner.search(
+        Search::pure(input.clone()), &evidence, None, Default::default(), &rules,
+        rules.strategy(manual).unwrap(),
+    );
+    let (receipt, selected) = search("").select(&Bindings::new(), |candidate| {
+        Ok(candidate.plan().variants[&1].grain_size)
+    }).unwrap();
+    assert_eq!(receipt, Bindings::from([("large".into(), "grain_17_chunks_3_inline_below_8".into())]));
+    let scans = &selected.plan().variants;
+    assert_eq!(scans[&0].grain_size, 64);
+    assert_eq!(scans[&1].cost, None);
+    let pinned = "rule(Large) { grain_size(11); chunks_per_worker(2); sequential_threshold(0); }";
+    let fixed = search(pinned).replay(&Bindings::new()).unwrap();
+    let scan = &fixed.plan().variants[&1];
+    assert_eq!((scan.grain_size, scan.chunks_per_worker, scan.sequential_threshold), (11, 2, 0));
+    assert!(search(pinned).replay(&receipt).is_err());
+}
+
 #[test]
 fn invalid_offers_are_rejected_even_without_a_price_or_with_a_pin() {
     use formula::{ParallelScan, ScanSettings, schedule::Library};
 
     let (_, input, evidence) = input(None);
+    let planner = scan_planner(|id| Some(format!("scan_{id}")));
     for (grain_size, chunks_per_worker) in [(0, 1), (1, 0), (1, partition::MAX_CHUNKS_PER_WORKER + 1)] {
         let mut library = Library::standard().unwrap();
         library.offer::<ParallelScan>(move |_, _| {
             Ok(vec![ScanSettings { grain_size, chunks_per_worker, sequential_threshold: 0 }])
         });
-        let schedule = library.compile(&input, "chunks_per_worker(2);").unwrap();
+        let pins = "chunks_per_worker(2); grain_size(11);";
+        let schedule = library.compile(&input, pins).unwrap();
         assert!(schedule.plan(&input, &evidence, None, Default::default()).is_err());
+        let search = planner.search(
+            Search::pure(input.clone()), &evidence, None, Default::default(), &library,
+            library.strategy(pins).unwrap(),
+        );
+        let err = search.select(&Bindings::new(), |_| Ok(())).err().unwrap();
+        let diagnostic = if grain_size == 0 { "positive scan grain" } else { "invalid chunk budget" };
+        assert!(err.to_string().contains(diagnostic), "{err}");
     }
 }
 
 #[test]
 fn scan_choice_tracks_target_cost_and_one_manual_pin_survives_replay() {
-    use formula::native::{Parallel, ParallelProgram};
+    use formula::native::ParallelProgram;
     let replacement = fused::compiler::<Parallel>(|plan| ParallelProgram {
         budgets: plan.variants.iter().map(|(&variant, scan)| partition::ChunkBudget {
             variant, per_worker: scan.chunks_per_worker,

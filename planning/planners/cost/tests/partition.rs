@@ -166,9 +166,77 @@ fn joint_gpu_replays_only_stock_settings() {
     assert!(failure.to_string().contains("incumbent"), "{failure}");
 }
 
+#[cfg(feature = "device-replay")]
 #[test]
-fn private_diagonal_requires_both_writers_and_preserves_the_rounds_control() {
-    use cq_cost::cost::formula::{self, Recursion, PlanConstraints, RuleConstraints};
+fn device_search_keeps_unpriced_offers_and_replays_the_joint_winner() {
+    use cq_cost::cost::formula::{
+        device::{self, DeviceChoice}, native::{self, Gpu, PlanSearch}, schedule::{Library, packages::SizeRatio},
+    };
+    use cq_schedule::{policy, symbolic::Search};
+    use cq_schedule_graph::Backend;
+
+    let p = program();
+    let db = Database::from([
+        ("Base", Rows::from([vec![0, 1]])),
+        ("E", Rows::from([vec![1, 2]])),
+        ("F", Rows::from([vec![2, 3]])),
+    ]);
+    let (input, evidence, plain) = gpu_input(&p, &db);
+    let mut rules = Library::standard().unwrap();
+    let mut extension = Library::default();
+    extension.offer::<SizeRatio>(|_, key| Ok(if key == "R" { vec![3, 4, 3] } else { vec![] }));
+    rules.install("lab", extension).unwrap();
+    let builder = PlanSearch::<Gpu>::new(&native::device_operations().unwrap(), Gpu::GRAPH).unwrap()
+        .with_plans(|env| device::plans(env, |choice| match choice {
+            DeviceChoice::Rule(1) => Some("step".into()),
+            DeviceChoice::Maintenance("R") => Some("runs".into()),
+            _ => None,
+        }));
+    let plans = |source| builder.search(
+        Search::pure(input.clone()), &evidence, None, Default::default(), &rules, rules.strategy(source).unwrap(),
+    );
+    let manual = "recursive { factor_root(false); }";
+    let mut seen = Vec::new();
+    let (bindings, (_, winner)) = policy::plan(
+        plans(manual).constrain(Default::default()), policy::Mode::Search { limit: 8 },
+        |_| Ok(true), |candidate| {
+            let plan = candidate.plan();
+            let owner = &plan.maintenance["R"];
+            assert!(owner.cost.is_none());
+            if owner.ratio == 3 {
+                assert!(!owner.basis.starts_with("recorded"));
+            }
+            let pair = (owner.ratio, plan.scheduling[&1].distribute_roots);
+            seen.push(pair);
+            // Neither the incumbent ratio nor the local root preference wins.
+            Ok(pair != (3, false))
+        }, native::Candidate::emit,
+    ).unwrap();
+    seen.sort_unstable();
+    assert_eq!(seen, [(2,false), (2,true), (3,false), (3,true), (4,false), (4,true), (8,false), (8,true)]);
+    assert_eq!(bindings["runs"], "ratio_3");
+    assert!(!winner.scheduling[&1].distribute_roots);
+    let replay = device_round(&plain, winner.program).unwrap();
+    assert_eq!(replay.storage.device.unwrap().relations[p.index("R")].ratio, Some(3));
+    let restored = plans(manual).replay(&bindings).unwrap();
+    assert_eq!(restored.plan().maintenance["R"].ratio, 3);
+    assert!(restored.program().overrides.contains(&1));
+
+    // A manual ratio need not be in any family. Frontier permits only spread,
+    // so neither selected coordinate should require a receipt entry now.
+    let pinned = "size_ratio(R, 5); recursive { factor_root(false); expansion_pool(frontier(3)); }";
+    let fixed = plans(pinned).replay(&Default::default()).unwrap();
+    assert_eq!(fixed.plan().maintenance["R"].ratio, 5);
+    assert_eq!(fixed.plan().maintenance["R"].basis, "pinned");
+    assert!(fixed.plan().scheduling[&1].distribute_roots);
+    assert_eq!(fixed.program().expansion.frontiers, [(1, 3)]);
+    assert!(plans(pinned).replay(&bindings).is_err());
+    let conflict = "size_ratio(R, 5); recursive { factor_root(false); expansion_pool(frontier(3)); distribute_roots(false); }";
+    let failure = plans(conflict).replay(&Default::default()).err().unwrap();
+    assert!(failure.to_string().contains("frontier requires spread"), "{failure}");
+}
+
+fn diagonal() -> (Program, Database) {
     let (x, y, z) = (Var("x"), Var("y"), Var("z"));
     let p = Program {
         inputs: vec![("E", 2)],
@@ -180,6 +248,70 @@ fn private_diagonal_requires_both_writers_and_preserves_the_rounds_control() {
         ],
     };
     let db = Database::from([("E", Rows::from([vec![0,1], vec![1,0], vec![1,2]]))]);
+    (p, db)
+}
+
+#[cfg(feature = "device-replay")]
+#[test]
+fn diagonal_search_depends_on_the_chosen_factor_and_both_writers() {
+    use cq_cost::cost::formula::{
+        Recursion, device::{self, DeviceChoice}, native::{self, Gpu, PlanSearch}, schedule::Library,
+    };
+    use cq_schedule::symbolic::Search;
+    use cq_schedule_graph::Backend;
+
+    let (p, db) = diagonal();
+    let (input, evidence, _) = gpu_input_with(&p, &db, |s| {
+        // FactorRoot needs a bare payload variable used only in the head.
+        s.replace("i64", "u32").replace("output P, C;", "output C;").replace("P(*x, *z)", "P(x, z)")
+    });
+    let rules = Library::standard().unwrap();
+    let builder = PlanSearch::<Gpu>::new(&native::device_operations().unwrap(), Gpu::GRAPH).unwrap()
+        .with_plans(|env| device::plans(env, |choice| match choice {
+            DeviceChoice::Rule(1) => Some("step".into()),
+            DeviceChoice::Cycle(1) => Some("closure".into()),
+            _ => None,
+        }));
+    let plans = |extra: &str| {
+        let manual = format!("recursive {{ join_order(P,E); split_levels(false); distribute_roots(true); }} {extra}");
+        builder.search(Search::pure(input.clone()), &evidence, None, Default::default(),
+            &rules, rules.strategy(&manual).unwrap())
+    };
+    let mut observed = Vec::new();
+    let (mut receipt, winner) = plans("").select(&Default::default(), |candidate| {
+        let rule = &candidate.plan().scheduling[&1];
+        observed.push((rule.factor_root, rule.recursion.unwrap()));
+        Ok(!rule.factor_root)
+    }).unwrap();
+    assert_eq!(observed.len(), 3);
+    assert!(observed.contains(&(false, Recursion::Rounds)));
+    assert!(observed.contains(&(false, Recursion::CycleMembers)));
+    assert!(observed.contains(&(true, Recursion::Rounds)));
+    assert_eq!(winner.program().expansion.factors, [1]);
+    assert!(!receipt.contains_key("closure"));
+    receipt.insert("closure".into(), "cycle_members".into());
+    assert!(plans("").replay(&receipt).is_err());
+
+    let ordinary = "recursive { factor_root(false); }";
+    let closure = BTreeMap::from([("closure".into(), "cycle_members".into())]);
+    let cycle = plans(ordinary).replay(&closure).unwrap();
+    assert_eq!(cycle.plan().adaptive, [1]);
+    assert_eq!(cycle.plan().scheduling[&1].recursion, Some(Recursion::CycleMembers));
+    for extra in ["seed { split_levels(true); }", "recursion(rounds);"] {
+        let pinned = format!("{ordinary} {extra}");
+        assert!(plans(&pinned).replay(&closure).is_err());
+        let fallback = plans(&pinned).replay(&Default::default()).unwrap();
+        assert_eq!(fallback.plan().scheduling[&1].recursion, Some(Recursion::Rounds));
+        assert!(fallback.plan().adaptive.is_empty());
+    }
+    let invalid = plans("seed { factor_root(true); }").select(&Default::default(), |_| Ok(())).err().unwrap();
+    assert!(invalid.to_string().contains("ineligible factor root"), "{invalid}");
+}
+
+#[test]
+fn private_diagonal_requires_both_writers_and_preserves_the_rounds_control() {
+    use cq_cost::cost::formula::{self, Recursion, PlanConstraints, RuleConstraints};
+    let (p, db) = diagonal();
     let (input, evidence, plain) = gpu_input_with(&p, &db, |s| {
         s.replace("i64", "u32").replace("output P, C;", "output C;")
     });

@@ -5,9 +5,9 @@
 use super::{ExpansionPolicy, Origin, PlanningContext, Result, RuleConstraints, error, round};
 use super::schedule::packages::{DistributeRoots, ExpansionPool, FactorRoot, ReservePreviousOutput, SplitLevels};
 use std::collections::BTreeMap;
-use cq_cost_model::{Basis, HoleAdvice, variables::Decided};
+use cq_cost_model::{Basis, HoleAdvice, record::ExportError, variables::Decided};
 use cq_evidence::{Admission, Claim, RationalFact, RoundObservations};
-use cq_schedule::policy::Alternatives;
+use cq_schedule::{policy::Alternatives, symbolic::{Expression, Search}};
 use cq_syntax::{declared_evidence::EvidenceView, symbol_name};
 use serde::Serialize;
 
@@ -39,7 +39,7 @@ pub fn check_incumbent(original: &round::Program, serial: &round::Program) -> Re
 pub enum Recursion { Rounds, Adaptive, Sweep, CycleMembers }
 
 /// What the emitter is asked to do, distinct from the abstract optimum.
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct GpuRulePlan {
     pub recursion: Option<Recursion>,
     #[serde(rename = "factor")]
@@ -57,7 +57,7 @@ pub struct GpuRulePlan {
     pub spread_cost: Option<f64>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct MergePolicy {
     pub ratio: usize,
     pub basis: String,
@@ -70,6 +70,7 @@ fn value(fact: &RationalFact) -> Option<f64> {
     n.is_finite().then_some(n)
 }
 
+#[derive(Clone, Default)]
 pub struct GpuPlan {
     pub scheduling: BTreeMap<usize, GpuRulePlan>,
     pub order: Vec<usize>,
@@ -110,7 +111,7 @@ pub fn propagations(planned: &round::Program, sweep: Option<bool>) -> Vec<Propag
 
 /// Coupled choices: grid splits address edge expansions; only interior
 /// boundaries suggest sharing. Neither request manufactures frontier records.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Expansion {
     pub factor_root: bool,
     pub split_levels: bool,
@@ -172,7 +173,7 @@ pub fn reservations(seed: bool) -> Alternatives<bool> {
 
 /// A candidate borrows no model state. Copy suggested cuts into the report
 /// only once, after selection, not once per possible root placement.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct RuleCandidate {
     pub expansion: Expansion,
     pub recursion: Option<Recursion>,
@@ -270,6 +271,20 @@ impl RuleOptions<'_> {
         expansions(self.factor, self.cuts, self.levels, &self.pin)
             .bind(move |expansion| rule_candidates(expansion, self.seed, shape, self.sweep, &self.pin))
     }
+
+    fn plan(&self, chosen: RuleCandidate) -> GpuRulePlan {
+        GpuRulePlan {
+            recursion: chosen.recursion,
+            factor_root: chosen.expansion.factor_root,
+            split_levels: chosen.expansion.split_levels,
+            expansion_pool: chosen.expansion.pool,
+            distribute_roots: chosen.spread,
+            reserve_previous_output: chosen.reserve_previous,
+            suggested_cuts: self.cuts.to_vec(),
+            declared_cost: self.prices.declared,
+            spread_cost: self.prices.spread,
+        }
+    }
 }
 
 /// Non-rule holes have no GPU rule alternatives. Factor preference is
@@ -279,6 +294,14 @@ pub fn rule_options<'a>(
     env: &'a PlanningContext<'_, '_>, h: &'a HoleAdvice,
 ) -> Result<Option<RuleOptions<'a>>> {
     let Origin::Rule { variant, seed, .. } = h.origin else { return Ok(None) };
+    Ok(Some(realizations(env, h, variant, seed, false)?.0))
+}
+
+// Each root has its own cuts and quotes. Open the boolean family before
+// applying the valuation preference, never mixing quotes across roots.
+fn realizations<'a>(
+    env: &'a PlanningContext<'_, '_>, h: &'a HoleAdvice, variant: usize, seed: bool, open: bool,
+) -> Result<(RuleOptions<'a>, Option<RuleOptions<'a>>)> {
     let old = &env.recorded.storage.incremental.variants[variant];
     let v = env.planned.storage.incremental.variants.get(variant)
         .filter(|v| v.rule == old.rule && v.delta == old.delta)
@@ -287,21 +310,28 @@ pub fn rule_options<'a>(
     let constraints = env.constraints();
     let pin = constraints.variants.get(&variant).map(std::borrow::Cow::Borrowed).unwrap_or_default();
     let eligible = round::incremental::factored_root(v).is_some();
-    let preferred = d.map_or(old.factor, |d| d.factor.is_some());
-    let factor = factor_roots(eligible).pin(pin.get::<FactorRoot>().copied()).try_select(|&factor| {
-        if factor && !eligible {
-            return Err(error(format!("variant {variant}: ineligible factor root")));
-        }
-        Ok(Some(factor != preferred))
-    })?.value;
-    // A factored cascade is not a witness for an unfactored plan, or vice versa.
-    let d = d.filter(|d| d.factor.is_some() == factor);
-    let cuts = d.and_then(|d| d.cuts.as_ref()).map_or(&[][..], |cuts| cuts.at.as_slice());
-    let levels = d.and_then(|d| d.order.cascade.as_ref()).map_or(0, |c| c.levels.len());
-    Ok(Some(RuleOptions {
-        variant, cuts, prices: root_prices(env, h, d)?, levels, factor, seed, pin,
-        sweep: constraints.sweep,
-    }))
+    let pinned = pin.get::<FactorRoot>().copied();
+    if pinned == Some(true) && !eligible {
+        return Err(error(format!("variant {variant}: ineligible factor root")));
+    }
+    let factors = factor_roots(eligible).pin(pinned);
+    let (first, other) = if open {
+        let mut roots = factors.into_iter();
+        (roots.next().unwrap(), roots.next())
+    } else {
+        let preferred = d.map_or(old.factor, |d| d.factor.is_some());
+        (factors.select(|&factor| Some(factor != preferred)).value, None)
+    };
+    let realize = |factor| -> Result<_> {
+        let d = d.filter(|d| d.factor.is_some() == factor);
+        let cuts = d.and_then(|d| d.cuts.as_ref()).map_or(&[][..], |cuts| cuts.at.as_slice());
+        let levels = d.and_then(|d| d.order.cascade.as_ref()).map_or(0, |c| c.levels.len());
+        Ok(RuleOptions {
+            variant, cuts, prices: root_prices(env, h, d)?, levels, factor, seed, pin: pin.clone(),
+            sweep: constraints.sweep,
+        })
+    };
+    Ok((realize(first)?, other.map(realize).transpose()?))
 }
 
 /// Diagonal closure replaces *both* writers. Offer the replacement only
@@ -322,50 +352,149 @@ pub fn cycle_recursions(
     Some((cycle.variant, Alternatives::new(current).extend(eligible.then_some(Recursion::CycleMembers))))
 }
 
-/// Stock offline composition; lowering receives only the selected plan.
-pub fn select(env: &PlanningContext<'_, '_>) -> Result<GpuPlan> {
-    let maintenance = select_maintenance(env)?;
-    let sweep = env.constraints().sweep;
-    let mut scheduling = BTreeMap::new();
-    let mut order = Vec::new();
-    let shapes = propagations(env.planned, sweep);
-    let mut adaptive = Vec::new();
-    for h in &env.report.holes {
-        let Some(options) = rule_options(env, h)? else { continue };
-        let variant = options.variant;
-        let prices = options.prices;
-        let chosen = options.candidates(shapes[variant])
-            .try_select(|candidate| prices.quote(variant, candidate))?.value;
-        if chosen.recursion == Some(Recursion::Adaptive) {
-            adaptive.push(variant);
-        }
-        order.push(variant);
-        scheduling.insert(
-            variant,
-            GpuRulePlan {
-                recursion: chosen.recursion,
-                factor_root: chosen.expansion.factor_root,
-                split_levels: chosen.expansion.split_levels,
-                expansion_pool: chosen.expansion.pool,
-                distribute_roots: chosen.spread,
-                reserve_previous_output: chosen.reserve_previous,
-                suggested_cuts: options.cuts.to_vec(),
-                declared_cost: prices.declared,
-                spread_cost: prices.spread,
-            },
-        );
+/// Coordinates are stable Incremental variants or independent storage owners.
+/// A cycle is keyed by the step whose recursive driver it would replace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceChoice<'a> {
+    Rule(usize),
+    Maintenance(&'a str),
+    Cycle(usize),
+}
+
+fn driver_name(recursion: Recursion) -> &'static str {
+    match recursion {
+        Recursion::Rounds => "rounds",
+        Recursion::Adaptive => "adaptive",
+        Recursion::Sweep => "sweep",
+        Recursion::CycleMembers => "cycle_members",
     }
-    if sweep.is_none() {
-        for i in 0..env.planned.context.strata.len() {
-            let Some((variant, choices)) = cycle_recursions(env.planned, i, &scheduling) else { continue };
-            let chosen = choices.select(|&r| Some(r != Recursion::CycleMembers)).value;
-            if chosen == Recursion::CycleMembers {
-                scheduling.get_mut(&variant).unwrap().recursion = Some(chosen);
-                adaptive.push(variant);
+}
+
+fn rule_label(candidate: &RuleCandidate) -> String {
+    let Expansion { factor_root, split_levels, pool } = candidate.expansion;
+    format!("factor_{factor_root}_split_{split_levels}_pool_{pool}_{}_reserve_{}_spread_{}",
+        candidate.recursion.map_or("seed", driver_name), candidate.reserve_previous, candidate.spread)
+}
+
+// Keep fixed decisions in place. Only the named families need expressions;
+// the ordinary selector never builds a symbolic product or clones a plan.
+enum Decision {
+    Rule(usize, GpuRulePlan),
+    Maintenance(String, MergePolicy),
+    Cycle(usize, Recursion),
+}
+
+#[derive(Default)]
+struct PartialPlan<'s> {
+    fixed: GpuPlan,
+    open: Vec<Expression<'s, Decision, ExportError>>,
+}
+
+impl<'s> PartialPlan<'s> {
+    fn rules(
+        &mut self, env: &'s PlanningContext<'_, '_>, site: &impl Fn(DeviceChoice<'_>) -> Option<String>,
+    ) -> Result<()> {
+        let sweep = env.constraints().sweep;
+        self.fixed.sweep = sweep == Some(true);
+        let shapes = propagations(env.planned, sweep);
+        for h in &env.report.holes {
+            let Origin::Rule { variant, seed, .. } = h.origin else { continue };
+            let name = site(DeviceChoice::Rule(variant));
+            let (first, other) = realizations(env, h, variant, seed, name.is_some())?;
+            let shape = shapes[variant];
+            self.fixed.order.push(variant);
+            if let Some(name) = name {
+                let candidates = first.candidates(shape)
+                    .extend(other.iter().flat_map(|root| root.candidates(shape)))
+                    .named(name, rule_label).map_err(ExportError)?;
+                self.open.push(candidates.then(move |chosen| {
+                    let root = if chosen.expansion.factor_root == first.factor {
+                        &first
+                    } else {
+                        other.as_ref().unwrap()
+                    };
+                    root.prices.quote(variant, &chosen)?;
+                    Ok(Decision::Rule(variant, root.plan(chosen)))
+                }));
+            } else {
+                let chosen = first.candidates(shape)
+                    .try_select(|candidate| first.prices.quote(variant, candidate))?.value;
+                self.fixed.scheduling.insert(variant, first.plan(chosen));
             }
         }
+        Ok(())
     }
-    Ok(GpuPlan { scheduling, order, maintenance, adaptive, sweep: sweep == Some(true) })
+
+    fn cycles(
+        &mut self, env: &PlanningContext<'_, '_>, site: &impl Fn(DeviceChoice<'_>) -> Option<String>,
+    ) -> Result<()> {
+        if env.constraints().sweep.is_some() { return Ok(()); }
+        let plan = &mut self.fixed;
+        plan.adaptive.extend(plan.order.iter().copied().filter(|v| {
+            plan.scheduling[v].recursion == Some(Recursion::Adaptive)
+        }));
+        for i in 0..env.planned.context.strata.len() {
+            let Some((variant, choices)) = cycle_recursions(env.planned, i, &plan.scheduling) else { continue };
+            if let Some(name) = site(DeviceChoice::Cycle(variant)) {
+                let drivers = choices.named(name, |&r| driver_name(r).into()).map_err(ExportError)?;
+                self.open.push(drivers.then(move |r| Ok(Decision::Cycle(variant, r))));
+                // Reserve the printer position in stratum order. Drop it if
+                // the choice keeps the ordinary driver.
+                plan.adaptive.push(variant);
+            } else {
+                let chosen = choices.select(|&r| Some(r != Recursion::CycleMembers)).value;
+                if chosen == Recursion::CycleMembers {
+                    plan.scheduling.get_mut(&variant).unwrap().recursion = Some(chosen);
+                    plan.adaptive.push(variant);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn expand(self) -> Search<'s, GpuPlan, ExportError> {
+        if self.open.is_empty() { return Search::pure(self.fixed); }
+        Expression::sequence(self.open).then(move |choices| {
+            let mut plan = self.fixed.clone();
+            for choice in choices {
+                match choice {
+                    Decision::Rule(v, rule) => { plan.scheduling.insert(v, rule); }
+                    Decision::Maintenance(key, policy) => { plan.maintenance.insert(key, policy); }
+                    Decision::Cycle(v, r) => { plan.scheduling.get_mut(&v).unwrap().recursion = Some(r); }
+                }
+            }
+            plan.adaptive.retain(|v| matches!(plan.scheduling[v].recursion,
+                Some(Recursion::Adaptive | Recursion::CycleMembers)));
+            Ok(plan)
+        }).into()
+    }
+}
+
+/// Name a coordinate to compare complete implementations instead of ranking
+/// it locally. The driver alternatives depend on *both* selected writers.
+/// Manual restrictions still apply and singleton families have no binding.
+pub fn plans<'s>(
+    env: &'s PlanningContext<'_, '_>, site: impl Fn(DeviceChoice<'_>) -> Option<String> + 's,
+) -> Result<Search<'s, GpuPlan, ExportError>> {
+    let mut base = PartialPlan::default();
+    base.maintenance(env, &site)?;
+    base.rules(env, &site)?;
+    Ok(base.expand().bind(move |fixed| {
+        let mut rest = PartialPlan { fixed, open: Vec::new() };
+        match rest.cycles(env, &site) {
+            Ok(()) => rest.expand(),
+            Err(e) => Search::invalid(e.0),
+        }
+    }))
+}
+
+/// Stock offline composition; lowering receives only the selected plan.
+pub fn select(env: &PlanningContext<'_, '_>) -> Result<GpuPlan> {
+    let mut plan = PartialPlan::default();
+    plan.maintenance(env, &|_| None)?;
+    plan.rules(env, &|_| None)?;
+    plan.cycles(env, &|_| None)?;
+    Ok(plan.fixed)
 }
 
 // One row of admission probes the live runs; each geometric merge moves
@@ -537,47 +666,62 @@ pub fn maintenance_prices<'a>(
 /// A pin replaces the entire extended family and is never priced. On a
 /// cold history Planning.select retains the recorded, unpriced incumbent.
 pub fn select_maintenance(env: &PlanningContext<'_, '_>) -> Result<BTreeMap<String, MergePolicy>> {
-    let pins = &env.constraints().ratios;
-    let source = &env.recorded.storage.incremental.strata.source;
-    let device = env.recorded.storage.device.as_ref().ok_or_else(|| error("missing device realization"))?;
-    let mut choices = BTreeMap::new();
-    for (decl, stored) in source.declarations.iter().zip(&device.relations) {
-        if source
-            .views
-            .iter()
-            .any(|v| v.name == decl.name && v.predicates.is_empty() && v.repeats().is_empty())
-        {
-            continue;
-        }
-        let name = &decl.name;
-        let baseline = stored.ratio.unwrap_or(device.ratio);
-        if decl.value.is_none() {
-            let key = symbol_name(name);
-            let options = env.alternatives::<super::schedule::packages::SizeRatio, _>(
-                &key, ratios(baseline),
-            )?;
+    let mut plan = PartialPlan::default();
+    plan.maintenance(env, &|_| None)?;
+    Ok(plan.fixed.maintenance)
+}
+
+impl PartialPlan<'_> {
+    fn maintenance(
+        &mut self, env: &PlanningContext<'_, '_>, site: &impl Fn(DeviceChoice<'_>) -> Option<String>,
+    ) -> Result<()> {
+        let pins = &env.constraints().ratios;
+        let source = &env.recorded.storage.incremental.strata.source;
+        let device = env.recorded.storage.device.as_ref().ok_or_else(|| error("missing device realization"))?;
+        for (decl, stored) in source.declarations.iter().zip(&device.relations) {
+            if decl.value.is_some() || source.views.iter().any(|v| {
+                v.name == decl.name && v.predicates.is_empty() && v.repeats().is_empty()
+            }) {
+                continue;
+            }
+            let key = symbol_name(&decl.name);
+            let baseline = stored.ratio.unwrap_or(device.ratio);
             let pin = pins.get(&key).copied();
             let prices = if pin.is_none() { maintenance_prices(env, &key, baseline) } else { None };
-            let best = options.pin(pin).try_select(|&ratio| {
+            let options = env.alternatives::<super::schedule::packages::SizeRatio, _>(
+                &key, ratios(baseline),
+            )?.pin(pin).map(|ratio| (ratio, prices.as_ref().and_then(|p| p.quote(ratio))));
+            let checked = |&(ratio, cost): &(usize, Option<f64>)| {
                 if ratio < 2 {
                     return Err(error("device maintenance ratio must be at least two"));
                 }
-                Ok(prices.as_ref().and_then(|p| p.quote(ratio)))
-            })?;
-            let basis = match prices {
+                Ok(cost)
+            };
+            let basis = |prices: Option<MaintenancePrices<'_>>| match prices {
                 Some(p) => p.basis,
                 None if pin.is_some() => "pinned".into(),
                 None => "recorded: no complete history or paired row/round estimates".into(),
             };
-            choices.insert(key, MergePolicy { ratio: best.value, basis, cost: best.cost });
+            let exposed = if pin.is_none() { site(DeviceChoice::Maintenance(&key)) } else { None };
+            if let Some(name) = exposed {
+                let family = options.named(name, |(ratio, _)| format!("ratio_{ratio}")).map_err(ExportError)?;
+                let basis = prices.map_or_else(|| "whole-plan selection: unpriced".into(), |p| p.basis);
+                self.open.push(family.then(move |choice| {
+                    let cost = checked(&choice)?;
+                    Ok(Decision::Maintenance(key.clone(), MergePolicy { ratio: choice.0, basis: basis.clone(), cost }))
+                }));
+            } else {
+                let best = options.try_select(checked)?;
+                self.fixed.maintenance.insert(key, MergePolicy { ratio: best.value.0, basis: basis(prices), cost: best.cost });
+            }
         }
-    }
-    for name in pins.keys() {
-        if !choices.contains_key(name) {
-            return Err(error(format!("no independent maintenance owner for {name}")));
+        for name in pins.keys() {
+            if !self.fixed.maintenance.contains_key(name) {
+                return Err(error(format!("no independent maintenance owner for {name}")));
+            }
         }
+        Ok(())
     }
-    Ok(choices)
 }
 
 #[cfg(test)]

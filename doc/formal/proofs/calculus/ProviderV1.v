@@ -371,6 +371,58 @@ Section Alternatives.
     - exists o,z. auto.
   Qed.
 End Alternatives.
+
+(* A physical generator can inspect the accepted order. No local winner
+   is needed, and a policy's generator cannot vouch for a different policy's
+   packet. This combines both search stages under one selection. *)
+Section Joint.
+  Context {S G K V E M P State C : Type} {I A B O : Stage S}
+    (m : M) (initial : M -> State)
+    (policies : M -> @Tree K V (P + E))
+    (solve : M -> P -> State -> (artifact I + E) * State)
+    (plans : artifact I -> @Tree K V (artifact A + E))
+    (goal : G) (accept : artifact I -> bool)
+    (validate : artifact I -> artifact A -> bool)
+    (graph : G -> artifact A -> @Tree K V (artifact B + E))
+    (check : artifact B -> artifact A -> bool)
+    (emit : artifact I -> artifact A -> artifact B -> option (artifact O))
+    (implements : S -> artifact A -> artifact B -> Prop)
+    (rejected : E).
+  Local Notation Full := (artifact I * (artifact A * artifact B))%type.
+  Hypothesis proofs : forall n, Laws (I:=I) (A:=A) (B:=B) (O:=O)
+    goal accept validate (projection (A:=A) (B:=B) graph n) check emit implements.
+
+  Definition joint := PolicySearch.shared m initial policies solve (fun x =>
+    alternatives (I:=I) (A:=A) (B:=B) goal accept validate graph check rejected (plans x) x).
+
+  Context (ke : forall a b : K, {a=b}+{a<>b})
+    (ve : forall a b : V, {a=b}+{a<>b})
+    (eligible : Full -> bool + E) (price : Full -> C + E)
+    (before : C * list (K * V) -> C * list (K * V) -> bool).
+
+  (* A query can have one logical specification across all orders. A
+     downstream consumer such as Cursor instead specifies the chosen order. *)
+  Theorem selected_joint (specification : artifact I -> S) pins c r x a b o :
+    (forall p y last, solve m p (initial m) = (inl y,last) ->
+      realizes I (specification y) y) ->
+    Outcomes.select eligible price before (Outcomes.restrict ke ve pins joint)
+      = inl (Some (c,r,(x,(a,b)))) ->
+    emit x a b = Some o ->
+    incl pins r /\ implements (specification x) a b /\ realizes O (specification x) o /\
+    exists p last u v w, r = u ++ (v ++ w) /\
+      In (u,inl p) (paths (policies m)) /\ solve m p (initial m) = (inl x,last) /\
+      In (v,inl a) (paths (plans x)) /\ In (w,inl b) (paths (graph goal a)).
+  Proof.
+    intros sound W D. apply Optimization.selected_row in W as [L _].
+    apply Outcomes.restricted_path in L as [L U]. unfold joint in L.
+    apply PolicySearch.shared_exact in L as [p [u [k [last [R [Q [X Y]]]]]]].
+    destruct (alternatives_sound goal accept validate graph check emit implements
+      proofs rejected (plans x) (specification x) x k a b (sound p x last X) Y) as [_ [_ [M' F]]].
+    apply alternatives_exact in Y as [_ [_ [_ [v [w [T [H J]]]]]]].
+    split; [exact U|]. split; [exact M'|]. split; [now apply F|].
+    exists p,last,u,v,w. rewrite R,T. auto.
+  Qed.
+End Joint.
 End Backend.
 
 Print Assumptions Backend.acceptance.
@@ -379,6 +431,7 @@ Print Assumptions Backend.checked.
 Print Assumptions Backend.alternatives_exact.
 Print Assumptions Backend.alternatives_sound.
 Print Assumptions Backend.selected_emission.
+Print Assumptions Backend.selected_joint.
 Print Assumptions Backend.selected_output.
 
 (* Edits can be registered at unrelated nominal ports. Link the entire

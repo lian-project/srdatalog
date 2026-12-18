@@ -323,7 +323,10 @@ fn solve_with<A>(
 ) -> Result<(Solution, A)> {
     let problem = problem(input, evidence, profile, space, &inputs)?;
     let policy = inputs.request::<schedule::OrderSearch>().and_then(|search| search.policy());
-    lower_solution(&problem.prepare(&mut None)?, inputs, policy, lower)
+    solve_using(&problem.prepare(&mut None)?, policy, |solution, proposals| {
+        let artifact = lower(&solution.context(input, inputs, proposals))?;
+        Ok((solution, artifact))
+    })
 }
 
 fn problem<'a>(
@@ -358,29 +361,38 @@ fn problem<'a>(
     })
 }
 
-fn lower_solution<A>(
+impl Solution {
+    fn context<'s, 'm>(
+        &'s self,
+        input: &'s PlannerInput,
+        inputs: Inputs<'s>,
+        proposals: &'s Proposals<'m>,
+    ) -> PlanningContext<'s, 'm> {
+        PlanningContext {
+            input, inputs, proposals,
+            report: &self.report,
+            recorded: &self.recorded,
+            planned: &self.compiled.1,
+            orders: &self.compiled.0,
+            solution: Rc::clone(&self.identity),
+        }
+    }
+}
+
+// The owned witness can survive selection; the model and evidence used
+// to generate its physical alternatives cannot escape the callback.
+fn solve_using<A>(
     solver: &Solver<'_>,
-    inputs: Inputs<'_>,
     policy: Option<&dyn schedule::OrderPolicy>,
-    lower: impl FnOnce(&PlanningContext<'_, '_>) -> Result<A>,
-) -> Result<(Solution, A)> {
+    finish: impl FnOnce(Solution, &Proposals<'_>) -> Result<A>,
+) -> Result<A> {
     solver.solve(policy, |report, proposals, recorded, compiled| {
         let (Some(recorded), Some(compiled)) = (recorded, compiled) else {
             return Err(error("missing production Datalog compilation"));
         };
-        let env = PlanningContext {
-            input: solver.problem.input,
-            report: &report,
-            proposals,
-            recorded,
-            planned: &compiled.1,
-            orders: &compiled.0,
-            inputs,
-            solution: Rc::new(()),
-        };
-        let artifact = lower(&env)?;
-        let identity = env.solution;
-        Ok((Solution { report, recorded: Rc::clone(recorded), compiled, identity }, artifact))
+        finish(Solution {
+            report, recorded: Rc::clone(recorded), compiled, identity: Rc::new(()),
+        }, proposals)
     })
 }
 

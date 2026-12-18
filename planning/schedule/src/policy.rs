@@ -1,6 +1,6 @@
 //! Finite decisions and their interpreters. No compiler types, cost units,
 //! registry or serialization format are required by this module.
-use crate::symbolic::{Bindings, Error, Space};
+use crate::symbolic::{Bindings, Error, Expression, Space};
 use std::{borrow::Borrow, collections::BTreeSet, convert::Infallible, fmt, iter};
 
 /// A finite, nonempty family. Its head is the incumbent. Unlike a named
@@ -78,6 +78,44 @@ impl<T, I: Iterator<Item = T>> Alternatives<T, I> {
             first: head.first,
             rest: head.rest.chain(self.rest.flat_map(f)),
         }
+    }
+
+    /// Present this local family to the enclosing search, without pricing
+    /// it first. Equal offers have one stable label; different values must
+    /// have different labels. A forced coordinate adds no receipt entry.
+    /// Only this coordinate is materialized, never the product of sites.
+    pub fn named<'a, E: 'a>(
+        self,
+        site: String,
+        mut label: impl FnMut(&T) -> String,
+    ) -> Result<Expression<'a, T, E>, String>
+    where
+        T: Clone + PartialEq + 'a,
+    {
+        if site.is_empty() {
+            return Err("empty choice site".into());
+        }
+        let mut values = Vec::<(String, T)>::new();
+        for value in self {
+            let name = label(&value);
+            if name.is_empty() {
+                return Err(format!("empty label at `{site}`"));
+            }
+            if let Some((old, _)) = values.iter().find(|(_, v)| v == &value) {
+                if *old != name {
+                    return Err(format!("inconsistent labels for the same value at `{site}`"));
+                }
+            } else {
+                values.push((name, value));
+            }
+        }
+        if values.len() == 1 {
+            let (_, value) = values.pop().unwrap();
+            return Ok(Expression::generate(move || Ok(value.clone())));
+        }
+        Expression::choose(site, values.into_iter().map(|(name, value)| {
+            (name, Expression::generate(move || Ok(value.clone())))
+        }).collect())
     }
 
     pub fn select<C: Copy + PartialOrd>(

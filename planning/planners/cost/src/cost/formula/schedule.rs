@@ -317,25 +317,8 @@ impl Schedule {
         lower: impl FnOnce(&PlanningContext<'_, '_>) -> Result<A>,
         transform: impl FnOnce(A) -> Result<B>,
     ) -> Result<(cq_cost_model::AdviceReport, B)> {
-        let (solution, output) = self.solve(input, evidence, profile, space, lower, |_, artifact| {
-            let output = transform(artifact)?;
-            self.requests.check(&output)?;
-            Ok(output)
-        })?;
-        Ok((solution.report, output))
-    }
-
-    pub(super) fn solve<A: 'static, B>(
-        &self,
-        input: &PlannerInput,
-        evidence: &DatasetEvidence,
-        profile: Option<&Profile>,
-        space: Space,
-        lower: impl FnOnce(&PlanningContext<'_, '_>) -> Result<A>,
-        finish: impl FnOnce(&PlanningContext<'_, '_>, A) -> Result<B>,
-    ) -> Result<(super::Solution, B)> {
         self.check_input::<A>(input)?;
-        super::solve_with(
+        let (solution, output) = super::solve_with(
             input,
             evidence,
             profile,
@@ -344,9 +327,12 @@ impl Schedule {
             |env| {
                 let mut artifact = lower(env)?;
                 self.apply(input, &mut artifact)?;
-                finish(env, artifact)
+                let output = transform(artifact)?;
+                self.requests.check(&output)?;
+                Ok(output)
             },
-        )
+        )?;
+        Ok((solution.report, output))
     }
 
     pub(super) fn check_output<T: 'static>(&self, output: &T) -> Result<()> {

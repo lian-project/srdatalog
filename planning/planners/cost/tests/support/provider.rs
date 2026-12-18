@@ -159,9 +159,10 @@ fn direct_order_search_shares_the_model_and_prices_only_checked_cursors() {
     let run = |mode: Mode, manual: &str, prefer: u8, tamper: bool| {
         let generated = Cell::new(0);
         let visits = Rc::new(Cell::new([0; 2]));
-        let plans = native::search_orders::<Cursor, _>(
+        let planner = native::PlanSearch::<Cursor>::new(&ops, Cursor::GRAPH)?;
+        let plans = planner.search_orders(
             Search::pure(input.clone()), &facts, None, Default::default(),
-            &rules, rules.strategy(manual)?, &ops, Cursor::GRAPH,
+            &rules, rules.strategy(manual)?,
             |model, term| {
                 generated.set(generated.get() + 1);
                 let pinned = term.request::<PlanConstraints>().is_some_and(|r| !r.join_orders.is_empty());
@@ -175,7 +176,7 @@ fn direct_order_search_shares_the_model_and_prices_only_checked_cursors() {
                     first, model, visits: Rc::clone(&visits), tamper: tamper && first == 0,
                 })).into())
             },
-        )?;
+        );
         let mut priced = [0; 2];
         let result = mode.select(plans.constrain(Default::default()), |_| Ok(true),
             |candidate| {
@@ -236,16 +237,24 @@ pub(super) fn shared_indexes(input: PlannerInput, facts: &cq_evidence::DatasetEv
     let mut rules = packages::core().unwrap();
     rules.define("fixed", |_, _| Ok(cq_cost::cost::formula::schedule::Statement::order_policy(Both(0)))).unwrap();
     let run = |manual| {
-        let plans = native::search_orders::<Serial, _>(
+        let generated = Cell::new(0);
+        let graph = super::requests::example("### Backend choices in the CLI")
+            .strip_prefix("backend {").unwrap().strip_suffix('}').unwrap();
+        let planner = native::PlanSearch::<Serial>::new(&native::serial_operations().unwrap(), graph)
+            .unwrap().with_plans(|env| {
+                generated.set(generated.get() + 1);
+                cq_cost::cost::formula::tuning::serial_plans(env, |v| (v == 0).then(|| "delivery".into()))
+            });
+        let plans = planner.search_orders(
             Search::pure(input.clone()), facts, None, Default::default(),
-            &rules, rules.strategy(manual).unwrap(), &native::serial_operations().unwrap(), Serial::GRAPH,
+            &rules, rules.strategy(manual).unwrap(),
             |_, _| Ok(Expression::choose("driver".into(), vec![
                 ("r".into(), Expression::generate(|| Ok(Both(0)))),
                 ("s".into(), Expression::generate(|| Ok(Both(1)))),
             ]).map_err(ExportError)?.into()),
-        ).unwrap();
-        let mut seen = Vec::new();
-        let _ = policy::plan(plans.constrain(Default::default()), policy::Mode::Search { limit: 2 },
+        );
+        let mut seen = [[0; 2]; 2];
+        let (bindings, (_, output)) = policy::plan(plans.constrain(Default::default()), policy::Mode::Search { limit: 8 },
             |_| Ok(true), |candidate| {
                 let mut holes = candidate.report().holes.iter().collect::<Vec<_>>();
                 holes.sort_by_key(|h| h.planning_rank);
@@ -255,13 +264,53 @@ pub(super) fn shared_indexes(input: PlannerInput, facts: &cq_evidence::DatasetEv
                 assert!(!first.plan.demands.is_empty());
                 assert!(holes[0].shared_before.is_empty());
                 assert!(first.plan.demands.is_subset(&holes[1].shared_before));
-                seen.push(first.plan.order[0]);
-                Ok(first.plan.order[0])
+                let push = candidate.plan()[&0].execution_model == cq_cost::cost::formula::ExecutionModel::Push;
+                assert_eq!(candidate.program().push.contains(&0), push);
+                seen[first.plan.order[0]][usize::from(push)] += 1;
+                Ok((first.plan.order[0], !push))
             }, native::Candidate::emit)?;
+        assert_eq!(generated.get(), 2, "generate once per solved order, not per physical plan");
+        assert_eq!(bindings["driver"], "r");
+        assert_eq!(bindings["delivery"], "push");
+        assert_eq!(bindings["assembly"], "fused");
+        assert!(output.routes.contains_key(&0));
         Ok::<_, policy::PlanError<ExportError>>(seen)
     };
-    assert_eq!(run("").unwrap(), [0, 1]);
+    assert_eq!(run("").unwrap(), [[2, 2], [2, 2]]);
     assert!(run("fixed;").unwrap_err().to_string().contains("conflicting order policies"));
+}
+
+#[test]
+fn physical_search_validates_every_reached_private_plan_before_pricing() {
+    let files = Fixture::new();
+    let facts = evidence(&files);
+    let input = program(&facts);
+    let rules = packages::core().unwrap();
+    let planner = native::PlanSearch::<Cursor>::new(&instructions(false).unwrap(), Cursor::GRAPH)
+        .unwrap().with_plans(|env| {
+            let variants = Expression::choose("layout".into(), vec![
+                ("direct".into(), Expression::generate(move || Cursor::select(env))),
+                ("reverse".into(), Expression::generate(move || {
+                    let mut order = Cursor::select(env)?;
+                    order.reverse();
+                    Ok(order)
+                })),
+            ]).map_err(ExportError)?;
+            Ok(variants.into())
+        });
+    let run = || planner.search(Search::pure(input.clone()), &facts, None, Default::default(),
+        &rules, rules.strategy("join_order(R, S);").unwrap());
+    let mut priced = Vec::new();
+    let error = run().select(&Default::default(), |candidate| {
+        priced.push(candidate.plan().clone());
+        Ok(0)
+    }).err().unwrap();
+    assert!(error.to_string().contains("not the solved cursor order"));
+    assert_eq!(priced, [vec![0, 1]]);
+    let pins = [("layout".into(), "direct".into())].into();
+    let (receipt, winner) = run().select(&pins, |_| Ok(0)).unwrap();
+    assert_eq!(winner.emit().unwrap().1.0, [128, 129]);
+    assert_eq!(run().replay(&receipt).unwrap().emit().unwrap().1.0, [128, 129]);
 }
 
 #[test]
@@ -307,10 +356,11 @@ fn private_goal_packet_price_and_output_survive_joint_search_and_replay() {
         backward => { fn(x) { y <- reversed::encode(x); return y; } }
     }";
     let joint = |mode: Mode, pins| {
-        let plans = native::search::<Cursor>(
+        let planner = native::PlanSearch::<Cursor>::new(&ops, graph)?;
+        let plans = planner.search(
             Search::pure(input.clone()), &facts, None, Default::default(),
-            &rules, rules.strategy(search)?, &ops, graph,
-        )?;
+            &rules, rules.strategy(search)?,
+        );
         let replay = matches!(mode, Mode::Replay(_));
         mode.select(plans.constrain(pins), |_| Ok(true),
             |candidate| {

@@ -86,6 +86,55 @@ Qed.
 Definition pin {A} (p : option A) (s : Choices A) :=
   match p with None => s | Some x => offer x end.
 
+(* Expose a local family without first selecting a winner. The implementation
+   chooses a canonical domain order and removes duplicates. Only membership,
+   uniqueness of labels and decoding on that finite domain are required. *)
+Section Named.
+  Context {A K V : Type} (site : K) (label : A -> V) (decode : V -> A).
+  Definition named (domain : list A) : @Tree K V A :=
+    match domain with
+    | [x] => result x
+    | _ => parameter site (map label domain) (fun v => result (decode v))
+    end.
+  Definition address (domain : list A) x :=
+    match domain with [y] => [] | _ => [(site,label x)] end.
+
+  Context (s : Choices A) (domain : list A)
+    (members : forall x, In x domain <-> In x (leaves s))
+    (unique : NoDup (map label domain))
+    (inverse : forall x, In x domain -> decode (label x) = x).
+
+  Lemma named_nonempty : domain <> [].
+  Proof.
+    intro D. pose proof (members (first s)) as H.
+    rewrite D, (nonempty s) in H. simpl in H. tauto.
+  Qed.
+
+  Theorem named_valid : valid (named domain).
+  Proof.
+    pose proof named_nonempty as H.
+    destruct domain as [|x [|y ys]]; [contradiction|exact I|].
+    split; [discriminate|]. split; [exact unique|]. intros; exact I.
+  Qed.
+
+  Theorem named_exact r x : In (r,x) (paths (named domain)) <->
+      In x (leaves s) /\ r = address domain x.
+  Proof.
+    rewrite <- members. unfold named, address.
+    pose proof named_nonempty as H.
+    destruct domain as [|a [|b xs]]; [contradiction| |].
+    - cbn. split.
+      + intros [D|[]]. injection D as <- <-. auto.
+      + intros [[->|[]] ->]. auto.
+    - cbn [paths]. rewrite in_flat_map. split.
+      + intros [v [V' D]]. apply in_map_iff in V' as [y [<- Y]].
+        cbn in D. destruct D as [D|[]]. rewrite (inverse y Y) in D.
+        injection D as <- <-. auto.
+      + intros [X ->]. exists (label x). split; [now apply in_map|].
+        cbn. rewrite (inverse x X). auto.
+  Qed.
+End Named.
+
 (* A local policy is NOT Outcomes.minimum: a missing estimate cannot be
    ordered against a known one. Fold left over the entire enumeration;
    independently ranking the two children would hide known alternatives
@@ -379,6 +428,8 @@ Print Assumptions bounded_exact.
 Print Assumptions nonempty.
 Print Assumptions bind_order.
 Print Assumptions bind_laws.
+Print Assumptions named_valid.
+Print Assumptions named_exact.
 Print Assumptions pinned.
 Print Assumptions unknown_incumbent.
 Print Assumptions unknown_alternative.

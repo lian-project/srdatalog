@@ -268,6 +268,7 @@ pub(super) fn rewrite(
 }
 
 /// Report labels are not an encoding. Only `rewrites` is executable.
+#[derive(Clone)]
 pub struct StorageReplay {
     pub layouts: &'static str,
     pub keyed: bool,

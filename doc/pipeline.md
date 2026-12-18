@@ -346,9 +346,9 @@ stock analysis explicitly, pass `cq_cost_model::variables::measured`.
 
 ### Comparing policies on one prepared model
 
-Use [`native::search_orders::<P, _>`](../planning/planners/cost/src/cost/formula/native.rs)
+Use [`PlanSearch::<P>::search_orders`](../planning/planners/cost/src/cost/formula/native.rs)
 when the alternatives depend on the model's statistics, not on a previous
-winner. It takes the same arguments as `native::search::<P>`, followed by
+winner. It takes the same arguments as `PlanSearch::search`, followed by
 a function from `(&Model, &Schedule)` to `Result<Search<A, ExportError>>`
 where `A` implements `OrderPolicy`. The search may borrow the model.
 This is a Rust composition API, not a new schedule statement.
@@ -376,6 +376,75 @@ Replay reconstructs the chosen branch without pricing its siblings. This
 does not enumerate every possible join order. Use `Library::refine` instead
 when a family must inspect a solved plan; installing a refiner still incurs
 its discovery solve.
+
+### Comparing physical plans after one solve
+
+A local minimum is safe only when the remaining choices cannot reverse
+the comparison. For instance, the following rates favor pushing results in
+the [binary join fixture](../planning/planners/cost/tests/support/stock.rs):
+
+```text
+execution_costs(push => price(1,1), pull => price(0,3));
+```
+
+An application charging for downstream buffering may prefer pulling.
+Rather than pinning the answer in advance, expose that variant to the
+application's whole-program price:
+
+```rust
+let planner = PlanSearch::<Serial>::new(&operations, Serial::GRAPH)?
+    .with_plans(|env| tuning::serial_plans(env, |v| {
+        (v == 0).then(|| "delivery_0".to_owned())
+    }));
+let plans = planner.search(inputs, evidence, profile, space, &rules, manual);
+let (receipt, (report, assembly)) = policy::plan(
+    plans.constrain(pins), policy::Mode::Search { limit: 64 },
+    eligible, price, native::Candidate::emit,
+)?;
+```
+
+`PlanSearch` and `Serial` are in `cost::formula::native`; `GRAPH` comes
+from `cq_schedule_graph::Backend`. `price` sees a candidate's report,
+physical plan and checked backend program. `delivery_0=pull` and
+`delivery_0=push` are labels chosen by the application and the serial
+library, not language keywords. With `execution_model(push)` pinned,
+only one value remains and `delivery_0` disappears. Replaying the old
+receipt then fails rather than ignoring a stale binding.
+
+`with_plans` can return any provider's own `Search` over its private plan
+type. The generator runs once per solved order. Each reached plan goes
+through the linked edits and provider validation **before** its backend
+choices. A generator error fails linking; return `Search::lift(Err(e))`
+for a failed candidate at a particular path. `search_orders` composes
+with the same generator. Do not introduce a second local budget or choose
+a winner inside a generator if the price depends on later decisions.
+
+The [parallel scan generator](../planning/planners/cost/src/cost/formula/parallel.rs)
+uses `parallel::plans(env, site)` with the same `variant -> Option<String>`
+convention. It applies manual fields to each exposed scan before removing
+duplicates. For example, two offers differing only in chunk count become
+one when that count is pinned. Each label describes the **resulting**
+grain, chunks and inline threshold. A manual override clears the old cost;
+it does not silently make a candidate free.
+
+The [GPU generator](../planning/planners/cost/src/cost/formula/device.rs)
+takes `device::plans(env, site)`. The provider, not the scheduling language,
+defines the coordinates accepted by `site`:
+
+| `DeviceChoice` | Exposed family |
+| --- | --- |
+| `Rule(v)` | Eligible root factorizations and compatible placements for variant `v`. Each realization uses its own cuts and prices. |
+| `Maintenance(name)` | Recorded, stock and application merge ratios for one storage owner. For example `ratio_3` selects a ratio of three. |
+| `Cycle(v)` | The existing driver or `cycle_members` for a recognized recursive step, after checking the seed and step implementations. |
+
+A split seed or a factored step can remove the cycle choice. An old receipt
+naming that inactive choice is invalid. See the [device replay tests](../planning/planners/cost/tests/partition.rs).
+This exposes the provider's actual shortlist, not every legal combination
+of cuts, pools and driver settings. Use ordinary manual constraints for
+values outside that shortlist.
+
+Without `with_plans`, the provider keeps its normal selection. The stock
+CLI does not enable a product of every physical decision automatically.
 
 ### Replacing valuation search and prices
 
@@ -508,8 +577,13 @@ The same API works for the serial `packages::QueryExecution` and device
 `packages::SizeRatio` comparisons. Supplying a value not supported by the
 owning compiler cannot add a runtime protocol. A new decision needs its
 own domain and a consumer: call `env.alternatives::<D, _>(&key, stock)?`
-in a provider, validate each offered implementation and price it. Use
-`propose` instead if a decision must be named and replayed independently.
+in a provider and validate each offered implementation. Rank with
+`try_select` for a local decision. To defer ranking, call
+`alternatives.named(site, label)` and combine the resulting `Expression`
+with the other physical choices. Equal values must have the same stable
+label; unequal values must not share a label. Equal offers collapse, and
+a forced value needs no receipt entry. Use `propose` instead when the
+choice is a schedule constraint that must be known **before** solving.
 `compile` does not add outer proposal sites; **it does link inner offers**.
 
 ### Local and whole-plan cost semantics
@@ -592,8 +666,11 @@ code and runtime even when the output relation is unchanged.
 For a different compiler use `cq_schedule::policy::plan` on a constrained
 `Expression` of **your** checked artifacts. Supply eligibility, price and
 the fallible projection from winner to output, e.g. `Residualize::residualize`.
-Search enforces the proposal count limit before compilation. Both modes
-check eligibility. An error aborts; `Ok(false)` excludes the plan. With
+A static `Expression` checks the limit before compilation. A dependent
+`Search` discovers its domain as it runs: it counts matching complete
+paths before eligibility, not prefixes or solver invocations. Exceeding
+the limit discards any provisional winner. Both modes check eligibility.
+An error aborts; `Ok(false)` excludes the plan. With
 no eligible result neither mode calls the emitter. Exact replay checks
 the receipt and skips pricing. Neither path passes a score or receipt to the
 emitter. A rejected winner is an error, not permission to try another.
@@ -1643,7 +1720,7 @@ Replay it with the original strategy and `--replay-selection`. An editable
 
 The stock score is the report's estimated work, not compiler time. Both
 arms tie here and must generate identical Rust. For a packet-specific
-price use `native::search` in a composition crate. Every reached packet
+price use `native::PlanSearch` in a composition crate. Every reached packet
 must agree with its selected plan. Only the winning packet is emitted,
 edited and checked against output requests and the macro ABI. Failure
 stops publication; there is no fallback to a different arm.
@@ -1692,8 +1769,9 @@ proposes a plan; `validate` checks it against the solved query. The linked
 `GRAPH` maps `Rc<P::Plan>` to `P::Program`. `check` compares the result
 against the same decision before `emit` receives ownership. `ENTRY` names
 the optional source definition. See the [private packet example](../planning/planners/cost/tests/support/native.rs).
-For backend alternatives, pass a graph and a rule strategy separately to
-[`native::search::<P>`](../planning/planners/cost/src/cost/formula/native.rs).
+For backend alternatives, link the graph with
+[`native::PlanSearch::<P>::new(&operations, graph)`](../planning/planners/cost/src/cost/formula/native.rs),
+then call `search` with the inputs, evidence, profile, space, rules and strategy.
 It joins exported inputs, rule choices and graph choices into one `Search`.
 [Refiners](#searching-alternatives-from-a-solved-query) can open additional
 rule choices before the graph runs. Here edits target `P::Plan`

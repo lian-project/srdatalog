@@ -2,7 +2,8 @@
 //! Prices never authorize a new compiler path. A pinned decision removes
 //! alternatives; unrelated decisions retain their normal cost comparisons.
 use super::{CodegenPlan, PlanningContext, Origin, PlannerInput, Result, Target, error, round};
-use cq_schedule::policy::{Alternatives, Work};
+use cq_cost_model::record::ExportError;
+use cq_schedule::{policy::{Alternatives, Work}, symbolic::{Expression, Search}};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -179,27 +180,72 @@ pub fn serial_prices(
     Ok(SerialPrices { pull: price(rates.pull), push: price(rates.push) })
 }
 
-/// Select serial terminals without constructing a compiler graph or queues.
-pub fn serial(env: &PlanningContext<'_, '_>) -> Result<BTreeMap<usize, SerialPlan>> {
-    let mut selected = BTreeMap::new();
-    let request = env.constraints();
-    for h in &env.report.holes {
-        let Origin::Rule { variant, .. } = h.origin else { continue };
-        let incumbent = ExecutionModel::recorded(env.recorded, h.hole)?;
-        let prices = serial_prices(env, h)?;
-        let SerialPrices { pull: pull_cost, push: push_cost } = prices;
-        let pin = request.variants.get(&variant).and_then(|v| v.get::<QueryExecution>()).copied();
-        let models = [ExecutionModel::Pull, ExecutionModel::Push];
-        let candidates = Alternatives::new(incumbent).extend(
-            models.into_iter().filter(|&m| m != incumbent)
-        );
-        let delivery = env.alternatives::<QueryExecution, _>(&variant, candidates)?
-            .pin(pin)
-            .select(|&model| prices.quote(model)).value;
-        let basis = if pin.is_some() { "pinned" } else if pull_cost.is_some() && push_cost.is_some() {
+#[derive(Clone, Copy)]
+struct Delivery {
+    prices: SerialPrices,
+    pinned: bool,
+}
+
+impl Delivery {
+    fn plan(self, execution_model: ExecutionModel, exposed: bool) -> SerialPlan {
+        let SerialPrices { pull: pull_cost, push: push_cost } = self.prices;
+        let basis = if self.pinned { "pinned" } else if exposed {
+            "whole-plan selection"
+        } else if pull_cost.is_some() && push_cost.is_some() {
             "host rates × estimated work and starts"
         } else { "recorded: need host rates and comparable invocation/work estimates" };
-        selected.insert(variant, SerialPlan { execution_model: delivery, pull_cost, push_cost, basis });
+        SerialPlan { execution_model, pull_cost, push_cost, basis }
     }
-    Ok(selected)
+}
+
+// Both interpreters observe the same recording, provider offers and pins.
+// Local ranking keeps the incumbent first; named search has no local winner.
+fn deliveries(env: &PlanningContext<'_, '_>) -> impl Iterator<Item = Result<(
+    usize, Delivery, Alternatives<ExecutionModel, impl Iterator<Item = ExecutionModel>>,
+)>> {
+    env.report.holes.iter().filter_map(|h| match h.origin {
+        Origin::Rule { variant, .. } => Some((variant, h)),
+        _ => None,
+    }).map(move |(variant, h)| {
+        let incumbent = ExecutionModel::recorded(env.recorded, h.hole)?;
+        let prices = serial_prices(env, h)?;
+        let pin = env.constraints().variants.get(&variant).and_then(|v| v.get::<QueryExecution>()).copied();
+        let models = [ExecutionModel::Pull, ExecutionModel::Push];
+        let candidates = Alternatives::new(incumbent).extend(
+            models.into_iter().filter(move |&m| m != incumbent)
+        );
+        let choices = env.alternatives::<QueryExecution, _>(&variant, candidates)?.pin(pin);
+        Ok((variant, Delivery { prices, pinned: pin.is_some() }, choices))
+    })
+}
+
+/// Select serial terminals without constructing a compiler graph or queues.
+pub fn serial(env: &PlanningContext<'_, '_>) -> Result<BTreeMap<usize, SerialPlan>> {
+    deliveries(env).map(|row| {
+        let (variant, delivery, choices) = row?;
+        let best = choices.select(|&model| delivery.prices.quote(model));
+        Ok((variant, delivery.plan(best.value, false)))
+    }).collect()
+}
+
+/// Expose the requested variants to whole-plan selection. Leave all other
+/// decisions local. Each active site names the model itself, not its rank.
+pub fn serial_plans<'s>(
+    env: &'s PlanningContext<'_, '_>, mut site: impl FnMut(usize) -> Option<String>,
+) -> Result<Search<'s, BTreeMap<usize, SerialPlan>, ExportError>> {
+    let mut rows = Vec::new();
+    for row in deliveries(env) {
+        let (variant, delivery, choices) = row?;
+        let key = site(variant);
+        let exposed = key.is_some();
+        let models = match key {
+            Some(name) => choices.named(name, ToString::to_string).map_err(error)?,
+            None => {
+                let best = choices.select(|&model| delivery.prices.quote(model));
+                Expression::generate(move || Ok(best.value))
+            }
+        };
+        rows.push(models.then(move |model| Ok((variant, delivery.plan(model, exposed)))));
+    }
+    Ok(Expression::sequence(rows).then(|rows| Ok(rows.into_iter().collect())).into())
 }

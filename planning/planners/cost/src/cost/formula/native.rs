@@ -11,7 +11,7 @@ use super::{
     tuning,
 };
 use cq_cost_model::record::{ExportError, PlannerInput};
-use cq_schedule::{contract::{Observation, Pass}, symbolic::Search};
+use cq_schedule::{contract::{Observation, Pass}, symbolic::{Completed, Scope, Search}};
 use cq_schedule_graph::{Backend, CheckedProgram};
 use std::{
     any::{Any, TypeId},
@@ -962,128 +962,169 @@ impl<P: Provider> Candidate<P> {
     }
 }
 
-/// Link once and bind export -> rule schedule -> backend alternatives. The
-/// existing solver runs once per reached rule schedule, not once per packet.
-/// Plan edits precede validation; subsequent rewrites belong in the graph.
-pub fn search<'a, P: Provider>(
-    inputs: Search<'a, PlannerInput, ExportError>,
-    evidence: &'a cq_evidence::DatasetEvidence,
-    profile: Option<&'a super::Profile>,
-    space: super::Space,
-    rules: &'a Library,
-    manual: Strategy,
-    operations: &Library,
-    graph: &str,
-) -> Result<Search<'a, Candidate<P>, ExportError>> {
-    search_by::<P>(inputs, evidence, profile, space, rules, manual, operations, graph,
-        move |input, term| {
-            let (solution, plan) = term.solve(
-                &input, evidence, profile, space, P::select,
-                |env, plan| {
-                    P::validate(env, &plan)?;
-                    Ok(plan)
-                },
-            )?;
-            let frame = Frame { input, solution, checks: Rc::new(term) };
-            Ok(Search::pure((Rc::new(frame), Rc::new(plan))))
-        })
+type Plans<'a, A> = dyn for<'s> Fn(&'s PlanningContext<'_, '_>)
+    -> Result<Search<'s, A, ExportError>> + 'a;
+
+/// A linked backend with a replaceable physical plan generator. The generator
+/// sees the solved order, not pins on later graph choices or the price.
+pub struct PlanSearch<'a, P: Provider> {
+    plans: Box<Plans<'a, P::Plan>>,
+    compile: Box<dyn Fn(Rc<P::Plan>) -> Search<'static, CheckedProgram<P>, ExportError>>,
 }
 
-/// Generate policies from the actual prepared model, before any order is
-/// selected. The generator owns the policy slot; a second policy in the
-/// schedule is a conflict, not a precedence rule. Manual constraints remain
-/// in force. The generator can borrow the model, but its policies must also
-/// work on a fresh valuation if required by those constraints.
-pub fn search_orders<'a, P: Provider, A: OrderPolicy>(
-    inputs: Search<'a, PlannerInput, ExportError>,
-    evidence: &'a cq_evidence::DatasetEvidence,
-    profile: Option<&'a super::Profile>,
-    space: super::Space,
-    rules: &'a Library,
-    manual: Strategy,
-    operations: &Library,
-    graph: &str,
-    generate: impl for<'s> Fn(&'s cq_cost_model::Model<'_>, &'s Schedule)
-        -> Result<Search<'s, A, ExportError>> + 'a,
-) -> Result<Search<'a, Candidate<P>, ExportError>> {
-    let generate = Rc::new(generate);
-    search_by::<P>(inputs, evidence, profile, space, rules, manual, operations, graph,
-        move |input, term| {
-            term.check_input::<P::Plan>(&input)?;
+impl<'a, P: Provider> PlanSearch<'a, P> {
+    /// Without an explicit generator retain the provider's local selection.
+    pub fn new(operations: &Library, graph: &str) -> Result<Self> {
+        Ok(Self {
+            plans: Box::new(|env| Ok(Search::lift(P::select(env)))),
+            compile: Box::new(operations.search_backend::<P>(graph)?),
+        })
+    }
+
+    /// A family can borrow the model. Only the selected solution, checked
+    /// physical decision and implementing packet escape the search.
+    pub fn with_plans(
+        mut self,
+        generate: impl for<'s> Fn(&'s PlanningContext<'_, '_>)
+            -> Result<Search<'s, P::Plan, ExportError>> + 'a,
+    ) -> Self {
+        self.plans = Box::new(generate);
+        self
+    }
+
+    pub fn search<'b>(
+        &'b self,
+        inputs: Search<'b, PlannerInput, ExportError>,
+        evidence: &'b cq_evidence::DatasetEvidence,
+        profile: Option<&'b super::Profile>,
+        space: super::Space,
+        rules: &'b Library,
+        manual: Strategy,
+    ) -> Search<'b, Candidate<P>, ExportError> {
+        self.search_by(inputs, evidence, profile, space, rules, manual, |solver, input, term, scope| {
+            let policy = term.request::<super::schedule::OrderSearch>().and_then(|s| s.policy());
+            self.physical(solver, input, term, policy, scope)
+        })
+    }
+
+    /// Generate policies before selecting any order. Policies share initial
+    /// evidence but not exclusions or prices; revaluation reruns only the
+    /// reached policy. Two owners of the same policy slot are a conflict.
+    pub fn search_orders<'b, A: OrderPolicy>(
+        &'b self,
+        inputs: Search<'b, PlannerInput, ExportError>,
+        evidence: &'b cq_evidence::DatasetEvidence,
+        profile: Option<&'b super::Profile>,
+        space: super::Space,
+        rules: &'b Library,
+        manual: Strategy,
+        generate: impl for<'s> Fn(&'s cq_cost_model::Model<'_>, &'s Schedule)
+            -> Result<Search<'s, A, ExportError>> + 'b,
+    ) -> Search<'b, Candidate<P>, ExportError> {
+        self.search_by(inputs, evidence, profile, space, rules, manual, move |solver, input, term, scope| {
             if term.request::<super::schedule::OrderSearch>().is_some() {
-                return Err(error("conflicting order policies"));
+                return scope.run(Search::lift(Err(error("conflicting order policies"))));
             }
-            let generate = Rc::clone(&generate);
-            let term = Rc::new(term);
-            Ok(Search::scoped(move |scope| {
-                let inputs = super::Inputs::Linked(&term);
-                let problem = match super::problem(&input, evidence, profile, space, &inputs) {
-                    Ok(p) => p,
-                    Err(e) => return scope.run(Search::lift(Err(e))),
-                };
-                let mut synthesized = None;
-                let solver = match problem.prepare(&mut synthesized) {
-                    Ok(solver) => solver,
-                    Err(e) => return scope.run(Search::lift(Err(e))),
-                };
-                let policies = match generate(&solver.initial.model, &term) {
-                    Ok(tree) => tree,
-                    Err(e) => return scope.run(Search::invalid(e.0)),
-                };
-                // PolicySearch.shared_exact: the branch gets only the shared
-                // initial facts. Never feed it a sibling's exclusions or costs.
-                scope.run(policies.then(|policy| {
-                    policy.validate(&input)?;
-                    let (solution, plan) = super::lower_solution(&solver, inputs, Some(&policy), |env| {
-                        let mut plan = P::select(env)?;
-                        term.apply(&input, &mut plan)?;
-                        P::validate(env, &plan)?;
-                        Ok(plan)
-                    })?;
-                    let frame = Frame {
-                        input: Rc::clone(&input), solution, checks: Rc::clone(&term),
-                    };
-                    Ok((Rc::new(frame), Rc::new(plan)))
-                }))
+            let policies = match generate(&solver.initial.model, term) {
+                Ok(tree) => tree,
+                Err(e) => return scope.run(Search::invalid(e.0)),
+            };
+            // PolicySearch.shared_exact: never feed a policy its sibling's
+            // exclusions, charges or valuation.
+            scope.run(policies.bind(|policy| match policy.validate(input) {
+                Err(e) => Search::lift(Err(e)),
+                Ok(()) => Search::scoped(move |branch| {
+                    self.physical(solver, input, term, Some(&policy), branch)
+                }),
             }))
         })
-}
+    }
 
-fn search_by<'a, P: Provider>(
-    inputs: Search<'a, PlannerInput, ExportError>,
-    evidence: &'a cq_evidence::DatasetEvidence,
-    profile: Option<&'a super::Profile>,
-    space: super::Space,
-    rules: &'a Library,
-    manual: Strategy,
-    operations: &Library,
-    graph: &str,
-    solve: impl Fn(Rc<PlannerInput>, Schedule)
-        -> Result<Search<'a, (CheckedFrame, Rc<P::Plan>), ExportError>> + 'a,
-) -> Result<Search<'a, Candidate<P>, ExportError>> {
-    let compile = Rc::new(operations.search_backend::<P>(graph)?);
-    let solve = Rc::new(solve);
-    let manual = manual.reusable();
-    let provider = register::<P>();
-    Ok(inputs.bind(move |input| {
-        if let Err(e) = provider.check_record(&input) {
-            return Search::invalid(e.0);
-        }
-        let input = Rc::new(input);
-        let solve = Rc::clone(&solve);
-        let terms = crate::selection::candidates(
-            Rc::clone(&input), evidence, profile, space, rules, manual(),
-            move |_, term| solve(Rc::clone(&input), term),
-        );
-        let terms = match terms {
-            Ok(terms) => terms,
-            Err(e) => return Search::invalid(e.0),
-        };
-        let compile = Rc::clone(&compile);
-        terms.bind(|plans| plans).bind(move |(frame, plan)| {
-            compile(plan).then(move |packet| Ok(Candidate { frame: Rc::clone(&frame), packet }))
+    fn search_by<'b>(
+        &'b self,
+        inputs: Search<'b, PlannerInput, ExportError>,
+        evidence: &'b cq_evidence::DatasetEvidence,
+        profile: Option<&'b super::Profile>,
+        space: super::Space,
+        rules: &'b Library,
+        manual: Strategy,
+        resolve: impl for<'s> Fn(
+            &super::Solver<'_>, &Rc<PlannerInput>, &Rc<Schedule>, Scope<'s, Candidate<P>, ExportError>,
+        ) -> Completed<'s, ExportError> + 'b,
+    ) -> Search<'b, Candidate<P>, ExportError> {
+        let manual = manual.reusable();
+        let provider = register::<P>();
+        let resolve = Rc::new(resolve);
+        inputs.bind(move |input| {
+            if let Err(e) = provider.check_record(&input) {
+                return Search::invalid(e.0);
+            }
+            let input = Rc::new(input);
+            let resolve = Rc::clone(&resolve);
+            let terms = crate::selection::candidates(
+                Rc::clone(&input), evidence, profile, space, rules, manual(),
+                move |record, term| {
+                    term.check_input::<P::Plan>(record)?;
+                    let input = Rc::clone(&input);
+                    let resolve = Rc::clone(&resolve);
+                    Ok(Search::scoped(move |scope| {
+                        let term = Rc::new(term);
+                        let inputs = super::Inputs::Linked(&term);
+                        let problem = match super::problem(&input, evidence, profile, space, &inputs) {
+                            Ok(p) => p,
+                            Err(e) => return scope.run(Search::lift(Err(e))),
+                        };
+                        let mut synthesized = None;
+                        match problem.prepare(&mut synthesized) {
+                            Err(e) => scope.run(Search::lift(Err(e))),
+                            Ok(solver) => resolve(&solver, &input, &term, scope),
+                        }
+                    }))
+                },
+            );
+            match terms {
+                Ok(terms) => terms.bind(|plans| plans),
+                Err(e) => Search::invalid(e.0),
+            }
         })
-    }))
+    }
+
+    fn physical<'s>(
+        &self,
+        solver: &super::Solver<'_>,
+        input: &Rc<PlannerInput>,
+        term: &Rc<Schedule>,
+        policy: Option<&dyn OrderPolicy>,
+        scope: Scope<'s, Candidate<P>, ExportError>,
+    ) -> Completed<'s, ExportError> {
+        // The solver lends proposals only to its success continuation.
+        // Transfer the scope exactly once, either there or on setup error.
+        let mut pending = Some(scope);
+        let result = super::solve_using(solver, policy, |solution, proposals| {
+            let frame = Rc::new(Frame {
+                input: Rc::clone(input), solution, checks: Rc::clone(term),
+            });
+            let env = frame.solution.context(input, super::Inputs::Linked(term), proposals);
+            let plans = match (self.plans)(&env) {
+                Ok(plans) => plans,
+                Err(e) => Search::invalid(e.0),
+            };
+            // Backend.alternatives_exact: edits and validation apply to
+            // every reached physical plan, before branching on the graph.
+            let checked = plans.then(|mut plan| {
+                term.apply(input, &mut plan)?;
+                P::validate(&env, &plan)?;
+                Ok(Rc::new(plan))
+            });
+            let candidates = checked.bind(|plan| (self.compile)(plan)
+                .then(|packet| Ok(Candidate { frame: Rc::clone(&frame), packet })));
+            Ok(pending.take().unwrap().run(candidates))
+        });
+        match result {
+            Ok(done) => done,
+            Err(e) => pending.unwrap().run(Search::lift(Err(e))),
+        }
+    }
 }
 
 /// Link a fixed function or a producer of whole-program alternatives.

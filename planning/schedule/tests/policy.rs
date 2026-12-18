@@ -38,6 +38,22 @@ fn dependent_shared_cost_and_checked_arithmetic() {
     assert_eq!(rejected.err(), Some("bad offer"));
 }
 
+#[test]
+fn named_offers_require_a_stable_injective_label() {
+    let choices = || Alternatives::new(1).extend([2, 1]);
+    assert!(choices().named::<()>("slot".into(), |_| "same".into()).is_err());
+    let mut next = 0;
+    assert!(choices().named::<()>("slot".into(), |_| {
+        next += 1;
+        next.to_string()
+    }).is_err());
+    assert!(choices().named::<()>("".into(), ToString::to_string).is_err());
+    assert!(choices().pin(Some(3)).named::<()>("slot".into(), |_| String::new()).is_err());
+    let single = choices().pin(Some(3)).named::<()>("slot".into(), ToString::to_string).unwrap();
+    let replay = |x| Search::from(single).replay(&x);
+    assert!(matches!(replay([("slot".into(), "3".into())].into()), Err(Error::Binding(_))));
+}
+
 struct Width(usize);
 impl Residualize for Width {
     type Error = &'static str;
@@ -423,6 +439,23 @@ fn planning_correspondence() {
     let mut proof = String::from(
         "From Stdlib Require Import List.\nFrom Calculus Require Planning.\nImport ListNotations.\n",
     );
+    for (i, offers) in [vec![3, 3], vec![2, 1, 2], vec![1, 2, 3, 1]].into_iter().enumerate() {
+        let family = Alternatives::new(offers[0]).extend(offers[1..].iter().copied());
+        let space = family.named::<()>("7".into(), ToString::to_string).unwrap()
+            .constrain(Bindings::new()).unwrap();
+        let rows: Vec<_> = space.candidates().map(|b| {
+            let value = space.replay(&b).unwrap();
+            assert!(offers.contains(&value));
+            let path = b.iter().map(|(k, v)| format!("({k},{v})")).collect::<Vec<_>>().join(";");
+            format!("([{path}],{value})")
+        }).collect();
+        let mut domain = offers;
+        domain.sort_unstable();
+        domain.dedup();
+        assert_eq!(rows.len(), domain.len());
+        let xs = format!("{domain:?}").replace(',', ";");
+        writeln!(proof, "Example named_{i} : Parameters.paths (Planning.named 7 (fun x => x) (fun x => x) {xs}) = [{}]. Proof. reflexivity. Qed.", rows.join(";")).unwrap();
+    }
     let dependent = Alternatives::new(1)
         .extend([2])
         .bind(|n| Alternatives::new(10 * n).extend([10 * n + 1]))
