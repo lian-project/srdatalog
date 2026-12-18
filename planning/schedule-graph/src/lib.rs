@@ -11,8 +11,10 @@ use syn::{
 };
 
 mod graph;
+mod terms;
 use graph::Edge;
-pub use graph::{Executable, Function};
+pub use graph::{ChildGraph, Executable, Function};
+pub use terms::ValueTerm;
 
 /// Lower a validated decision, independently of the language that selected
 /// it. The context is borrowed at emission, never forwarded to graph edges.
@@ -73,6 +75,8 @@ impl<B: Backend> CheckedProgram<B> {
 /// provide a scoped environment for specializing deterministic passes. Its
 /// final accounting must succeed before any specialized graph can escape.
 pub trait Host: 'static {
+    /// Additional statement keywords unavailable as words or package names.
+    const RESERVED: &'static [&'static str] = &[];
     type Error: From<syn::Error> + std::fmt::Display + 'static;
     type Facts: 'static;
     type Extension: 'static;
@@ -99,6 +103,7 @@ type Elaborator<H, T> = Box<dyn Fn(Names<'_, H>, TokenStream) -> Result<T, <H as
 enum Definition<H: Host> {
     Constant(Box<dyn Any>, &'static str),
     Constructor(Box<dyn Any>, &'static str),
+    GraphValue(Box<dyn Any>, &'static str),
     Transform(Elaborator<H, Edge<H>>),
     Extension(H::Extension),
 }
@@ -131,9 +136,9 @@ impl<H: Host> Library<H> {
     pub fn extension(&self, name: &str) -> syn::Result<Option<&H::Extension>> {
         match self.0.get(name) {
             Some(Definition::Extension(def)) => Ok(Some(def)),
-            Some(Definition::Constant(..) | Definition::Constructor(..)) => {
-                Err(error(format!("`{name}` is a value, not a statement")))
-            }
+            Some(
+                Definition::Constant(..) | Definition::Constructor(..) | Definition::GraphValue(..),
+            ) => Err(error(format!("`{name}` is a value, not a statement"))),
             Some(Definition::Transform(_)) => {
                 Err(error(format!("`{name}` requires a pipeline or function")))
             }
@@ -162,25 +167,14 @@ impl<H: Host> Library<H> {
         )
     }
 
-    /// Register a typed value constructor. Its argument grammar belongs to
-    /// the package, and bare names in it resolve relative to the constructor.
-    pub fn constructor<T: 'static>(
-        &mut self,
-        name: &str,
-        f: impl Fn(Names<'_, H>, TokenStream) -> Result<T, H::Error> + 'static,
-    ) -> Result<(), H::Error> {
-        // Erase the elaborator, not its output: check T before running package code.
-        let make: Elaborator<H, T> = Box::new(f);
-        self.register(
-            name,
-            Definition::Constructor(Box::new(make), std::any::type_name::<T>()),
-        )
+    fn reserved(name: &str) -> bool {
+        matches!(name, "match" | "fn" | "true" | "false") || H::RESERVED.contains(&name)
     }
 
     fn register(&mut self, name: &str, word: Definition<H>) -> Result<(), H::Error> {
         use std::collections::btree_map::Entry;
         identifier(name)?;
-        if matches!(name, "match" | "fn") {
+        if Self::reserved(name) {
             return Err(error(format!("`{name}` is reserved")));
         }
         match self.0.entry(name.to_owned()) {
@@ -197,7 +191,7 @@ impl<H: Host> Library<H> {
     pub fn install(&mut self, prefix: &str, package: Self) -> Result<(), H::Error> {
         if !prefix.is_empty() {
             identifier(prefix)?;
-            if matches!(prefix, "match" | "fn") {
+            if Self::reserved(prefix) {
                 return Err(error(format!("`{prefix}` is a reserved namespace")));
             }
         }
@@ -217,6 +211,7 @@ impl<H: Host> Library<H> {
         Ok(())
     }
 }
+
 pub fn identifier(name: &str) -> syn::Result<()> {
     let ident = Ident::parse_any.parse_str(name)?;
     if ident != name {
@@ -241,29 +236,6 @@ pub struct Names<'a, H: Host = ()> {
     library: &'a Library<H>,
     namespace: &'a str,
     parameters: &'a Parameters,
-}
-
-/// One unevaluated `path` or `path(tokens)` in a package argument grammar.
-/// Parse the entire outer syntax before invoking any of the constructors.
-pub struct ValueTerm {
-    span: proc_macro2::Span,
-    name: String,
-    args: Option<TokenStream>,
-}
-
-impl syn::parse::Parse for ValueTerm {
-    fn parse(p: ParseStream) -> syn::Result<Self> {
-        let span = p.span();
-        let name = qualified(p)?;
-        let args = if p.peek(syn::token::Paren) {
-            let inner;
-            syn::parenthesized!(inner in p);
-            Some(inner.parse()?)
-        } else {
-            None
-        };
-        Ok(Self { span, name, args })
-    }
 }
 
 pub struct Parameter {
@@ -421,13 +393,6 @@ impl<'a, H: Host> Names<'a, H> {
         Ok((|p: ParseStream| self.resolve::<T>(p)).parse2(args)?)
     }
 
-    /// Evaluate exactly one `path` or `path(tokens)` as an owned value.
-    /// Constants are cloned. Constructors receive the unparsed inner tokens
-    /// and inherit the enclosing parameters, but use their own namespace.
-    pub fn evaluate<T: Clone + 'static>(self, args: TokenStream) -> Result<T, H::Error> {
-        self.evaluate_term(syn::parse2(args)?)
-    }
-
     /// Elaborate `key => value, ...` as a total map on the supplied finite
     /// domain. Equality is on evaluated keys, never spellings. Results are
     /// returned in domain order, independent of the order of the entries.
@@ -463,24 +428,5 @@ impl<'a, H: Host> Names<'a, H> {
         }
         // N distinct, in-domain entries cover all N slots.
         Ok(values.map(|v| v.expect("total table")))
-    }
-
-    /// Use the same typed lookup for a term embedded in a larger expression.
-    pub fn evaluate_term<T: Clone + 'static>(self, term: ValueTerm) -> Result<T, H::Error> {
-        let ValueTerm { span, name, args } = term;
-        let name = self.qualify(name);
-        let Some(args) = args else {
-            return Ok(self.constant::<T>(&name, span)?.clone());
-        };
-        match self.library.0.get(&name) {
-            Some(Definition::Constructor(make, sort)) => {
-                let make = make
-                    .downcast_ref::<Elaborator<H, T>>()
-                    .ok_or_else(|| wrong_type::<T>(span, &name, sort))?;
-                make(self.library.names(&name, self.parameters), args)
-            }
-            Some(_) => Err(syn::Error::new(span, format!("`{name}` is not a constructor")).into()),
-            None => Err(syn::Error::new(span, format!("unknown constructor `{name}`")).into()),
-        }
     }
 }

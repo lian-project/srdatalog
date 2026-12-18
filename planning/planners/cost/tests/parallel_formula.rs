@@ -244,7 +244,7 @@ fn application_printers_replay_a_shared_policy_and_one_rule_override() {
 
     let (_, input, evidence) = input(None);
     let library = Library::standard().unwrap();
-    let planned = library.compile(&input, "chunks_per_worker(3); rule(Small) { grain_size(8); }")
+    let planned = library.compile(&input, "require chunks_per_worker == 3; rule(Small) { require grain_size == 8; }")
         .unwrap().plan(&input, &evidence, None, Default::default()).unwrap();
 
     // This application retains its own choice of which scans to tile.
@@ -351,7 +351,7 @@ fn joint_scan_search_can_prefer_a_locally_losing_offer_and_replay_the_checked_pa
     let planner = scan_planner(|id| Some(format!("scan_{id}")));
     let search = |export| planner.search(
         Search::pure(export), &evidence, None, Default::default(), &rules,
-        rules.strategy("rule(Small) { chunks_per_worker(3); }").unwrap(),
+        rules.strategy("rule(Small) { require chunks_per_worker == 3; }").unwrap(),
     );
     let mut matching = 0;
     let (receipt, selected) = search(input.clone()).select(&Bindings::new(), |candidate| {
@@ -406,7 +406,7 @@ fn unpriced_offers_are_searchable_only_on_exposed_unpinned_scans() {
     let scans = &selected.plan().variants;
     assert_eq!(scans[&0].grain_size, 64);
     assert_eq!(scans[&1].cost, None);
-    let pinned = "rule(Large) { grain_size(11); chunks_per_worker(2); sequential_threshold(0); }";
+    let pinned = "rule(Large) { require grain_size == 11; require chunks_per_worker == 2; require sequential_threshold == 0; }";
     let fixed = search(pinned).replay(&Bindings::new()).unwrap();
     let scan = &fixed.plan().variants[&1];
     assert_eq!((scan.grain_size, scan.chunks_per_worker, scan.sequential_threshold), (11, 2, 0));
@@ -424,7 +424,7 @@ fn invalid_offers_are_rejected_even_without_a_price_or_with_a_pin() {
         library.offer::<ParallelScan>(move |_, _| {
             Ok(vec![ScanSettings { grain_size, chunks_per_worker, sequential_threshold: 0 }])
         });
-        let pins = "chunks_per_worker(2); grain_size(11);";
+        let pins = "require chunks_per_worker == 2; require grain_size == 11;";
         let schedule = library.compile(&input, pins).unwrap();
         assert!(schedule.plan(&input, &evidence, None, Default::default()).is_err());
         let search = planner.search(
@@ -481,7 +481,7 @@ fn scan_choice_tracks_target_cost_and_one_manual_pin_survives_replay() {
         assert!(tune(0, None, Some(0)).is_err());
         let tuned = tune(0, Some(8), Some(3)).unwrap();
         let lib = formula::schedule::Library::standard().unwrap();
-        let policy = lib.compile(&input, "rule(Small) { grain_size(8); chunks_per_worker(3); }").unwrap();
+        let policy = lib.compile(&input, "rule(Small) { require grain_size == 8; require chunks_per_worker == 3; }").unwrap();
         let scheduled = policy.plan(&input, &evidence, None, Default::default()).unwrap();
         let fused = policy.plan_with(&input, &evidence, None, Default::default(),
             |env| replacement.compose(env)).unwrap();
@@ -490,13 +490,13 @@ fn scan_choice_tracks_target_cost_and_one_manual_pin_survives_replay() {
         assert_eq!(scheduled.pipeline_hash, tuned.pipeline_hash);
         let mut custom = formula::schedule::Library::standard().unwrap();
         custom.constant("workers", 3usize).unwrap();
-        custom.constructor("twice", |names, args| Ok(names.evaluate::<usize>(args)? * 2)).unwrap();
+        custom.constructor("twice", |(n,): (usize,)| Ok(n * 2)).unwrap();
         custom.constant("four", 4usize).unwrap();
-        let expr = "rule(Small) { grain_size(twice(four)); chunks_per_worker(workers); }";
+        let expr = "rule(Small) { require grain_size == twice(four); require chunks_per_worker == workers; }";
         let composed = custom.compile(&input, expr).unwrap()
             .plan(&input, &evidence, None, Default::default()).unwrap();
         assert_eq!(composed.pipeline, tuned.pipeline);
-        assert!(lib.compile(&input, "rule(Small) { chunks_per_worker(2); chunks_per_worker(3); }").is_err());
+        assert!(lib.compile(&input, "rule(Small) { require chunks_per_worker == 2; require chunks_per_worker == 3; }").is_err());
         let saved = formula::native::schedule(&input, &scheduled).unwrap();
         let (compiler, strategy) = formula::native::parse(input.configuration.target, &saved).unwrap();
         let pins = Default::default();

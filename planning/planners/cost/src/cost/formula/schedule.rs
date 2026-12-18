@@ -45,17 +45,24 @@ type Predicate = dyn Fn(&Rules<'_>, &Origin) -> Result<bool>;
 type Constraint = dyn Fn(&Rules<'_>, &Scope, &mut Decisions) -> Result<()>;
 type Elaborate = dyn Fn(&PlannerInput, Rc<[usize]>, &mut Decisions) -> Result<Edit>;
 type ParseRule = dyn Fn(Names<'_>, TokenStream) -> Result<Statement>;
-use cq_schedule_graph::{Host, Parameters, cases, identifier, parameters, qualified};
+type ParseEquality = dyn Fn(Names<'_>, ParseStream) -> Result<Statement>;
+use cq_schedule_graph::{Host, Parameters, ValueTerm, cases, identifier, parameters, qualified};
 
 /// The graph language knows nothing about Datalog constraints. This adapter
 /// owns their accounting and supplies the additional statement forms.
 pub struct Datalog;
-#[doc(hidden)]
-pub enum Definition {
+/// Only the typed registration methods construct a property parser.
+pub struct Definition(Word);
+
+enum Word {
     Rule(Box<ParseRule>),
-    Property(Option<Box<ParseRule>>, Statement),
+    Property {
+        equality: Option<Box<ParseEquality>>,
+        original: Option<Statement>,
+    },
 }
 impl Host for Datalog {
+    const RESERVED: &'static [&'static str] = &["require"];
     type Facts = Decisions;
     type Extension = Definition;
     type Error = ExportError;
@@ -567,6 +574,42 @@ fn bind_with<T>(
     ))
 }
 
+impl Statement {
+    fn check_assertion(&self) -> Result<()> {
+        if matches!(self.0, Operation::Leaf(Action::Assert(_))) {
+            Ok(())
+        } else {
+            Err(error("a property must produce a constraint"))
+        }
+    }
+}
+
+fn property_index<K: syn::parse::Parse>(p: ParseStream) -> syn::Result<K> {
+    let key;
+    syn::parenthesized!(key in p);
+    let index = key.parse()?;
+    if !key.is_empty() {
+        return Err(key.error("expected one property index"));
+    }
+    Ok(index)
+}
+
+fn reference_list<A: syn::parse::Parse>(p: ParseStream) -> syn::Result<Vec<A>> {
+    p.parse::<Token![==]>()?;
+    let list;
+    syn::bracketed!(list in p);
+    let items = list.parse_terminated(A::parse, Token![,])?;
+    p.parse::<Token![;]>()?;
+    Ok(items.into_iter().collect())
+}
+
+fn equality_rhs(p: ParseStream) -> syn::Result<ValueTerm> {
+    p.parse::<Token![==]>()?;
+    let term = p.parse()?;
+    p.parse::<Token![;]>()?;
+    Ok(term)
+}
+
 fn arguments(p: ParseStream) -> syn::Result<TokenStream> {
     if p.peek(syn::token::Paren) {
         let inner;
@@ -579,9 +622,9 @@ fn arguments(p: ParseStream) -> syn::Result<TokenStream> {
 
 /// Resolve a registered input projection in the calling package's namespace.
 pub fn projection(names: Names<'_>, args: TokenStream) -> Result<Statement> {
-    match names.extension(args)? {
-        Definition::Property(_, projection) => Ok(projection.clone()),
-        Definition::Rule(_) => Err(error("expected a property with an input projection")),
+    match &names.extension(args)?.0 {
+        Word::Property { original: Some(projection), .. } => Ok(projection.clone()),
+        _ => Err(error("expected a property with an input projection")),
     }
 }
 type Arms = Vec<(String, Program)>;
@@ -668,27 +711,78 @@ impl Library {
         name: &str,
         make: impl Fn(Names<'_>, TokenStream) -> Result<Statement> + 'static,
     ) -> Result<()> {
-        self.0.extend(name, Definition::Rule(Box::new(make)))
+        self.0.extend(name, Definition(Word::Rule(Box::new(make))))
     }
 
-    /// Register a property with an optional literal syntax and a projection
-    /// on the original input. Both forms contribute ordinary constraints.
-    pub fn property(
+    /// `require name == term;` checks the RHS at the property's value type.
+    /// Only constraints, never edits or selectors, can implement an equality.
+    pub fn property<T: Clone + 'static>(
         &mut self,
         name: &str,
-        literal: Option<fn(Names<'_>, TokenStream) -> Result<Statement>>,
-        original: Statement,
+        original: Option<Statement>,
+        bind: impl Fn(T) -> Result<Statement> + 'static,
     ) -> Result<()> {
-        if !matches!(original.0, Operation::Leaf(Action::Assert(_))) {
-            return Err(error("a projection must produce a constraint"));
+        self.register_property(name, original, Some(Box::new(move |names, p| {
+            bind(names.evaluate_term(equality_rhs(p)?)?)
+        })))
+    }
+
+    /// The key denotes a source coordinate, not a value in the package.
+    pub fn indexed_property<K: syn::parse::Parse, T: Clone + 'static>(
+        &mut self,
+        name: &str,
+        bind: impl Fn(K, T) -> Result<Statement> + 'static,
+    ) -> Result<()> {
+        self.register_property(name, None, Some(Box::new(move |names, p| {
+            bind(property_index(p)?, names.evaluate_term(equality_rhs(p)?)?)
+        })))
+    }
+
+    /// Ordered source references are resolved in the selected rule, not
+    /// by lexical lookup of constants. The package supplies the atom type.
+    pub fn list_property<A: syn::parse::Parse>(
+        &mut self,
+        name: &str,
+        original: Option<Statement>,
+        bind: impl Fn(Vec<A>) -> Result<Statement> + 'static,
+    ) -> Result<()> {
+        self.register_property(name, original, Some(Box::new(move |_, p| {
+            bind(reference_list(p)?)
+        })))
+    }
+
+    pub fn projection(&mut self, name: &str, original: Statement) -> Result<()> {
+        self.register_property(name, Some(original), None)
+    }
+
+    fn register_property(
+        &mut self,
+        name: &str,
+        original: Option<Statement>,
+        equality: Option<Box<ParseEquality>>,
+    ) -> Result<()> {
+        if let Some(projection) = &original {
+            projection.check_assertion()?;
         }
-        self.0.extend(
-            name,
-            Definition::Property(
-                literal.map(|parse| Box::new(parse) as Box<ParseRule>),
-                original,
-            ),
-        )
+        self.0.extend(name, Definition(Word::Property { equality, original }))
+    }
+
+    fn requirement(&self, p: ParseStream, scope: &Parameters) -> syn::Result<Statement> {
+        let span = p.span();
+        let property = qualified(p)?;
+        let Some(Definition(Word::Property { equality: Some(parse), .. })) =
+            self.0.extension(&property)?
+        else {
+            return Err(syn::Error::new(
+                span, format!("expected a property accepting equality, found `{property}`"),
+            ));
+        };
+        // A requirement elaborates to a scoped assertion, never a generator.
+        // bind_with intersects these assertions before specializing any edit.
+        let op = parse(self.names(&property, scope), p)
+            .map_err(|e| syn::Error::new(span, format!("{property}: {e}")))?;
+        op.check_assertion().map_err(|e| syn::Error::new(span, e))?;
+        Ok(op)
     }
 
     /// Add candidates for a live compiler coordinate. The owner still
@@ -914,12 +1008,16 @@ impl Library {
                 }));
                 continue;
             }
+            if name == "require" {
+                let op = self.requirement(p, scope)?;
+                children.push(Expression::generate(move || Ok(Derivation::leaf(op.clone()))));
+                continue;
+            }
             let make = match self.0.extension(&name)? {
-                Some(Definition::Rule(make) | Definition::Property(Some(make), _)) => make,
-                Some(Definition::Property(None, _)) => {
+                Some(Definition(Word::Rule(make))) => make,
+                Some(Definition(Word::Property { .. })) => {
                     return Err(syn::Error::new(
-                        span,
-                        format!("`{name}` has no literal syntax"),
+                        span, format!("`{name}` is a property, not a statement; use `require` or `original`"),
                     ));
                 }
                 None => {

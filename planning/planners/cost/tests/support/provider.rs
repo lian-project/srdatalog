@@ -140,7 +140,7 @@ fn private_record_identity_and_post_edit_limits_survive_the_solver_projection() 
     let run = |version, capacity, mode| {
         let record = Snapshot { query: input.clone(), version, capacity };
         let plans = planner.search(Search::pure(record), &facts, None, Default::default(),
-            &rules, rules.strategy("join_order(R,S);").unwrap());
+            &rules, rules.strategy("require join_order == [R,S];").unwrap());
         policy::plan_with_receipt(plans.constrain(Default::default()), mode,
             |p| Ok(p.recording().version == version),
             |p| { assert!(capacity >= 2); Ok(p.program().0.len()) },
@@ -258,7 +258,7 @@ fn direct_order_search_shares_the_model_and_prices_only_checked_cursors() {
     // must run again on the revaluation; both packets must obey the pin.
     let original = input.holes[0].occurrences.iter()
         .min_by_key(|o| o.vo_steps.iter().min()).unwrap().source_path[0];
-    let pin = ["join_order(S, R);", "join_order(R, S);"][original];
+    let pin = ["require join_order == [S, R];", "require join_order == [R, S];"][original];
     let (_, _, visits, priced) = run(both(), pin, 128 + original as u8, false).unwrap();
     assert_eq!((visits[original], visits[1 - original]), (2, 1));
     assert_eq!((priced[original], priced[1 - original]), (0, 2));
@@ -348,7 +348,7 @@ fn physical_search_validates_every_reached_private_plan_before_pricing() {
             Ok(variants.into())
         });
     let run = || planner.search(Search::pure(input.clone()), &facts, None, Default::default(),
-        &rules, rules.strategy("join_order(R, S);").unwrap());
+        &rules, rules.strategy("require join_order == [R, S];").unwrap());
     let mut priced = Vec::new();
     let error = run().select(&Default::default(), |candidate| {
         priced.push(candidate.plan().clone());
@@ -369,8 +369,8 @@ fn private_goal_packet_price_and_output_survive_joint_search_and_replay() {
     let input = program(&facts);
     let rules = packages::core().unwrap();
     let search = "drive <- {left, right}; match drive {
-        left => { join_order(R, S); }
-        right => { join_order(S, R); }
+        left => { require join_order == [R, S]; }
+        right => { require join_order == [S, R]; }
     }";
     let run = |mode: Mode, source: &str, first: u8, reverse: bool| {
         let (compiler, manual) = native::parse_with(
@@ -434,7 +434,7 @@ fn private_goal_packet_price_and_output_survive_joint_search_and_replay() {
         }
         std::fs::write(file, proof).unwrap();
     }
-    assert_eq!(run(auto(), "join_order(R, S);", 129, false).unwrap().0, left);
+    assert_eq!(run(auto(), "require join_order == [R, S];", 129, false).unwrap().0, left);
     let error = run(auto(), search, 129, true).err().unwrap();
     assert!(error.to_string().contains("cursor order changed"), "{error}");
     assert!(native::parse_with(native::register::<Cursor>(),

@@ -127,7 +127,7 @@ fn main() -> Result<()> {
     let guided = run(valuation_policy::guide(), [1,0], false)?;
     assert_eq!(guided.pipeline, right.pipeline);
     assert_eq!(run("lab::start(0);", [0,1], false)?.pipeline, left.pipeline);
-    assert_eq!(run("lab::start(1); join_order(Edge@0,Edge@1);", [0,1], false)?.pipeline, left.pipeline);
+    assert_eq!(run("lab::start(1); require join_order == [Edge@0,Edge@1];", [0,1], false)?.pipeline, left.pipeline);
     assert!(plan("lab::start(2);").is_err());
     assert!(plan("lab::start(1); lab::reuse(0);").is_err());
     use cq_cost::selection::{Planner, Mode};
@@ -144,7 +144,7 @@ fn main() -> Result<()> {
         Mode::Replay(receipt), |env| env.standard(), |_| Ok(true),
         |_| -> Result<bool> { panic!("replay repriced") }).unwrap();
     assert_eq!(again.pipeline, best.pipeline);
-    let pinned = run("lab::reuse(0); join_order(Edge@0,Edge@1);", [0,1], false)?;
+    let pinned = run("lab::reuse(0); require join_order == [Edge@0,Edge@1];", [0,1], false)?;
     assert_eq!(pinned.pipeline, left.pipeline);
     for (name, production) in [("left", left), ("right", right)] {
         let text = formula::native::schedule(&input, &production)?;

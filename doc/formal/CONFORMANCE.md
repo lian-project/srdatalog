@@ -564,17 +564,56 @@ The [EDSL](../pipeline.md#identifier-meanings) resolves lexical names before
 checking operation-specific premises. A dynamic use (such as a particular
 keyed read) must also pass the arrow's own checks.
 
-[ValueTerms](proofs/calculus/ValueTerms.v) extends lookup to `path` and
-`path(tokens)`. `Names::evaluate` and the embedded `ValueTerm` path
-through `Names::evaluate_term` resolve the path relative to the
-consumer, reject a wrong result type before dispatch (`wrong_sort`),
-and supply the constructor's namespace and inherited parameters to the
-callback. `substitute_argument` permits replacing a term by an equal
-denotation at any position in a decision. `denote_relinked` and
-`decision_relinked` require preserved bindings and callbacks that commute
-with transport of namespaces and argument tokens. `decision_exact` assumes
-the intersection law. These are not proofs of `syn`, Rust downcasts,
-determinism of callbacks or the package-specific argument grammars.
+[ValueTerms](proofs/calculus/ValueTerms.v) models the parsed value tree
+shared by `Names::evaluate::<T>` and `Names::evaluate_term::<T>`:
+a Boolean or unsigned literal, a constant path, or a constructor path
+applied to zero or more value trees. A binding has one nominal result
+sort. A constructor additionally declares an ordered list of input sorts
+and a partial function from their typed tuple to that result. A bare
+constant and a nullary call are distinct. The host supplies literal
+classes and bounds; for Rust unsigned types (`u8`, `u16`, `u32`, `u64`,
+`u128`, `usize`) a literal must fit and any suffix must match the expected
+type (`unsigned_exact`). No equality on arbitrary argument values is needed.
+
+`evaluation_exact` equates successful evaluation with a derivation of the
+typed value and its arguments. Each argument starts in the **constructor's**
+package, not the caller's; an explicit qualifier changes the binding and
+hence the scope for its own children. `type_sound` and `ill_typed` connect
+evaluation to static typing. `wrong_sort`, `wrong_form` and `wrong_arity`
+exclude a mismatched result, misuse of a constant or constructor, and too
+few or too many arguments. A well-typed builder may still reject its tuple.
+`denote_relinked` and `decision_relinked` traverse all qualifiers and
+require preserved bindings, including the builders. `substitute_argument`
+permits equal denotations at any position in a decision; `decision_exact`
+assumes the intersection law.
+
+A statement `require expansion_strategy == resume_passes(3);` looks up
+the property first. Its sort and package supply the expectation and
+lexical scope for the right side. For one resolved property `P`, selected
+versions `S` and right side `t`, `check_exact` gives the following condition
+on a plan `a`:
+
+```text
+∃ v. evaluates(package(P), t, sort(P), v)
+     ∧ ∀ s ∈ S. observe(P, s, a) = Some(v)
+```
+
+`wrong_rhs` and `rejected_clause` distinguish a binding error from an
+unsatisfied predicate. `conjunction` requires **all** statements on the
+same plan. `missing_observation` rules out absent values; `scoped_conflict`
+excludes unequal pins on the same property when their selections overlap.
+This model starts after selection and subject resolution. `indexed_property`
+takes a source reference as the index in `require size_ratio(R) == 4;`.
+`list_property` resolves the source references in `require join_order == [R, S];`
+per rule (§15); they are not constructor arguments. The separate `name[graph]`
+form embeds a graph, not a value tree. Neither source resolution nor graph
+parsing is proved by `ValueTerms`. Rust accepts a bounded fragment (tuple
+arities 0–12 and at most 64 argument levels). The
+[implementation](../../planning/schedule-graph/src/terms.rs) links the
+entire tree before invoking builders, whereas `denote` is a partial function
+without effects. They need not report errors in the same order.
+The model is not extracted Rust and
+does not certify `syn`, downcasts, host type registrations or builder purity.
 
 `table_total` applies after evaluating keys and values. `Names::table`
 checks the entry count, resolves keys against the supplied finite domain
@@ -623,7 +662,7 @@ Correspondence with the [Rust interpreter](../../planning/planners/cost/src/cost
   not identification of their domains. A provider can check a partial
   projection before lowering. `check_rules` checks **every** observation
   after edits, rejecting missing observations. The package owes agreement
-  between `selected` and `reported`, and parsing of its printed values.
+  between `selected` and `reported`, and evaluation of its printed values.
   `application_rule_property_is_checked_printed_and_replayed` and the
   parallel and GPU integration tests exercise this boundary, not a general
   proof of those laws.
@@ -865,11 +904,20 @@ requires separate proofs of implementation and the remaining constraints.
 For example, a rule version pairs a source rule with an optional delta
 occurrence. A seed has none. After resolving a name to occurrence `i`
 within the rule, `delta_spec` and `delta_focus` say that a focused
-`join_order(...)` requires equality with the list of first reads of
+`require join_order == [R, S];` requires equality with the list of first reads of
 reorderable positive atoms only when this version has delta `i`.
 `delta_need_not_be_first` shows that a later read is consistent with the
 focus. `join_order_independent` makes the constraint insensitive to plan
 changes preserving that list. Neither result grants implementability.
+
+A requirement can also guide **candidate construction**. For example, a
+requested strategy can produce a plan absent from automatic proposals.
+`ValueTerms.candidates_exact` considers automatic proposals together with
+any finite list constructed from the requirements. Given successful binding
+and an exact implementation check, a plan survives precisely when it is
+in either list, implements the goal and satisfies every scoped equality.
+The lists need not exhaust the legal plans. This is not a claim that Rust
+enumerates two lists or that supplying a value makes it implementable.
 
 **Validation and search.** Given separate Boolean checks deciding the
 implementation judgment and the constraint, `validation_exact` checks a

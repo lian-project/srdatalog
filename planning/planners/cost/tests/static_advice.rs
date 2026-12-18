@@ -149,13 +149,13 @@ fn schedule_restrictions_compose_and_checked_search_replays() {
     assert!(library.define("rule", |_, _| Ok(Statement::focus(|_| false))).is_err());
     let parse = |s| library.parse(s).unwrap();
     for invalid in [
-        "rule(Missing) { execution_model(push); }",
+        "rule(Missing) { require execution_model == push; }",
         "recursive { original(valuation); }",
         "rule(Seed) { delta(Reach@0) { original(valuation); } }",
-        "execution_model(push); rule(Seed) { execution_model(pull); }",
-        "rule(0);", "execution_model(push) { original(valuation); }", "unknown;",
-        "rule(Seed) { recursion(sweep); }", "grain_size(8);", "original(rule);",
-        "original(valuation,join_order);", "original(execution_model); execution_model(push);",
+        "require execution_model == push; rule(Seed) { require execution_model == pull; }",
+        "rule(0);", "require execution_model == push { original(valuation); }", "unknown;",
+        "rule(Seed) { require recursion == sweep; }", "require grain_size == 8;", "original(rule);",
+        "original(valuation,join_order);", "original(execution_model); require execution_model == push;",
     ] {
         assert!(library.compile(&input, invalid).is_err(), "{invalid}");
     }
@@ -165,14 +165,14 @@ fn schedule_restrictions_compose_and_checked_search_replays() {
     let saved = formula::native::schedule(&input, &auto).unwrap();
     let replay = |text: &str| library.compile(&input, text)?.plan(&input, &facts, None, Default::default());
     assert_eq!(replay(&saved).unwrap().pipeline, auto.pipeline);
-    let use_recorded = replay("rule(Seed) { join_order(R, S); execution_model(push); }").unwrap();
+    let use_recorded = replay("rule(Seed) { require join_order == [R, S]; require execution_model == push; }").unwrap();
     assert_eq!(use_recorded.report.holes[0].candidates[use_recorded.report.holes[0].selected].plan.order, [0, 1]);
     assert_eq!(use_recorded.serial[&0].execution_model, ExecutionModel::Push);
-    assert_eq!(replay("rule(Seed) { join_order(S, R); }").unwrap().pipeline, auto.pipeline);
+    assert_eq!(replay("rule(Seed) { require join_order == [S, R]; }").unwrap().pipeline, auto.pipeline);
     for invalid in [
-        "join_order();", "join_order(R, R);", "join_order(R, S@0);",
-        "join_order(R);", "join_order(Unknown, S);", "join_order(R,S); join_order(S,R);",
-        "original(valuation); join_order(S,R);", "join_order(S,R); original(join_order);",
+        "require join_order == [];", "require join_order == [R, R];", "require join_order == [R, S@0];",
+        "require join_order == [R];", "require join_order == [Unknown, S];", "require join_order == [R,S]; require join_order == [S,R];",
+        "original(valuation); require join_order == [S,R];", "require join_order == [S,R]; original(join_order);",
     ] {
         assert!(replay(invalid).is_err(), "unexpectedly accepted {invalid}");
     }
@@ -181,7 +181,7 @@ fn schedule_restrictions_compose_and_checked_search_replays() {
     assert_eq!(projected.serial[&0].execution_model, ExecutionModel::Pull);
     assert_eq!(projected.tuning.join_orders[&0], [0, 1]);
     let order = parse("rule(Seed) { original(valuation); }");
-    let push = parse("from_zero { execution_model(push); }");
+    let push = parse("from_zero { require execution_model == push; }");
     let combined = schedule::sequence(vec![push, order.clone()]);
     let alternatives = [order, combined];
     let (proof, chosen) = schedule::search(&input, &facts, None, Default::default(), alternatives, |f| {
@@ -189,7 +189,7 @@ fn schedule_restrictions_compose_and_checked_search_replays() {
     }).unwrap().unwrap();
     let policy = schedule::check(&input, &proof).unwrap();
     let replay = policy.plan(&input, &facts, None, Default::default()).unwrap();
-    let manual = library.compile(&input, "seed { original(valuation); execution_model(push); }").unwrap()
+    let manual = library.compile(&input, "seed { original(valuation); require execution_model == push; }").unwrap()
         .plan(&input, &facts, None, Default::default()).unwrap();
     assert_eq!(chosen.pipeline, replay.pipeline);
     assert_eq!(chosen.pipeline, manual.pipeline);
@@ -208,18 +208,18 @@ fn schedule_package_linking_is_atomic_and_cannot_rebind_an_export() {
     let facts = evidence(&files);
     let input = program(&facts);
     let mut lib = packages::core().unwrap();
-    assert!(lib.parse("execution_model(push);").is_err());
+    assert!(lib.parse("require execution_model == push;").is_err());
     lib.install("cpu", packages::serial().unwrap()).unwrap();
     let mut conflict = packages::serial().unwrap();
     conflict.define("before", |_, _| Ok(Statement::focus(|_| true))).unwrap();
     assert!(lib.install("cpu", conflict).is_err());
     assert!(lib.parse("cpu::before { original(join_order); }").is_err());
-    assert!(lib.compile(&input, "original(cpu::execution_model); cpu::execution_model(push);").is_err());
+    assert!(lib.compile(&input, "original(cpu::execution_model); require cpu::execution_model == push;").is_err());
     assert!(lib.install("match", packages::serial().unwrap()).is_err());
     assert!(lib.install("bad::namespace", packages::serial().unwrap()).is_err());
-    assert!(lib.parse("cpu::execution_model(null);").is_err());
-    let closed = lib.compile(&input, "seed { cpu::execution_model(push); }").unwrap();
-    let stock = Library::standard().unwrap().compile(&input, "seed { execution_model(push); }").unwrap();
+    assert!(lib.parse("require cpu::execution_model == null;").is_err());
+    let closed = lib.compile(&input, "seed { require cpu::execution_model == push; }").unwrap();
+    let stock = Library::standard().unwrap().compile(&input, "seed { require execution_model == push; }").unwrap();
     let plan = |p: &cost::formula::schedule::Schedule| p.plan(&input, &facts, None, Default::default()).unwrap();
     assert_eq!(plan(&closed).pipeline, plan(&stock).pipeline);
     // An unqualified argument resolves with its operator, never by
@@ -230,15 +230,15 @@ fn schedule_package_linking_is_atomic_and_cannot_rebind_an_export() {
     alt.constant("sort", ExecutionModel::Push).unwrap();
     alt.constant("push", 1_u32).unwrap();
     lib.install("lab", alt).unwrap();
-    let aliased = lib.compile(&input, "cpu::execution_model(lab::sort);").unwrap();
+    let aliased = lib.compile(&input, "require cpu::execution_model == lab::sort;").unwrap();
     assert_eq!(plan(&aliased).pipeline, plan(&stock).pipeline);
-    assert_eq!(plan(&lib.compile(&input, "cpu::execution_model(push);").unwrap()).pipeline,
+    assert_eq!(plan(&lib.compile(&input, "require cpu::execution_model == push;").unwrap()).pipeline,
         plan(&stock).pipeline);
     for invalid in [
-        "cpu::execution_model(lab::push);", "cpu::execution_model(sort);",
-        "cpu::execution_model(cpu::execution_model);", "cpu::execution_model(push, pull);",
+        "require cpu::execution_model == lab::push;", "require cpu::execution_model == sort;",
+        "require cpu::execution_model == cpu::execution_model;", "require cpu::execution_model == push, pull;",
         "cpu::push;", "lab::sort;", "original(cpu::push);",
-        "mode <- {valid, other}; match mode { valid => {} other => { cpu::execution_model(lab::push); } }",
+        "mode <- {valid, other}; match mode { valid => {} other => { require cpu::execution_model == lab::push; } }",
     ] {
         assert!(lib.strategy(invalid).is_err(), "{invalid}");
     }
@@ -301,7 +301,7 @@ fn schedule_graph_moves_each_owner_once_and_emits_a_typed_backend_artifact() {
     assert_eq!(index.0, [1,0]);
     // Unlike the solver-only valuation, CPU delivery cannot be witnessed
     // by an unrelated private index. It must not disappear after lowering.
-    let physical = lib.parse("execution_model(push);").unwrap();
+    let physical = lib.parse("require execution_model == push;").unwrap();
     let wrong = lib.backend::<Variants, Index>(&input, &physical, goal, valid).unwrap();
     let rejected = wrong.plan_with(&input, &facts, None, Default::default(), |_| Ok(Variants(vec![0])));
     assert!(rejected.err().unwrap().0.contains("CodegenPlan"));
@@ -354,8 +354,8 @@ fn finite_parameters_are_lexical_and_matches_are_total() {
         assert!(lib.strategy(invalid).is_err(), "{invalid}");
     }
     let shared = lib.strategy("x <- {a,b};
-        match x { a => { execution_model(push); } b => {} }
-        rule(Seed) { match x { b => { execution_model(pull); } a => {} } }")
+        match x { a => { require execution_model == push; } b => {} }
+        rule(Seed) { match x { b => { require execution_model == pull; } a => {} } }")
         .unwrap().constrain(Default::default()).unwrap();
     let paths: Vec<_> = shared.candidates().collect();
     assert_eq!(paths.len(), 2);
@@ -382,7 +382,7 @@ fn schedule_symbolic_search_checks_conditional_pins_and_replays_a_custom_ranking
                     join::order <- {recorded, costed};
                     join::execution_model <- {stream, iter};
                     match join::order { recorded => { original(valuation); } costed => {} }
-                    match join::execution_model { stream => { execution_model(push); } iter => { execution_model(pull); } }
+                    match join::execution_model { stream => { require execution_model == push; } iter => { require execution_model == pull; } }
                 }
             }
         }
@@ -399,11 +399,11 @@ fn schedule_symbolic_search_checks_conditional_pins_and_replays_a_custom_ranking
     assert_eq!(receipt["mode"], "manual");
     assert_eq!(receipt["join::execution_model"], "stream");
     let exact = plans.replay(&receipt).unwrap();
-    let direct = library.compile(&input, "rule(Seed) { execution_model(push); original(valuation); }").unwrap()
+    let direct = library.compile(&input, "rule(Seed) { require execution_model == push; original(valuation); }").unwrap()
         .plan(&input, &facts, None, Default::default()).unwrap();
     assert_eq!(exact.pipeline, direct.pipeline);
     assert_eq!(exact.pipeline, winner.pipeline);
-    let conflicting = library.strategy("other <- {bad, ok}; execution_model(push); match other { bad => { execution_model(pull); } ok => {} }").unwrap()
+    let conflicting = library.strategy("other <- {bad, ok}; require execution_model == push; match other { bad => { require execution_model == pull; } ok => {} }").unwrap()
         .then(|p| schedule::check(&input, &p)).constrain(Bindings::new()).unwrap();
     assert!(conflicting.select(conflicting.candidates(), |_| Ok(0)).is_err());
 }
@@ -438,15 +438,12 @@ fn unnamed_rules_can_reorder_and_delivery_is_independent_of_an_order_pin() {
     lab.constant("iterator", ExecutionModel::Pull).unwrap();
     lab.constant("stream", ExecutionModel::Push).unwrap();
     lab.constant("baseline", Price { startup: 0, per_work: 3 }).unwrap();
-    lab.constructor("model", |names, args| names.evaluate::<ExecutionModel>(args)).unwrap();
-    lab.constructor("flat", |_, args| {
-        let n = syn::parse2::<syn::LitInt>(args)?.base10_parse()?;
-        Ok(Price { startup: n, per_work: n })
-    }).unwrap();
+    lab.constructor("model", |(mode,): (ExecutionModel,)| Ok(mode)).unwrap();
+    lab.constructor("flat", |(n,): (u64,)| Ok(Price { startup: n, per_work: n })).unwrap();
     linked.install("lab", lab).unwrap();
     let custom = linked.compile(&input, "
         cpu::execution_costs(lab::iterator => lab::baseline, lab::model(stream) => lab::flat(1));
-        cpu::execution_model(lab::model(stream));
+        require cpu::execution_model == lab::model(stream);
     ").unwrap().plan(&input, &evidence, None, Default::default()).unwrap();
     assert_eq!(custom.pipeline, priced.pipeline);
     assert_eq!(custom.tuning.host_rates, t.host_rates);
@@ -459,7 +456,7 @@ fn unnamed_rules_can_reorder_and_delivery_is_independent_of_an_order_pin() {
         "cpu::execution_costs(push => price(1,1), lab::model(stream) => lab::baseline);",
         "cpu::execution_costs(lab::flat(1) => price(0,3), push => lab::baseline);",
         "cpu::execution_costs(pull => lab::model(stream), push => lab::baseline);",
-        "cpu::execution_model(lab::baseline);",
+        "require cpu::execution_model == lab::baseline;",
     ] {
         assert!(linked.compile(&input, invalid).is_err(), "{invalid}");
     }
@@ -468,7 +465,7 @@ fn unnamed_rules_can_reorder_and_delivery_is_independent_of_an_order_pin() {
         "execution_costs(pull => price(1), push => price(1,1));",
         "execution_costs(pull => price(0,3));",
         "execution_costs(pull(0,3), push(1,1));",
-        "execution_model(push());",
+        "require execution_model == push();",
         "rule(0) { execution_costs(pull => price(0,3), push => price(1,1)); }",
     ] {
         assert!(library.compile(&input, invalid).is_err(), "{invalid}");
@@ -1335,7 +1332,7 @@ fn a_schedule_the_search_does_not_generate_is_priced_and_replaced() {
     // proposed it. Repeated Z occurrences must keep their source identity.
     let lib = cost::formula::schedule::Library::standard().unwrap();
     let run = |source| lib.compile(&input, source).unwrap().plan(&input, &evidence, None, Default::default()).unwrap();
-    let manual = run("rule(Seed) { join_order(Z@2, D, E, Z@1); }");
+    let manual = run("rule(Seed) { require join_order == [Z@2, D, E, Z@1]; }");
     let requested = [2, 0, 3, 1];
     assert!(hole.candidates.iter().all(|c| c.plan.order != requested));
     let choice = &manual.report.holes[0];

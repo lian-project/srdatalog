@@ -6,7 +6,6 @@ use cq_datalog_seminaive::OrderAtom;
 use cq_syntax::symbol_name;
 use proc_macro2::TokenStream;
 use std::collections::BTreeMap;
-use syn::{Token, parse::Parser, punctuated::Punctuated};
 
 pub struct JoinOrder;
 impl Domain for JoinOrder {
@@ -163,8 +162,7 @@ pub(super) fn delta(args: TokenStream) -> Result<Statement> {
     }))
 }
 
-pub(super) fn join_order(args: TokenStream) -> Result<Statement> {
-    let atoms = Punctuated::<OrderAtom, Token![,]>::parse_terminated.parse2(args)?;
+pub(super) fn join_order(atoms: Vec<OrderAtom>) -> Result<Statement> {
     atoms.iter().try_for_each(check_atom)?;
     if atoms.is_empty() {
         return Err(error("join_order needs at least one positive atom"));

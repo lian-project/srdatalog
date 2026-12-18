@@ -33,6 +33,9 @@ impl Statements<'_> {
     pub fn push(&mut self, operation: impl Display) {
         writeln!(self.text, "{}{operation};", self.indent).unwrap();
     }
+    pub fn require(&mut self, property: impl Display, value: impl Display) {
+        self.push(format_args!("require {property} == {value}"));
+    }
 }
 
 type Global<'a> = dyn Fn(&PlannerInput, &PhysicalPlan, &mut Statements<'_>) -> Result<()> + 'a;
@@ -167,7 +170,7 @@ pub fn core(printer: &mut Printer<'_>) {
                 names.push_str(", ");
                 names.push_str(&rule.relation(position)?);
             }
-            out.push(format_args!("join_order({names})"));
+            out.require("join_order", format_args!("[{names}]"));
         }
         Ok(())
     });
@@ -192,14 +195,10 @@ pub fn parallel(printer: &mut Printer<'_>) {
 pub fn device(printer: &mut Printer<'_>) {
     printer.global(|_, plan, out| {
         if let Some(sweep) = plan.tuning.sweep {
-            out.push(if sweep {
-                "recursion(sweep)"
-            } else {
-                "recursion(rounds)"
-            });
+            out.require("recursion", if sweep { "sweep" } else { "rounds" });
         }
         for (relation, policy) in &plan.maintenance {
-            out.push(format_args!("size_ratio({relation}, {})", policy.ratio));
+            out.require(format_args!("size_ratio({relation})"), policy.ratio);
         }
         Ok(())
     });

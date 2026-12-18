@@ -143,13 +143,11 @@ fn total_maps_use_evaluated_keys_and_domain_order() -> syn::Result<()> {
 fn constructors_resolve_nested_terms_in_their_own_package() -> syn::Result<()> {
     let mut caller = Library::<()>::default();
     caller.constant("seed", 3u32)?;
-    caller.constructor("step", |names, args| Ok(names.evaluate::<u32>(args)? + 1))?;
+    caller.constructor("step", |(n,): (u32,)| Ok(n + 1))?;
     let mut other = Library::default();
     other.constant("seed", 5u32)?;
-    other.constructor("step", |names, args| Ok(names.evaluate::<u32>(args)? * 2))?;
-    other.constructor("number", |_, args| {
-        syn::parse2::<syn::LitInt>(args)?.base10_parse::<u32>()
-    })?;
+    other.constructor("step", |(n,): (u32,)| Ok(n * 2))?;
+    other.constructor("number", |(n,): (u16,)| Ok(u32::from(n)))?;
     let mut lib = Library::default();
     lib.constant("seed", 99u32)?;
     lib.install("caller", caller)?;
@@ -168,9 +166,10 @@ fn constructors_resolve_nested_terms_in_their_own_package() -> syn::Result<()> {
 fn constructors_are_checked_before_elaboration() -> syn::Result<()> {
     let mut lib = Library::<()>::default();
     lib.constant("seed", 3u32)?;
-    lib.constructor::<u32>("fail", |_, _| panic!("invalid call was elaborated"))?;
+    lib.constructor::<(), u32>("fail", |()| panic!("invalid call was elaborated"))?;
+    lib.constructor("sum", |(a, b): (u32, u32)| Ok(a + b))?;
     assert!(lib.constant("fail", false).is_err());
-    assert!(lib.constructor("seed", |_, _| Ok(true)).is_err());
+    assert!(lib.constructor("seed", |()| Ok(true)).is_err());
     assert!(lib.extension("fail").is_err());
     let names = lib.names("op", &[]);
     for source in ["seed", "fail()"] {
@@ -179,6 +178,10 @@ fn constructors_are_checked_before_elaboration() -> syn::Result<()> {
     }
     for source in [
         "", "seed()", "seed x", "fail", "fail[]", "fail{}", "fail()()", "fail() x", "missing()",
+        "fail(1)", "sum(fail())", "sum(fail(), true)", "sum(fail(), 1u64)",
+        "sum(fail(), 4294967296)", "sum(fail(), missing())", "sum(fail(), seed())",
+        "sum(fail(), sum(1))", "sum(fail() 1)", "sum(fail(),,1)", "sum(fail(), 1 + 2)",
+        "sum(fail(),)", "sum(,seed)", "sum((fail()), 1)", "sum(fail(), 1) x",
     ] {
         assert!(
             names.evaluate::<u32>(source.parse().unwrap()).is_err(),
@@ -190,27 +193,86 @@ fn constructors_are_checked_before_elaboration() -> syn::Result<()> {
 }
 
 #[test]
-fn constructor_subgraphs_inherit_enclosing_parameters() -> syn::Result<()> {
+fn typed_literals_and_heterogeneous_applications_compose() -> syn::Result<()> {
+    #[derive(Clone, Debug, PartialEq)]
+    struct Width(u16);
+    let mut lib = Library::<()>::default();
+    lib.constant("wide", Width(500))?;
+    lib.constructor("small", |()| Ok(Width(1)))?;
+    lib.constructor("width", |(n,): (u16,)| Ok(Width(n)))?;
+    lib.constructor("select", |(test, a, b): (bool, Width, Width)| {
+        Ok(if test { a } else { b })
+    })?;
+    lib.constructor("resize", |(w, n): (Width, u8)| {
+        w.0.checked_mul(n.into()).map(Width).ok_or_else(|| reject("too wide"))
+    })?;
+    let names = lib.names("op", &[]);
+    let eval = |source: &str| names.evaluate::<Width>(source.parse().unwrap());
+    let term = syn::parse_str("resize(select(false, wide, width(0x10u16)), 3)")?;
+    assert_eq!(names.evaluate_term::<Width>(term)?, Width(48));
+    assert_eq!(eval("select(true, resize(small(), 255u8), wide)")?, Width(255));
+    assert_eq!(eval("resize(wide, 200)").unwrap_err().to_string(), "too wide");
+    for invalid in [
+        "1", "true", "small", "width(true)", "width(1u32)", "width(1i16)", "width(65536)",
+        "width(1.0)", "width(-1)", "width(1nope)", "select(1, wide, small())",
+        "select(true, wide, 1)", "resize(wide, 256)", "resize(1, 2)", "resize(wide, 1, 2)",
+    ] {
+        assert!(eval(invalid).is_err(), "{invalid}");
+    }
+    let limit = format!("{}wide{}", "resize(".repeat(64), ", 1)".repeat(64));
+    assert_eq!(eval(&limit)?, Width(500));
+    assert!(eval(&format!("resize({limit}, 1)")).unwrap_err().to_string().contains("nesting"));
+    Ok(())
+}
+
+#[test]
+fn literals_respect_the_requested_unsigned_sort() -> syn::Result<()> {
+    let mut lib = Library::<()>::default();
+    for keyword in ["true", "false", "fn", "match"] {
+        assert!(lib.constant(keyword, 0u32).is_err());
+        assert!(lib.install(keyword, Library::default()).is_err());
+    }
+    let names = lib.names("op", &[]);
+    macro_rules! check {
+        ($($ty:ty),*) => {$({
+            let eval = |source: &str| names.evaluate::<$ty>(source.parse().unwrap());
+            let max = <$ty>::MAX;
+            assert_eq!(eval(&format!("{max}{}", stringify!($ty)))?, max);
+            assert!(eval(&format!("{max}0")).is_err());
+            assert!(eval("1i32").is_err());
+        })*};
+    }
+    check!(u8, u16, u32, u64, u128, usize);
+    assert!(names.evaluate::<i32>("1".parse().unwrap()).is_err());
+    Ok(())
+}
+
+#[test]
+fn graph_embeddings_inherit_enclosing_parameters() -> syn::Result<()> {
     use cq_schedule::symbolic::{Expression, Search};
     use std::rc::Rc;
 
     type Run = Rc<dyn Fn() -> Search<'static, Chunks, syn::Error>>;
     let mut lib = library()?;
-    lib.constructor::<Run>("run", |names, args| {
-        let child = (|p: ParseStream| names.subgraph::<Rows, Chunks, usize>(p)).parse2(args)?;
+    lib.graph_value::<Rows, Chunks, usize, Run>("run", |child| {
         Ok(Rc::new(move || child(1, Box::new(|| Ok(Rows(vec![0]))))))
     })?;
+    let names = lib.names("op", &[]);
+    assert!(names.evaluate::<Run>("run()".parse().unwrap()).is_err());
+    assert!(names.evaluate::<Run>("run[fn(r) { return r; }]".parse().unwrap()).is_err());
+    assert!(names.graph_value::<Run>("run(fn(r) { return r; })".parse().unwrap()).is_err());
+    assert!(names.graph_value::<Run>("run[fn(r) { return r; }]".parse().unwrap()).is_err());
     let program = (|p: ParseStream| {
         cq_schedule_graph::parameters(p, &[], |scope| {
-            let run = lib.names("op", scope).evaluate::<Run>(p.parse()?)?;
+            let run = lib.names("op", scope).graph_value::<Run>(p.parse()?)?;
             Ok(Expression::<_, syn::Error>::generate(move || Ok(run.clone())))
         })
     })
     .parse_str(
-        "placement <- {a,b}; run(match placement {
+        "placement <- {a,b}; run[match placement {
             a => { fn(r) { c <- rows::layout[first](r); return c; } }
             b => { fn(r) { c <- rows::layout[last](r); return c; } }
-        })",
+        }]",
     )?
     .reusable();
     for (label, expected) in [("a", (1, 0)), ("b", (0, 1))] {
