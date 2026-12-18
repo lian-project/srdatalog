@@ -46,7 +46,7 @@ GPU_PIPELINE = '''
     };
     terminals = [::cq_gpu_sequence::translate_arena => batch];
     round = [::cq_gpu_datalog::bind_round(binding = 5, head_cursor)];
-    print = ::cq_gpu_datalog::print_rounds(share());
+    print = ::cq_gpu_datalog::print_rounds(work_sharing());
 '''
 CPU_PIPELINE = 'seminaive = ::cq_datalog::passes::seminaive(driver(delta_first););'
 
@@ -278,7 +278,7 @@ class Generator:
             hooks[f'"{label}@1"'] = f'"delta {field}", "{load}[3, 4, 5, 0, 1, 2]"'
         paths = ','.join(f'{key} => crate::field_union::compose[{args}]' for key, args in hooks.items())
         pipeline = GPU_PIPELINE.replace('head_cursor)', f'head_cursor, legacy({",".join(hooks)}))')
-        return pipeline.replace('share()', f'share(), manual({paths})')
+        return pipeline.replace('work_sharing()', f'work_sharing(), manual({paths})')
 
     def clause(self, r, idx):
         positive = [a for a in atoms(r) if not a.neg]
@@ -414,7 +414,7 @@ class Generator:
             passes = self.gpu_pipeline() if self.device else CPU_PIPELINE
             if resident:
                 labels = ','.join(json.dumps(ident(n)) for n in sorted(resident))
-                passes = passes.replace('share()', f'share(), resident({labels})')
+                passes = passes.replace('work_sharing()', f'work_sharing(), resident({labels})')
             w.append(f'pipeline {{ {passes} }}')
         source_start = len(w)
         w.append(f'struct Doop{i};')

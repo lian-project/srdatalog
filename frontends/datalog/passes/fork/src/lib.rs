@@ -350,7 +350,7 @@ fn scan_source(query: &round::cq::Query, context: &RoundContext) -> Option<Input
     {
         return Some(InputSource::Layout(index));
     }
-    // DL-FactorRoot: the factored delta root's unkeyed J ++ P delta layout.
+    // DL-KeyFactorization: the factored delta root's unkeyed J ++ P delta layout.
     context
         .delta_layouts
         .iter()

@@ -467,7 +467,7 @@ record!(Policy {
 
 pub use seminaive::Analysis;
 /// An occurrence's physical columns and key length, and whether it is a
-/// DL-FactorRoot read: a factored delta root scans an unkeyed delta layout in
+/// DL-KeyFactorization read: a factored delta root scans an unkeyed delta layout in
 /// its J ++ P order, so each J group is contiguous. When J ++ P is the
 /// declaration order the direct delta already is that order (no layout; hand
 /// kernels bound to the direct delta keep their input).
@@ -478,8 +478,8 @@ pub fn read_columns(
     bound: &BTreeSet<String>,
 ) -> (Vec<usize>, usize, bool) {
     if position == 0
-        && variant.factor
-        && let Some(columns) = seminaive::factored_root(variant)
+        && variant.factorize_delta
+        && let Some(columns) = seminaive::factorized_delta(variant)
     {
         let direct = columns.iter().copied().eq(0..columns.len());
         return (columns, 0, !direct);
@@ -525,7 +525,7 @@ pub fn read_columns(
 /// a variant, in its checked occurrence order. A positive atom binds its
 /// variables and a `let` or `for` binds its pattern; nothing else binds.
 /// `visit` receives the emitted position, its order entry, the source item
-/// read there (DL-FanBack's re-read is the changing occurrence again) and the
+/// read there (DL-RejoinPayload's re-read is the changing occurrence again) and the
 /// names bound before it. The Storage producer and checker share this walk.
 pub fn walk<'a>(
     query: &'a Query,

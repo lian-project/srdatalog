@@ -145,10 +145,10 @@ pub(crate) fn check(program: &Program, analysis: &Analysis) -> syn::Result<()> {
                             atom,
                             "read relation or column permutation differs from its layout",
                         )?;
-                        if position == 0 && variant.factor {
+                        if position == 0 && variant.factorize_delta {
                             ensure(
                                 is_delta && layout.key == 0
-                                    && Some(&read.columns) == crate::seminaive::factored_root(variant).as_ref(),
+                                    && Some(&read.columns) == crate::seminaive::factorized_delta(variant).as_ref(),
                                 atom,
                                 "a factored delta root reads its unkeyed J ++ P delta layout",
                             )?;

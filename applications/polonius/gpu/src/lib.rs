@@ -72,9 +72,9 @@ gpu_variant!(run_guarded_per_hole, guarded, gpu_guarded_per_hole,
 // (I2, I13, I14, L3, L5, P3, P5 by shape) evaluated as one per-key sweep.
 gpu_variant!(run_guarded_sweep, guarded, gpu_guarded_sweep,
     seminaive { driver(delta_first); }, schedule [], bind { binding = 5, head_cursor },
-    // GPU-ExpansionShare: no version keeps an expansion pool; none of the 34
+    // GPU-WorkSharing: no version keeps an expansion pool; none of the 34
     // versions runs shorter with one (design-notes/explore/cutset, F4, F5).
-    print { recursion(sweep), share() });
+    print { recursion(sweep), work_sharing() });
 
 pub type Run = fn(polonius_shared::Facts, polonius_shared::Bodies) -> polonius_shared::Results;
 

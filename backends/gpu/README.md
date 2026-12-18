@@ -79,7 +79,7 @@ implicit defaults. Waves run in order on one stream: the former
 `lanes(streams = K)` rewrite (CPU worker threads, one buffer per hole per lane)
 was removed on 2026-11-19 as a departure from the recorded round design.
 Under `roots(spread)` a single-chain dispatch also shares its expansions
-(GPU-ExpansionShare, `cq_gpu_sequence_runtime::share`): once some block waits
+(GPU-WorkSharing, `cq_gpu_sequence_runtime::share`): once some block waits
 with nothing to steal, a block whose expansion has more than 32 batches left (256
 children each) publishes the expansion's block state to a pool slot, and idle
 blocks copy it and claim half of what is left. The kernel holds one copy of

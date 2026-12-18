@@ -112,14 +112,14 @@
 //! keep `driver(..)` and their original CQ planning behavior.
 //!
 //! Step entries use the same CQ syntax: `R@k(bound_columns)` is a lookup,
-//! a partial read introducing one variable is a Fine subatom, and `R@k` is
+//! a partial read introducing one variable is a VariableAtATime subatom, and `R@k` is
 //! the full read. Every named partial occurrence needs an explicit full read.
 //! For example `plan(Step, order(R@0, S@1(y), S@1, T@2));`.
 //! Add exact intersection sites with
 //! `plan(Step, order(...), smallest(S@1, T@2));`; multiple `smallest(...)`
 //! sites are accepted. This requires a direct `cq-rewrites` dependency.
 //! Step/site advice preserves occurrences with CQ `no_reduce`, and runs the
-//! ordinary WF-VO, selected CK-Le, PH-Smallest and PH-KeyProjection checks.
+//! ordinary WF-VO, selected CK-LookupExpand, PH-Smallest and PH-KeyProjection checks.
 //! Unsupported backend decisions fail rather than falling back silently.
 //! GPU experiments preserve these orders with `cq_gpu_sequence::decompose`
 //! in the decomposition phase; Sequence does not replan relational decisions.

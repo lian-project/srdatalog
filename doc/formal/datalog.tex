@@ -1389,13 +1389,13 @@ logical CQ variable names; no Rust type or expression is inspected.
  {\mathrm{WF}_{\mathrm{Seminaive}}(v)\quad
   \rho_v\text{ bijects positive occurrences}\quad
   \mathrm{plan}(\rho_v(A))=o\quad \mathrm{WF}_{\mathrm{VO}}(o)\quad
-  \mathrm{CK\text{-}Le}_{\mathrm{advice}}(o)\quad
+  \mathrm{CK\text{-}LookupExpand}_{\mathrm{advice}}(o)\quad
   \forall s\in\rho_v(S).\ \mathrm{PH\text{-}Smallest}(s)}
  {\mathrm{advice}(v,A,S)=
   \mathrm{order}(\rho_v(A));\ \mathrm{smallest}(\rho_v(S))}
 \end{mathpar}
 The occurrence translation serializes selectors; the ordinary CQ planner checks step legality,
-including completion of partial occurrences, WF-VO and selected CK-Le phases.
+including completion of partial occurrences, WF-VO and selected CK-LookupExpand phases.
 Step or smallest advice uses \code{no_reduce}, preserving its named occurrences.
 The ordinary Physical rewrite checks exact smallest sites under PH-Smallest
 and PH-KeyProjection. The rewrite precedes the first post-lowering invocation

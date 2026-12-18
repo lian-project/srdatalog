@@ -62,8 +62,8 @@ pub mod kw {
     syn::custom_keyword!(admit);
     syn::custom_keyword!(at);
     syn::custom_keyword!(level);
-    syn::custom_keyword!(factor);
-    syn::custom_keyword!(fanback);
+    syn::custom_keyword!(factorize_delta);
+    syn::custom_keyword!(rejoin_payload);
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Program {
@@ -88,25 +88,25 @@ pub struct Variant {
     pub smallest: Vec<Vec<usize>>,
     /// Authored admission placement advice for this version (FK-Known in Fork).
     pub known: Option<Known>,
-    /// Formal rule DL-FactorRoot: the delta root is read grouped by its key
-    /// columns (`factored_root`); recorded only where that split exists.
-    pub factor: bool,
-    /// Formal rule DL-FanBack (`fan_back`): the body also holds a synthetic
+    /// Formal rule DL-KeyFactorization: the delta root is read grouped by its key
+    /// columns (`factorized_delta`); recorded only where that split exists.
+    pub factorize_delta: bool,
+    /// Formal rule DL-RejoinPayload (`rejoin_payload`): the body also holds a synthetic
     /// re-read of the changing occurrence, whose order entry is the source body
     /// length; the root keeps only J and the re-read restores P.
-    pub fanback: bool,
+    pub rejoin_payload: bool,
     pub query: Query,
 }
 
 impl Variant {
-    /// DL-FanBack: the synthetic re-read's order entry (the source body length).
-    pub fn fanback_occurrence(&self) -> Option<usize> {
-        self.fanback.then(|| self.order.len() - 1)
+    /// DL-RejoinPayload: the synthetic re-read's order entry (the source body length).
+    pub fn rejoin_payload_occurrence(&self) -> Option<usize> {
+        self.rejoin_payload.then(|| self.order.len() - 1)
     }
-    /// The source occurrence an order entry reads: the DL-FanBack re-read reads
+    /// The source occurrence an order entry reads: the DL-RejoinPayload re-read reads
     /// the changing occurrence again.
     pub fn source_occurrence(&self, entry: usize) -> usize {
-        match (self.fanback_occurrence(), self.delta) {
+        match (self.rejoin_payload_occurrence(), self.delta) {
             (Some(reread), Some(delta)) if reread == entry => delta,
             _ => entry,
         }
@@ -121,14 +121,14 @@ fn wildcard(argument: &syn::Expr) -> bool {
     matches!(cq_syntax::rust::unparen(argument), syn::Expr::Infer(_))
 }
 
-/// Formal rule DL-FactorRoot: a delta variant whose first read is its changing
+/// Formal rule DL-KeyFactorization: a delta variant whose first read is its changing
 /// occurrence splits that read's columns into J, whose arguments anything else
 /// in the query constrains or reads, then P, distinct bare variables read only
 /// as whole head arguments. Every row of a J group reaches the same suffix, so
 /// the suffix may run once per group and the head take each row's P. Returns
 /// the columns J ++ P (each in column order), or `None` unless both are nonempty.
-/// A DL-FanBack root's P are its wildcard columns (the re-read reads them).
-pub fn factored_root(variant: &Variant) -> Option<Vec<usize>> {
+/// A DL-RejoinPayload root's P are its wildcard columns (the re-read reads them).
+pub fn factorized_delta(variant: &Variant) -> Option<Vec<usize>> {
     let delta = variant.delta?;
     if variant.order.first() != Some(&delta) || variant.query.group.is_some() {
         return None;
@@ -136,7 +136,7 @@ pub fn factored_root(variant: &Variant) -> Option<Vec<usize>> {
     let Some(BodyItem::Positive { atom }) = variant.query.body.first() else {
         return None;
     };
-    if variant.fanback {
+    if variant.rejoin_payload {
         let (mut keys, payload): (Vec<_>, Vec<_>) =
             (0..atom.args.len()).partition(|&column| !wildcard(&atom.args[column]));
         return (!keys.is_empty() && !payload.is_empty()).then(|| {
@@ -176,7 +176,7 @@ pub fn factored_root(variant: &Variant) -> Option<Vec<usize>> {
     })
 }
 
-/// Formal rule DL-FanBack (distinct-key rule B): a delta variant with an
+/// Formal rule DL-RejoinPayload (distinct-key rule B): a delta variant with an
 /// unauthored delta-first order whose root columns split into J, the columns
 /// the next positive read joins on (plus constants and repeated variables),
 /// and P, its other distinct variables. The positive prefix splits into the
@@ -187,9 +187,9 @@ pub fn factored_root(variant: &Variant) -> Option<Vec<usize>> {
 /// The order is pinned (authored) so no planner moves the re-read. Returns
 /// whether the variant was rewritten; it requires a nonempty J-closure and a
 /// P-reading positive atom after it.
-pub fn fan_back(variant: &mut Variant, source_length: usize) -> bool {
+pub fn rejoin_payload(variant: &mut Variant, source_length: usize) -> bool {
     let Some(delta) = variant.delta else { return false };
-    if variant.fanback
+    if variant.rejoin_payload
         || variant.authored
         || variant.known.is_some()
         || !variant.steps.is_empty()
@@ -264,23 +264,23 @@ pub fn fan_back(variant: &mut Variant, source_length: usize) -> bool {
     variant.query.body = items.into_iter().collect();
     variant.order = order;
     variant.authored = true;
-    variant.factor = true;
-    variant.fanback = true;
+    variant.factorize_delta = true;
+    variant.rejoin_payload = true;
     true
 }
 
-/// Prefer DL-FactorRoot, falling back to DL-FanBack only when permitted.
-pub fn factor_root(variant: &mut Variant, strata: &strata::Program, allow_fan_back: bool) -> bool {
-    variant.factor = factored_root(variant).is_some();
-    variant.factor
-        || (allow_fan_back && fan_back(variant, strata.source.rules[variant.rule].body.len()))
+/// Prefer DL-KeyFactorization, falling back to DL-RejoinPayload only when permitted.
+pub fn factorize_delta(variant: &mut Variant, strata: &strata::Program, allow_rejoin_payload: bool) -> bool {
+    variant.factorize_delta = factorized_delta(variant).is_some();
+    variant.factorize_delta
+        || (allow_rejoin_payload && rejoin_payload(variant, strata.source.rules[variant.rule].body.len()))
 }
 
-/// Record DL-FactorRoot on every delta variant that admits it; with
-/// `fan_back`, rewrite every other admissible delta variant by DL-FanBack.
-pub fn factor_roots(program: &mut Program, fan_back_roots: bool) {
+/// Record DL-KeyFactorization on every delta variant that admits it; with
+/// `rejoin_payload`, rewrite every other admissible delta variant by DL-RejoinPayload.
+pub fn factorize_deltas(program: &mut Program, rejoin_payload_roots: bool) {
     for variant in &mut program.variants {
-        factor_root(variant, &program.strata, fan_back_roots);
+        factorize_delta(variant, &program.strata, rejoin_payload_roots);
     }
 }
 
@@ -471,13 +471,13 @@ impl Parse for Program {
             } else {
                 None
             };
-            let factor = body.peek(kw::factor);
-            if factor {
-                body.parse::<kw::factor>()?;
+            let factorize_delta = body.peek(kw::factorize_delta);
+            if factorize_delta {
+                body.parse::<kw::factorize_delta>()?;
             }
-            let fanback = factor && body.peek(kw::fanback);
-            if fanback {
-                body.parse::<kw::fanback>()?;
+            let rejoin_payload = factorize_delta && body.peek(kw::rejoin_payload);
+            if rejoin_payload {
+                body.parse::<kw::rejoin_payload>()?;
             }
             let query;
             syn::braced!(query in body);
@@ -489,8 +489,8 @@ impl Parse for Program {
                 steps,
                 smallest,
                 known,
-                factor,
-                fanback,
+                factorize_delta,
+                rejoin_payload,
                 query: query.parse()?,
             });
             if !query.is_empty() {
@@ -534,9 +534,9 @@ impl ToTokens for Program {
                 quote!(smallest(#(#site),*))
             });
             let known = v.known.map(|known| quote!(known(#known)));
-            let factor = v.factor.then(|| quote!(factor));
-            let factor = if v.fanback { quote!(#factor fanback) } else { quote!(#factor) };
-            quote!(variant #rule #kind order [#(#order),*] #authored #steps #(#smallest)* #known #factor { #query })
+            let factorize_delta = v.factorize_delta.then(|| quote!(factorize_delta));
+            let factorize_delta = if v.rejoin_payload { quote!(#factorize_delta rejoin_payload) } else { quote!(#factorize_delta) };
+            quote!(variant #rule #kind order [#(#order),*] #authored #steps #(#smallest)* #known #factorize_delta { #query })
         });
         let deltas = deltas.iter().map(|d| {
             let Delta { relation, name } = d;
@@ -548,9 +548,9 @@ impl ToTokens for Program {
     }
 }
 /// Check the permutation; `QueryChecker` separately checks its body's dependencies.
-/// A DL-FanBack variant also orders its synthetic re-read (entry = body length).
+/// A DL-RejoinPayload variant also orders its synthetic re-read (entry = body length).
 pub fn variant_order<'a>(query: &Query, variant: &'a Variant) -> syn::Result<&'a [usize]> {
-    let length = query.body.len() + usize::from(variant.fanback);
+    let length = query.body.len() + usize::from(variant.rejoin_payload);
     let order = &variant.order;
     ensure(
         order.len() == length
@@ -630,39 +630,39 @@ fn check_variants(program: &Program, analysis: &Analysis) -> syn::Result<()> {
             )?;
         }
         ensure(
-            !v.factor || factored_root(v).is_some(),
+            !v.factorize_delta || factorized_delta(v).is_some(),
             &v.query,
-            "factor names a variant without a key-factored delta root",
+            "factorize_delta names a variant without a key-factored delta root",
         )?;
         ensure(
             v.query.body.len() == order.len(),
             &v.query,
             "variant changed body coverage",
         )?;
-        // Formal rule DL-FanBack: drop the synthetic re-read, which must read
+        // Formal rule DL-RejoinPayload: drop the synthetic re-read, which must read
         // the changing occurrence with its source arguments, after restoring
         // them into the root, whose other arguments are those or wildcards.
         let mut erased = v.query.clone();
         let mut order = order.to_vec();
-        if let Some(reread) = v.fanback_occurrence() {
+        if let Some(reread) = v.rejoin_payload_occurrence() {
             ensure(
-                v.factor && v.authored && v.delta.is_some() && order.first() == v.delta.as_ref(),
+                v.factorize_delta && v.authored && v.delta.is_some() && order.first() == v.delta.as_ref(),
                 &v.query,
-                "fanback requires an authored, factored delta-first variant",
+                "rejoin_payload requires an authored, factored delta-first variant",
             )?;
             let at = order.iter().position(|&entry| entry == reread).expect("checked order");
             let mut body: Vec<_> = erased.body.into_iter().collect();
             let (BodyItem::Positive { atom: restored }, Some(BodyItem::Positive { atom: root })) =
                 (body.remove(at), body.first_mut())
             else {
-                return Err(syn::Error::new_spanned(&v.query, "fanback reads must be positive"));
+                return Err(syn::Error::new_spanned(&v.query, "rejoin_payload reads must be positive"));
             };
             ensure(
                 restored.relation == root.relation
                     && restored.args.len() == root.args.len()
                     && root.args.iter().zip(restored.args.iter()).all(|(a, b)| a == b || wildcard(a)),
                 &v.query,
-                "fanback re-read must restore its root's wildcard arguments",
+                "rejoin_payload re-read must restore its root's wildcard arguments",
             )?;
             root.args = restored.args;
             erased.body = body.into_iter().collect();

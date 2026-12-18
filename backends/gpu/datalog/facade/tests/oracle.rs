@@ -192,7 +192,7 @@ fn recursion_closure_set_projection() {
     }
 }
 
-/// GPU-ExpansionShare: one seed reaches four hubs, each with 50,000
+/// GPU-WorkSharing: one seed reaches four hubs, each with 50,000
 /// successors. The first expansion has four children, so one block holds the
 /// second expansion's 200,000 children (782 batches) while every other block
 /// has no root tile; that expansion is published and stolen. The answer must

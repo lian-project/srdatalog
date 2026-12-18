@@ -1041,10 +1041,10 @@ fn indexed_scheduling_addresses_only_its_variant_and_rejects_conflicting_aliases
     let (round, binding) = multihead_round(syn::parse_quote!(*y));
     let bound = crate::bindings::compile_with(&round, quote!(binding = #binding)).unwrap();
     let mut hooks = print::HoleHooks::default();
-    hooks.split.insert("#0".into());
+    hooks.balance_expansions.insert("#0".into());
     let code = print::compile_with(&bound, &hooks).unwrap().to_token_stream().to_string();
-    assert_eq!(code.matches("split ;").count(), 1);
-    hooks.split.clear();
+    assert_eq!(code.matches("balance_expansions ;").count(), 1);
+    hooks.balance_expansions.clear();
     hooks.resume_passes.insert("#0".into(), 2);
     hooks.resume_passes.insert("FirstA@seed".into(), 3);
     assert!(print::compile_with(&bound, &hooks).unwrap_err().to_string().contains("duplicate resume_passes"));
@@ -1498,7 +1498,7 @@ fn cycle_replay_requires_an_unscheduled_producer_and_matching_step() {
     assert!(print::compile_with(&p, &replay(seed)).unwrap_err().to_string().contains("adaptive recursion"));
     for scheduled in [seed, step] {
         let mut hooks = replay(step);
-        hooks.split.insert(format!("#{scheduled}"));
+        hooks.balance_expansions.insert(format!("#{scheduled}"));
         assert!(print::compile_with(&p, &hooks).unwrap_err().to_string().contains("adaptive recursion"));
     }
 }

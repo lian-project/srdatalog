@@ -1205,11 +1205,11 @@ fn heapalloc_filters_captured_constants_before_known_membership() {
     );
 }
 
-/// DL-FanBack (distinct-key rule B): the delta root keeps only its join key,
+/// DL-RejoinPayload (distinct-key rule B): the delta root keeps only its join key,
 /// the key-only prefix runs once per key, and a keyed re-read restores the
 /// other column before the first atom that reads it. Answers are unchanged.
 #[test]
-fn fan_back_roots_preserve_recursive_answers() {
+fn rejoin_payload_roots_preserve_recursive_answers() {
     let seed = [(1_i32, 10_i32), (2, 10), (3, 11), (4, 12)];
     let base = [(100_i32, 10_i32), (101, 10), (102, 11), (103, 20), (104, 21)];
     let method = [(100_i32, 7_i32), (101, 8), (102, 7), (103, 7), (104, 8)];
@@ -1236,7 +1236,7 @@ fn fan_back_roots_preserve_recursive_answers() {
         };
     }
     let plain = run!();
-    assert_eq!(run!(factor_roots(fan_back);), plain);
+    assert_eq!(run!(factorize_deltas(rejoin_payload);), plain);
     assert!(plain.contains(&(1, 21)) && plain.contains(&(2, 12)), "{plain:?}");
 }
 

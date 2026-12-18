@@ -99,7 +99,7 @@ pub struct KeySet {
 pub enum InputSource {
     Delta(usize),
     Layout(usize),
-    /// DL-FactorRoot: an unkeyed delta layout, the delta in its J ++ P order.
+    /// DL-KeyFactorization: an unkeyed delta layout, the delta in its J ++ P order.
     DeltaLayout(usize),
 }
 

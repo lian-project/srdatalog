@@ -419,7 +419,7 @@ impl Provider for Gpu {
                 || matches!(s.expansion_pool, ExpansionPolicy::ResumePasses(0 | 1))
                 || (resume_passes && !s.distribute_roots)
                 || (s.factor_root
-                    && round::seminaive::factored_root(
+                    && round::seminaive::factorized_delta(
                         &env.planned.storage.seminaive.variants[v],
                     )
                     .is_none())

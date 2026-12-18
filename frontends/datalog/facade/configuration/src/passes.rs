@@ -13,9 +13,9 @@ mod kw {
     syn::custom_keyword!(source_hash);
     syn::custom_keyword!(shared_filters);
     syn::custom_keyword!(force);
-    syn::custom_keyword!(factor_roots);
+    syn::custom_keyword!(factorize_deltas);
     syn::custom_keyword!(only);
-    syn::custom_keyword!(fan_back);
+    syn::custom_keyword!(rejoin_payload);
     syn::custom_keyword!(driver);
     syn::custom_keyword!(plan);
 }
@@ -46,21 +46,21 @@ pub fn invariant_arguments(input: ParseStream<'_>) -> syn::Result<bool> {
 
 pub struct SeminaiveArguments {
     pub hoist: bool,
-    /// `factor_roots;` or `factor_roots(fan_back);` applies to all eligible variants.
-    pub factor: bool,
-    pub fan_back: bool,
-    /// Nonempty for `factor_roots(3, 5);` or `factor_roots(fan_back, 3, 5);`.
+    /// `factorize_deltas;` or `factorize_deltas(rejoin_payload);` applies to all eligible variants.
+    pub factorize_deltas: bool,
+    pub rejoin_payload: bool,
+    /// Nonempty for `factorize_deltas(3, 5);` or `factorize_deltas(rejoin_payload, 3, 5);`.
     /// Indices are zero-based positions in the compiled Seminaive variant list.
-    pub factor_variants: std::collections::BTreeMap<usize, proc_macro2::Span>,
+    pub factorize_variants: std::collections::BTreeMap<usize, proc_macro2::Span>,
     pub driver: cq_datalog_seminaive::DriverPolicy,
     pub plans: Vec<cq_datalog_seminaive::RulePlan>,
 }
 
 pub fn seminaive_arguments(input: ParseStream<'_>) -> syn::Result<SeminaiveArguments> {
     let mut hoist = false;
-    let mut factor = false;
-    let mut fan_back = false;
-    let mut factor_variants = std::collections::BTreeMap::new();
+    let mut factorize_deltas = false;
+    let mut rejoin_payload = false;
+    let mut factorize_variants = std::collections::BTreeMap::new();
     let mut driver = None;
     let mut plans = Vec::new();
     while !input.is_empty() {
@@ -70,30 +70,30 @@ pub fn seminaive_arguments(input: ParseStream<'_>) -> syn::Result<SeminaiveArgum
                 return Err(input.error("duplicate hoist_invariants"));
             }
             hoist = true;
-        } else if input.peek(kw::factor_roots) {
-            input.parse::<kw::factor_roots>()?;
-            if factor {
-                return Err(input.error("duplicate factor_roots"));
+        } else if input.peek(kw::factorize_deltas) {
+            input.parse::<kw::factorize_deltas>()?;
+            if factorize_deltas {
+                return Err(input.error("duplicate factorize_deltas"));
             }
-            factor = true;
+            factorize_deltas = true;
             if input.peek(syn::token::Paren) {
                 let argument;
                 syn::parenthesized!(argument in input);
-                fan_back = argument.peek(kw::fan_back);
-                if fan_back {
-                    argument.parse::<kw::fan_back>()?;
+                rejoin_payload = argument.peek(kw::rejoin_payload);
+                if rejoin_payload {
+                    argument.parse::<kw::rejoin_payload>()?;
                 }
-                if !fan_back || !argument.is_empty() {
+                if !rejoin_payload || !argument.is_empty() {
                     loop {
-                        if fan_back || !factor_variants.is_empty() {
+                        if rejoin_payload || !factorize_variants.is_empty() {
                             argument.parse::<Token![,]>()?;
                         }
                         let selector = argument.parse::<syn::LitInt>()?;
                         let index = selector.base10_parse::<usize>()?;
-                        if factor_variants.insert(index, selector.span()).is_some() {
+                        if factorize_variants.insert(index, selector.span()).is_some() {
                             return Err(syn::Error::new_spanned(
                                 selector,
-                                format!("duplicate factor_roots variant {index}"),
+                                format!("duplicate factorize_deltas variant {index}"),
                             ));
                         }
                         if argument.is_empty() {
@@ -130,16 +130,16 @@ pub fn seminaive_arguments(input: ParseStream<'_>) -> syn::Result<SeminaiveArgum
             plans.push(argument.parse::<cq_datalog_seminaive::RulePlan>()?);
         } else {
             return Err(
-                input.error("expected hoist_invariants;, factor_roots; or factor_roots(..);, driver(delta_first); or plan(..);")
+                input.error("expected hoist_invariants;, factorize_deltas; or factorize_deltas(..);, driver(delta_first); or plan(..);")
             );
         }
         input.parse::<Token![;]>()?;
     }
     Ok(SeminaiveArguments {
         hoist,
-        factor,
-        fan_back,
-        factor_variants,
+        factorize_deltas,
+        rejoin_payload,
+        factorize_variants,
         driver: driver.unwrap_or_default(),
         plans,
     })
@@ -498,37 +498,37 @@ pub fn seminaive(source: &strata::Program, arguments: TokenStream) -> syn::Resul
     } else {
         cq_datalog_seminaive::compile_with_advice(source, arguments.driver, &arguments.plans)?
     };
-    if arguments.factor {
-        if arguments.factor_variants.is_empty() {
-            seminaive::factor_roots(&mut program, arguments.fan_back);
+    if arguments.factorize_deltas {
+        if arguments.factorize_variants.is_empty() {
+            seminaive::factorize_deltas(&mut program, arguments.rejoin_payload);
         } else {
-            for (index, span) in arguments.factor_variants {
+            for (index, span) in arguments.factorize_variants {
                 let variant = program.variants.get_mut(index).ok_or_else(|| {
-                    syn::Error::new(span, format!("unknown factor_roots variant {index}"))
+                    syn::Error::new(span, format!("unknown factorize_deltas variant {index}"))
                 })?;
-                if !seminaive::factor_root(variant, &program.strata, arguments.fan_back) {
+                if !seminaive::factorize_delta(variant, &program.strata, arguments.rejoin_payload) {
                     return Err(syn::Error::new(
                         span,
-                        format!("ineligible factor_roots variant {index}"),
+                        format!("ineligible factorize_deltas variant {index}"),
                     ));
                 }
             }
         }
-        // Diagnostic record of each DL-FactorRoot / DL-FanBack variant (build time).
-        if let Some(path) = std::env::var_os("CQ_FACTOR_ROOTS_LOG") {
+        // Diagnostic record of each DL-KeyFactorization / DL-RejoinPayload variant (build time).
+        if let Some(path) = std::env::var_os("CQ_FACTORIZE_DELTAS_LOG") {
             use quote::ToTokens;
             use std::io::Write;
             if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-                for variant in program.variants.iter().filter(|variant| variant.factor) {
+                for variant in program.variants.iter().filter(|variant| variant.factorize_delta) {
                     let label = program.strata.source.labels[variant.rule]
                         .as_ref()
                         .map_or_else(String::new, ToString::to_string);
                     let _ = writeln!(
                         file,
-                        "seminaive\trule={}{label}\tdelta={:?}\tfanback={}\torder={:?}\t{}",
+                        "seminaive\trule={}{label}\tdelta={:?}\trejoin_payload={}\torder={:?}\t{}",
                         variant.rule,
                         variant.delta,
-                        variant.fanback,
+                        variant.rejoin_payload,
                         variant.order,
                         variant.query.to_token_stream(),
                     );
@@ -660,7 +660,7 @@ mod tests {
     }
 
     #[test]
-    fn factor_roots_selects_seminaive_variants_and_scopes_fan_back() {
+    fn factorize_deltas_selects_seminaive_variants_and_scopes_rejoin_payload() {
         let source: source::Program = syn::parse_quote! {
             struct Dispatch;
             relation Seed(h:i32,v:i32) = (seed);
@@ -677,28 +677,28 @@ mod tests {
         let flags = |arguments| {
             let program = seminaive(&strata, arguments).unwrap();
             cq_datalog_seminaive::check(&program.strata, &program).unwrap();
-            program.variants.iter().map(|v| (v.factor, v.fanback)).collect::<Vec<_>>()
+            program.variants.iter().map(|v| (v.factorize_delta, v.rejoin_payload)).collect::<Vec<_>>()
         };
         let plain = (false, false);
-        let factor = (true, false);
+        let factorized = (true, false);
         let back = (true, true);
-        assert_eq!(flags(quote!(factor_roots(3);)), [plain, plain, plain, factor]);
-        assert_eq!(flags(quote!(factor_roots(fan_back, 2, 1);)), [plain, factor, back, plain]);
-        assert_eq!(flags(quote!(factor_roots(fan_back, 3);)), [plain, plain, plain, factor]);
-        assert_eq!(flags(quote!(factor_roots;)), [plain, factor, plain, factor]);
-        assert_eq!(flags(quote!(factor_roots(fan_back);)), [plain, factor, back, factor]);
+        assert_eq!(flags(quote!(factorize_deltas(3);)), [plain, plain, plain, factorized]);
+        assert_eq!(flags(quote!(factorize_deltas(rejoin_payload, 2, 1);)), [plain, factorized, back, plain]);
+        assert_eq!(flags(quote!(factorize_deltas(rejoin_payload, 3);)), [plain, plain, plain, factorized]);
+        assert_eq!(flags(quote!(factorize_deltas;)), [plain, factorized, plain, factorized]);
+        assert_eq!(flags(quote!(factorize_deltas(rejoin_payload);)), [plain, factorized, back, factorized]);
 
         for (arguments, reason) in [
-            (quote!(factor_roots(1, 1);), "duplicate"),
-            (quote!(factor_roots(1); factor_roots(3);), "duplicate"),
-            (quote!(factor_roots(fan_back, 4);), "unknown"),
-            (quote!(factor_roots(0);), "ineligible"),
-            (quote!(factor_roots(1, 2);), "ineligible"),
+            (quote!(factorize_deltas(1, 1);), "duplicate"),
+            (quote!(factorize_deltas(1); factorize_deltas(3);), "duplicate"),
+            (quote!(factorize_deltas(rejoin_payload, 4);), "unknown"),
+            (quote!(factorize_deltas(0);), "ineligible"),
+            (quote!(factorize_deltas(1, 2);), "ineligible"),
         ] {
             let error = seminaive(&strata, arguments).unwrap_err();
             assert!(error.to_string().contains(reason), "{error}");
         }
-        for arguments in [quote!(factor_roots();), quote!(factor_roots(fan_back,);), quote!(factor_roots(1, fan_back);)] {
+        for arguments in [quote!(factorize_deltas();), quote!(factorize_deltas(rejoin_payload,);), quote!(factorize_deltas(1, rejoin_payload);)] {
             assert!(seminaive(&strata, arguments).is_err());
         }
     }

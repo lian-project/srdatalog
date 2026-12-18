@@ -150,7 +150,7 @@ fn delta_first_keeps_source_priority_over_incomparable_invariant_keys() {
 }
 
 #[test]
-fn fan_back_reads_the_root_by_key_and_restores_its_payload_before_use() {
+fn rejoin_payload_reads_the_root_by_key_and_restores_its_payload_before_use() {
     let source: source::Program = syn::parse_quote! {
         struct Dispatch;
         relation Seed(h:i32,v:i32) = (seed);
@@ -166,19 +166,19 @@ fn fan_back_reads_the_root_by_key_and_restores_its_payload_before_use() {
     let strata = stratify::compile(&source).unwrap();
     let mut planned =
         seminaive::compile_with_driver(&strata, seminaive::DriverPolicy::DeltaFirst).unwrap();
-    ir::factor_roots(&mut planned, true);
+    ir::factorize_deltas(&mut planned, true);
     let variant = planned.variants.iter().find(|variant| variant.delta.is_some()).unwrap();
-    assert!(variant.fanback && variant.factor && variant.authored);
+    assert!(variant.rejoin_payload && variant.factorize_delta && variant.authored);
     // Δ(_,b), Base, Meth, Δ(h,b) re-read (entry 5 = body length), Alloc, Look.
     assert_eq!(variant.order, [0, 1, 2, 5, 3, 4]);
     let text = variant.query.to_token_stream().to_string();
     assert!(text.contains("(_ , b)"), "{text}");
-    assert_eq!(ir::factored_root(variant), Some(vec![1, 0]));
+    assert_eq!(ir::factorized_delta(variant), Some(vec![1, 0]));
     roundtrip(&planned);
     seminaive::check(&strata, &planned).unwrap();
     // The re-read must restore the root's arguments.
     let mut invalid = planned.clone();
-    let reread = invalid.variants.iter_mut().find(|v| v.fanback).unwrap();
+    let reread = invalid.variants.iter_mut().find(|v| v.rejoin_payload).unwrap();
     let BodyItem::Positive { atom } = reread.query.body.iter_mut().nth(3).unwrap() else {
         panic!("re-read is positive")
     };

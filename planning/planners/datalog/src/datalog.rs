@@ -122,7 +122,7 @@ mod tests {
                 s <- stratify(src);
                 i <- seminaive[
                     plan(Start, order(Edge@1, Seed@0), smallest(Edge@1, Seed@0), known(at(level 1)));
-                    factor_roots(fan_back, 1, 2);
+                    factorize_deltas(rejoin_payload, 1, 2);
                 ](s);
                 return i;
             }",
@@ -142,10 +142,10 @@ mod tests {
         assert_eq!(variants[0].order, [1, 0]);
         assert_eq!(variants[0].smallest, [vec![1, 0]]);
         assert_eq!(variants[0].known, Some(seminaive::Known::At(1)));
-        assert!(variants[1].factor && !variants[1].fanback);
-        assert!(variants[2].factor && variants[2].fanback);
+        assert!(variants[1].factorize_delta && !variants[1].rejoin_payload);
+        assert!(variants[2].factorize_delta && variants[2].rejoin_payload);
         let invalid = lib.compile_graph::<source::Program, seminaive::Program, _>((),
-            "fn(src) { s <- stratify(src); i <- seminaive[factor_roots(0);](s); return i; }",
+            "fn(src) { s <- stratify(src); i <- seminaive[factorize_deltas(0);](s); return i; }",
         )?;
         assert!(
             invalid(input)

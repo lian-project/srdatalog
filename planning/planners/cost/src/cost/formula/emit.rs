@@ -243,7 +243,7 @@ pub(super) fn device(
             .as_mut()
             .unwrap()
             .arguments
-            .extend(quote!(factor_roots(#(#factors),*);));
+            .extend(quote!(factorize_deltas(#(#factors),*);));
     }
     let splits = expansion.splits.iter().map(|v| format!("#{v}"));
     let shares = expansion.shares.iter().map(|v| format!("#{v}"));
@@ -261,7 +261,7 @@ pub(super) fn device(
         quote!(recursion(rounds),)
     };
     assembly.program.print = Some(
-        syn::parse_quote!(::cq_gpu_datalog::print_rounds(#sweep resume_passes(#(#resume_passes),*), split(#(#splits),*), share(#(#shares),*))),
+        syn::parse_quote!(::cq_gpu_datalog::print_rounds(#sweep resume_passes(#(#resume_passes),*), balance_expansions(#(#splits),*), work_sharing(#(#shares),*))),
     );
     assembly.scheduling = selected.scheduling;
     assembly.maintenance = selected.maintenance;

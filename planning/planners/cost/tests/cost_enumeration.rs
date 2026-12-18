@@ -111,10 +111,10 @@ fn rocq_body(atoms: &[Vec<&str>]) -> String {
 
 // The fixture gives each occurrence its own R{i}, so the actual demanded
 // source keys can be read back without reconstructing binding semantics.
-fn write_order_case(proof: &mut String, case: usize, atoms: &[Vec<&str>], coarse: &[Candidate]) {
+fn write_order_case(proof: &mut String, case: usize, atoms: &[Vec<&str>], atom_at_a_time: &[Candidate]) {
     use std::fmt::Write;
     let mut optimum = usize::MAX;
-    let traces: Vec<_> = coarse.iter().map(|candidate| {
+    let traces: Vec<_> = atom_at_a_time.iter().map(|candidate| {
         let mut keys = vec![&[][..]; atoms.len()];
         for demand in &candidate.demands {
             let i: usize = demand.logical_relation.strip_prefix('R').unwrap().parse().unwrap();
@@ -146,11 +146,11 @@ fn complete_small_candidate_sets_equal_independent_permutations() {
     ].into_iter().enumerate() {
         let input = cq(&atom_query(&atoms));
         let actual = candidates(&input);
-        let coarse = atom_orders(&actual);
-        assert_eq!(orders(&coarse), oracle(&atoms), "{atoms:?}");
-        assert_eq!(coarse.len(), orders(&coarse).len(), "no factorial filter duplicates");
+        let atom_at_a_time = atom_orders(&actual);
+        assert_eq!(orders(&atom_at_a_time), oracle(&atoms), "{atoms:?}");
+        assert_eq!(atom_at_a_time.len(), orders(&atom_at_a_time).len(), "no factorial filter duplicates");
         if let Some((_, proof)) = &mut output {
-            write_order_case(proof, case, &atoms, &coarse);
+            write_order_case(proof, case, &atoms, &atom_at_a_time);
         }
         let distinct: BTreeSet<_> = actual.iter().map(advice).collect();
         assert_eq!(distinct.len(), actual.len(), "no valuation is generated twice");
@@ -174,15 +174,15 @@ fn repeated_reads_share_one_build_per_key() {
         relation R(src:i32,dst:i32) = (edges);
         Walk(a,d) :- R(a,b), R(b,c), R(c,d);
     "#);
-    let coarse = atom_orders(&candidates(&input));
+    let atom_at_a_time = atom_orders(&candidates(&input));
     let expected = oracle(&[vec!["a","b"], vec!["b","c"], vec!["c","d"]]);
-    assert_eq!(orders(&coarse), expected);
+    assert_eq!(orders(&atom_at_a_time), expected);
     let mut cold = usize::MAX;
     let mut warm = usize::MAX;
     let mut proof = std::env::var_os("CQ_ROCQ_SHARED").map(|path| (path, String::from(
         "From Stdlib Require Import List. From Calculus Require Import SharedOrder.\nImport ListNotations ExampleChain.\n"
     )));
-    for (case, candidate) in coarse.iter().enumerate() {
+    for (case, candidate) in atom_at_a_time.iter().enumerate() {
         realize(&input, candidate);
         let order = &candidate.order;
         let mut keys = BTreeSet::new();
@@ -223,10 +223,10 @@ fn repeated_reads_share_one_build_per_key() {
 fn field_flow_like_triangle_has_all_six_orders_and_new_key_demands() {
     let input = cq(&atom_query(&[vec!["a", "b"], vec!["b", "c"], vec!["a", "c"]]));
     let actual = candidates(&input);
-    let coarse = atom_orders(&actual);
-    assert_eq!(orders(&coarse), permutations(3).into_iter().collect());
-    assert_eq!(coarse.len(), 6);
-    let reverse = coarse.iter().find(|candidate| candidate.order == [2, 1, 0]).unwrap();
+    let atom_at_a_time = atom_orders(&actual);
+    assert_eq!(orders(&atom_at_a_time), permutations(3).into_iter().collect());
+    assert_eq!(atom_at_a_time.len(), 6);
+    let reverse = atom_at_a_time.iter().find(|candidate| candidate.order == [2, 1, 0]).unwrap();
     assert!(reverse.demands.iter().any(|demand| demand.logical_relation == "R1" && demand.key == [1]));
     assert!(reverse.demands.iter().any(|demand| demand.logical_relation == "R0" && demand.key == [0, 1]));
 }
@@ -572,9 +572,9 @@ fn the_declared_bound_on_phased_occurrences_nests_the_spaces() {
         };
         let everything: BTreeSet<String> = unbounded(&input, partial_reads).iter().map(advice).collect();
         // No phases: exactly the atom orders.
-        let coarse = space(0);
-        assert_eq!(coarse.len(), 24);
-        let mut previous = coarse;
+        let atom_at_a_time = space(0);
+        assert_eq!(atom_at_a_time.len(), 24);
+        let mut previous = atom_at_a_time;
         for bound in 1..=4 {
             let next = space(bound);
             // A larger bound keeps every candidate, and the bound selects

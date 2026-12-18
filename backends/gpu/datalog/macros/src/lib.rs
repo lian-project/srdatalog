@@ -10,7 +10,7 @@ pub fn device_storage(input: TokenStream) -> TokenStream {
     .into()
 }
 
-/// `print_rounds(resume_passes("rule@delta", "rule@delta" => passes, ...), split("rule@delta", ...), share("rule@delta", ...), manual("rule@delta" => path["read", ...], ...), observe("rule@delta" => path, ...), recursion(sweep))`.
+/// `print_rounds(resume_passes("rule@delta", "rule@delta" => passes, ...), balance_expansions("rule@delta", ...), work_sharing("rule@delta", ...), manual("rule@delta" => path["read", ...], ...), observe("rule@delta" => path, ...), recursion(sweep))`.
 /// Each section is optional. `resume_passes` selects the generated GPU resume-pass plan
 /// (two passes unless `=> passes`, at least two) and cannot replace a manual
 /// version. Observers may accompany either. A manual hook lists the hole inputs
@@ -23,8 +23,8 @@ pub fn device_storage(input: TokenStream) -> TokenStream {
 /// immediate per-key closure for all supported linear strata.
 /// `recursion(adaptive, 1, 3)` restricts automatic selection to the listed
 /// Seminaive step variants and checks their eligibility on replay.
-/// `split` requests grid-wide lists for eligible first and final expansions.
-/// `share` allows the listed versions to retain eligible expansion pools.
+/// `balance_expansions` requests grid-wide lists for eligible first and final expansions.
+/// `work_sharing` allows the listed versions to retain eligible expansion pools.
 /// An empty list requests private expansion throughout. Cooperative witness
 /// chains retain their pools, and resume-pass versions use separate descriptors.
 /// `resident("Edge", ...)` binds immutable numeric EDB declarations to borrowed
@@ -76,23 +76,23 @@ fn hooks(args: proc_macro2::TokenStream) -> syn::Result<cq_gpu_datalog_core::pri
                 }
                 continue;
             }
-            if name != "resume_passes" && name != "manual" && name != "observe" && name != "split" && name != "share" && name != "resident" {
-                return Err(syn::Error::new_spanned(name, "expected resume_passes(...), split(...), share(...), resident(...), manual(...), observe(...) or recursion(sweep)"));
+            if name != "resume_passes" && name != "manual" && name != "observe" && name != "balance_expansions" && name != "work_sharing" && name != "resident" {
+                return Err(syn::Error::new_spanned(name, "expected resume_passes(...), balance_expansions(...), work_sharing(...), resident(...), manual(...), observe(...) or recursion(sweep)"));
             }
             let content;
             syn::parenthesized!(content in input);
-            if name == "share" {
-                hooks.share.get_or_insert_with(Default::default);
+            if name == "work_sharing" {
+                hooks.work_sharing.get_or_insert_with(Default::default);
             }
             while !content.is_empty() {
                 let label: syn::LitStr = content.parse()?;
                 let key = label.value();
                 let duplicate = if name == "resident" {
                     !hooks.resident.insert(key)
-                } else if name == "split" {
-                    !hooks.split.insert(key)
-                } else if name == "share" {
-                    !hooks.share.as_mut().expect("the share section is recorded").insert(key)
+                } else if name == "balance_expansions" {
+                    !hooks.balance_expansions.insert(key)
+                } else if name == "work_sharing" {
+                    !hooks.work_sharing.as_mut().expect("the work_sharing section is recorded").insert(key)
                 } else if name == "resume_passes" {
                     let passes = if content.peek(syn::Token![=>]) {
                         content.parse::<syn::Token![=>]>()?;
@@ -181,19 +181,19 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_share_allowlist_differs_from_an_omitted_section() {
-        assert!(hooks(r#"split("A@0")"#.parse().unwrap()).unwrap().share.is_none());
-        assert!(hooks("share()".parse().unwrap()).unwrap().share.is_some_and(|share| share.is_empty()));
-        let parsed = hooks(r#"recursion(sweep), share("A@0", "B@seed")"#.parse().unwrap()).unwrap();
+    fn an_empty_work_sharing_allowlist_differs_from_an_omitted_section() {
+        assert!(hooks(r#"balance_expansions("A@0")"#.parse().unwrap()).unwrap().work_sharing.is_none());
+        assert!(hooks("work_sharing()".parse().unwrap()).unwrap().work_sharing.is_some_and(|share| share.is_empty()));
+        let parsed = hooks(r#"recursion(sweep), work_sharing("A@0", "B@seed")"#.parse().unwrap()).unwrap();
         use cq_gpu_datalog_core::print::Recursion;
-        assert!(parsed.recursion == Some(Recursion::Sweep) && parsed.share.is_some_and(|share| share.len() == 2 && share.contains("B@seed")));
+        assert!(parsed.recursion == Some(Recursion::Sweep) && parsed.work_sharing.is_some_and(|share| share.len() == 2 && share.contains("B@seed")));
         assert_eq!(hooks("recursion(rounds)".parse().unwrap()).unwrap().recursion, Some(Recursion::Rounds));
         assert_eq!(hooks("recursion(adaptive, 5, 1)".parse().unwrap()).unwrap().recursion,
             Some(Recursion::Adaptive([1, 5].into())));
         assert!(hooks("recursion(adaptive, 1, 1)".parse().unwrap()).is_err());
         assert!(hooks("recursion(sweep), recursion(rounds)".parse().unwrap()).is_err());
-        let error = hooks(r#"share("A@0"), share("A@0")"#.parse().unwrap()).err().unwrap();
-        assert!(error.to_string().contains("duplicate share label `A@0`"));
+        let error = hooks(r#"work_sharing("A@0"), work_sharing("A@0")"#.parse().unwrap()).err().unwrap();
+        assert!(error.to_string().contains("duplicate work_sharing label `A@0`"));
     }
 
     #[test]

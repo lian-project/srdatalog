@@ -390,7 +390,7 @@ fn realizations<'a>(
     let d = env.proposals.realization(h);
     let constraints = env.constraints();
     let pin = constraints.variants.get(&variant).map(std::borrow::Cow::Borrowed).unwrap_or_default();
-    let eligible = round::seminaive::factored_root(v).is_some();
+    let eligible = round::seminaive::factorized_delta(v).is_some();
     let pinned = pin.get::<FactorRoot>().copied();
     if pinned == Some(true) && !eligible {
         return Err(error(format!("variant {variant}: ineligible factor root")));
@@ -400,7 +400,7 @@ fn realizations<'a>(
         let mut roots = factors.into_iter();
         (roots.next().unwrap(), roots.next())
     } else {
-        let preferred = d.map_or(old.factor, |d| d.factor.is_some());
+        let preferred = d.map_or(old.factorize_delta, |d| d.factor.is_some());
         (factors.select(|&factor| Some(factor != preferred)).value, None)
     };
     let realize = |factor: bool| -> Result<_> {

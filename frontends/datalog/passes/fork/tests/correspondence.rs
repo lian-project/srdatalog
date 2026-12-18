@@ -1210,7 +1210,7 @@ fn step_advice_remaps_delta_occurrences_and_uses_cq_checkers() {
         let selectors = parser.parse2(args).unwrap().into_iter().collect::<Vec<_>>();
         let normal = cq_lang_datalog_round::cq::normal::normalize(&hole.cq).unwrap();
         // compile_explicit resolves the advice; check_advice runs WF-VO,
-        // VO-Order and the selected CK-Le phases on the produced schedule.
+        // VO-Order and the selected CK-LookupExpand phases on the produced schedule.
         let planned = cq_order::compile_explicit(&normal, &selectors).unwrap();
         cq_order::check_advice(&normal, &planned, &selectors).unwrap();
         let mut incomplete = selectors.clone();

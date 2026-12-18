@@ -753,14 +753,14 @@ pub struct HoleHooks {
     /// Unpinned: plan guarded propagation or private diagonal closure.
     /// Explicit sweep or rounds pins never override structural legality checks.
     pub recursion: Option<Recursion>,
-    /// GPU-LevelSplit / GPU-OutputSplit: versions whose generated terminal
-    /// splits its first-level and terminal expansions over the grid (`split;`).
-    pub split: BTreeSet<String>,
-    /// GPU-ExpansionShare: an allowlist for ordinary expansion pools. Unlisted
-    /// generated versions without resume passes receive `unshared;`. Sequence still
+    /// GPU-BalanceLevels / GPU-BalanceOutput: versions whose generated terminal
+    /// balances its first-level and terminal expansions over the grid (`balance_expansions;`).
+    pub balance_expansions: BTreeSet<String>,
+    /// GPU-WorkSharing: an allowlist for ordinary expansion pools. Unlisted
+    /// generated versions without resume passes receive `no_work_sharing;`. Sequence still
     /// applies structural eligibility and the cooperative witness exception.
     /// Resume-pass versions keep their descriptor pools and are not listed.
-    pub share: Option<BTreeSet<String>>,
+    pub work_sharing: Option<BTreeSet<String>>,
 }
 
 /// A hand-written hole and the inputs it takes, in its parameter order, as
@@ -923,8 +923,8 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
     // The relation whose candidate arena each hole's terminal fills.
     let mut owners = vec![0usize; program.holes.len()];
     let mut scans = BTreeMap::new();
-    let mut split_holes = BTreeSet::new();
-    let mut unshared_holes = BTreeSet::new();
+    let mut balanced_holes = BTreeSet::new();
+    let mut no_work_sharing_holes = BTreeSet::new();
     let mut replaced = BTreeMap::new();
     let mut resume_passes = BTreeMap::new();
     for stratum in &context.strata {
@@ -961,20 +961,20 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
                 }
                 resume_passes.insert(rule.hole, passes);
             }
-             if hooks.split.contains(&label) || hooks.split.contains(&variant) {
+             if hooks.balance_expansions.contains(&label) || hooks.balance_expansions.contains(&variant) {
                 if manual.is_some() {
-                    return Err(syn::Error::new_spanned(rule, format!("rule version `{label}` cannot be both manual and split")));
+                    return Err(syn::Error::new_spanned(rule, format!("rule version `{label}` cannot be both manual and balance_expansions")));
                 }
-                split_holes.insert(rule.hole);
+                balanced_holes.insert(rule.hole);
             }
-            if let Some(share) = &hooks.share {
+            if let Some(share) = &hooks.work_sharing {
                 // A manual replacement has no generated dispatch to share.
                  let listed = share.contains(&label) || share.contains(&variant);
                  if listed && requested.is_some() {
-                    return Err(syn::Error::new_spanned(rule, format!("rule version `{label}` cannot be both shared and resume_passes")));
+                    return Err(syn::Error::new_spanned(rule, format!("rule version `{label}` cannot be both work_sharing and resume_passes")));
                 }
                  if !listed && requested.is_none() {
-                    unshared_holes.insert(rule.hole);
+                    no_work_sharing_holes.insert(rule.hole);
                 }
             }
             if manual.is_some() && crate::bindings::head_argument(&program.holes[rule.hole]) {
@@ -1013,7 +1013,7 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
         scans.insert(entry.hole, (&entry.scan.binding, ty));
         view_labels.insert(entry.hole, (format!("view:{}", relation_name(entry.view)), phase));
     }
-    if let Some(unknown) = hooks.manual.keys().chain(hooks.resume_passes.keys()).chain(&hooks.split).chain(hooks.share.iter().flatten()).find(|key| {
+    if let Some(unknown) = hooks.manual.keys().chain(hooks.resume_passes.keys()).chain(&hooks.balance_expansions).chain(hooks.work_sharing.iter().flatten()).find(|key| {
         !context.strata.iter().flat_map(|stratum| stratum.seeds.iter().chain(&stratum.steps))
              .any(|rule| &version_label(program, rule.variant, rule.head) == *key
                  || (!hooks.manual.contains_key(*key) && &format!("#{}", rule.variant) == *key))
@@ -1034,10 +1034,10 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
     }
     // Only final rule writers are members: a key-set hole has an immediate
     // consumer, and a shared sink publishes without a Sequence result header.
-    // GPU-FactorRoot: holes whose Seminaive version factors its delta root
-    // (DL-FactorRoot) carry `factor;` on their terminal; nothing else does.
+    // GPU-KeyFactorization: holes whose Seminaive version factors its delta root
+    // (DL-KeyFactorization) carry `factorize_delta;` on their terminal; nothing else does.
     let factored: BTreeSet<_> = context.strata.iter().flat_map(|s| s.seeds.iter().chain(&s.steps))
-        .filter(|rule| program.storage.seminaive.variants[rule.variant].factor)
+        .filter(|rule| program.storage.seminaive.variants[rule.variant].factorize_delta)
         .map(|rule| rule.hole).collect();
     let writer = |i: usize| {
         let h = &program.holes[i];
@@ -1173,7 +1173,7 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
                 || !ordinary(context.strata[cycle.consumer].seeds[0].hole)
                 || stratum.view_holes.iter().any(|entry| !terminal(entry.hole))
                 || writers.iter().any(|i| !ordinary(*i) || excluded.contains(i)
-                    || split_holes.contains(i) || factored.contains(i) || shared_sinks.contains_key(i))
+                    || balanced_holes.contains(i) || factored.contains(i) || shared_sinks.contains_key(i))
                 || [cycle.edge, cycle.closure, cycle.result].iter().any(|&i|
                     device.relations[i].input.columns.iter().any(|column| column.codec.is_some()))
                 || context.relations[cycle.edge].providers.canonical.is_none()
@@ -1226,17 +1226,17 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
                     quote!(resume_passes(#passes); #arena)
                 };
             }
-            if unshared_holes.contains(&index) {
+            if no_work_sharing_holes.contains(&index) {
                 let arena = &terminal.arguments;
-                terminal.arguments = quote!(unshared; #arena);
+                terminal.arguments = quote!(no_work_sharing; #arena);
             }
-            if split_holes.contains(&index) {
+            if balanced_holes.contains(&index) {
                 let arena = &terminal.arguments;
-                terminal.arguments = quote!(split; #arena);
+                terminal.arguments = quote!(balance_expansions; #arena);
             }
             if factored.contains(&index) {
                 let arena = &terminal.arguments;
-                terminal.arguments = quote!(factor; #arena);
+                terminal.arguments = quote!(factorize_delta; #arena);
             }
             let label = match (origins[index], view_labels.get(&index)) {
                 (Some(origin), _) => crate::bindings::source_label(program, origin),
@@ -1710,7 +1710,7 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
             [rule] if !matches!(hooks.recursion, Some(Recursion::Rounds))
                 && selected.is_none_or(|variants| variants.contains(&rule.variant))
                 && set_writers.contains(&rule.hole) && !excluded.contains(&rule.hole)
-                && !split_holes.contains(&rule.hole) && !factored.contains(&rule.hole) =>
+                && !balanced_holes.contains(&rule.hole) && !factored.contains(&rule.hole) =>
                 crate::sweep::plan(program, index, automatic),
             _ => None,
         };

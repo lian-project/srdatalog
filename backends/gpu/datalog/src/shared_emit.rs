@@ -42,7 +42,7 @@ fn loops(atoms: &[Atom], start: usize, mut body: TokenStream) -> TokenStream {
             Access::Scan => {
                 let load = load(quote!(i as u64));
                 if a.leaders {
-                    // GPU-FactorRoot distinct mode: rows sorted by the read prefix
+                    // GPU-KeyFactorization distinct mode: rows sorted by the read prefix
                     // run only on the first row of each prefix group in their run.
                     let columns = (0..cols as u32).map(|c| {
                         quote!(decode_key(#src, r, (i - 1) as u64, #c) == decode_key(#src, r, i as u64, #c))

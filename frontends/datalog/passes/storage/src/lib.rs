@@ -213,7 +213,7 @@ struct Occurrence<'a> {
 /// first takes its written-order layout: the columns available at its
 /// position (DL-Available) first, then the payload, both in declaration order;
 /// a key-zero changing first occurrence reads its delta directly and a
-/// factored root its J ++ P order (DL-FactorRoot). When that order does not
+/// factored root its J ++ P order (DL-KeyFactorization). When that order does not
 /// lead with the occurrence's lookup demands (nested key sets; the hole
 /// probes it on each), the read takes the order of an earlier read of the
 /// same relation and lifetime that leads with them, or else its own order
@@ -269,8 +269,8 @@ fn bind<'a>(
             } else {
                 ensure(
                     !(position == 0
-                        && variant.factor
-                        && seminaive::factored_root(variant).is_some()),
+                        && variant.factorize_delta
+                        && seminaive::factorized_delta(variant).is_some()),
                     atom,
                     "DL-DemandLayout: a factored delta root keeps its J ++ P order, which does not lead with its lookups",
                 )?;

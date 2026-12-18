@@ -24,10 +24,10 @@ pub mod engine {
                 };
                 terminals = [::cq_gpu_sequence::translate_arena => batch];
                 round = [::cq_gpu_datalog::bind_round(binding = 5, head_cursor)];
-                // GPU-ExpansionShare: no version keeps an expansion pool. On cvc5,
+                // GPU-WorkSharing: no version keeps an expansion pool. On cvc5,
                 // coqidetop and z3 the pool shortens three of about 267 versions by
                 // 1.5-4.5 ms each and lengthens the rest (design-notes/explore/cutset, F4, F5).
-                print = ::cq_gpu_datalog::print_rounds(share());
+                print = ::cq_gpu_datalog::print_rounds(work_sharing());
             });
         };
     }

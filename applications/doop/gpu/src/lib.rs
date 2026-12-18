@@ -25,11 +25,11 @@ impl gpu_relational_runtime::SymbolCodec<doop_shared::IStr> for DoopSymbols {
 /// The engine with its round printer: `print_rounds`, or with hand-written
 /// rule holes under the `manual-joins` feature.
 macro_rules! engine {
-    // D1 rule A (DL-FactorRoot) only for the generated default program: it
+    // D1 rule A (DL-KeyFactorization) only for the generated default program: it
     // factors VPT_LoadArray@3 (#129), −17…−45% fixpoint; with manual-joins that
     // hole is the hand kernel and factoring the rest costs +1.8…+2.4%
     // (R10Factor.md, r10/factor2@2254d756 vs stack 2).
-    () => { engine!(@emit [factor_roots;] [] []); };
+    () => { engine!(@emit [factorize_deltas;] [] []); };
     ($kind:ident ($($label:literal => $path:path $([$($read:literal),* $(,)?])?),+ $(,)?)) => {
         engine!(@emit [] [, legacy($($label),+)] [, $kind($($label => $path $([$($read),*])?),+)]);
     };
@@ -83,10 +83,10 @@ macro_rules! engine {
             // #132 offer work in pass 1, so they run three passes; no rule
             // offers in pass 2 and an empty pass costs ~2.7 us per launch,
             // so the rest run two (R10Shape-data/trace, `cq_frontier`).
-            // GPU-LevelSplit + GPU-OutputSplit: authored until the planner
+            // GPU-BalanceLevels + GPU-BalanceOutput: authored until the planner
             // decides which levels carry a split kernel (planner-redo DESIGN
             // §3.3); every other version keeps the fsplit schedule.
-            // GPU-ExpansionShare: the versions whose expansion pool pays for
+            // GPU-WorkSharing: the versions whose expansion pool pays for
             // itself, authored until degree evidence decides. On kotlin, soot,
             // scala and jython each runs longer with no pool (IFPT_Store@3
             // 18 -> 219 ms of kernel time on kotlin); every other generated
@@ -95,8 +95,8 @@ macro_rules! engine {
             print = ::cq_gpu_datalog::print_rounds(
                 resume_passes("VPT_Cast@0", "VPT_Cast@4", "AIPT_Store@2", "AIPT_Store@3",
                          "VPT_LoadArray@2" => 3, "VPT_LoadField@2", "VPT_LoadField@3" => 3),
-                split("VPT_AssignLocal@2", "VPT_LoadField@3"),
-                share("IFPT_Store@2", "IFPT_Store@3", "VPT_Assign@0", "VPT_Assign@1", "VPT_LoadArray@3") $($hooks)*
+                balance_expansions("VPT_AssignLocal@2", "VPT_LoadField@3"),
+                work_sharing("IFPT_Store@2", "IFPT_Store@3", "VPT_Assign@0", "VPT_Assign@1", "VPT_LoadArray@3") $($hooks)*
             );
         });
     };

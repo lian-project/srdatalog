@@ -109,6 +109,8 @@ Terminology follows [Soufflé rule scheduling](https://souffle-lang.github.io/ha
 | `schedule(asynchronous)` | Asynchronous (chaotic) fixpoint iteration: a relation's new rows are released to their readers without a global step barrier (Cousot and Cousot 1977). `synchronous` progress is the barrier-per-step alternative. |
 | `schedule(whole)`, `schedule(by_head)`, `schedule(per_hole)` | Wave grouping only: one wave per nonempty phase, per head relation, or per rule version. Grouping is independent of progress. |
 | `resume_passes(n)` | Multi-pass work list on the GPU: `n` launches of one dispatch, each resuming the expansions the previous launch saved. |
+| `factorize_deltas`, `DL-KeyFactorization` | Key-payload factorization of the delta relation of a delta-first rule version: the join runs once per distinct join key (factorised representation, Olteanu and Závodný 2015). `rejoin_payload` (`DL-RejoinPayload`) joins the per-key result back to the delta to restore the payload columns. |
+| `balance_expansions(...)`, `work_sharing(...)` in `print_rounds` | GPU launch balancing: load-balanced search over the output prefix sum plus a first-level work list, and work sharing of unfinished expansions through a common pool. The editable schedule still spells them `split_levels(...)` and `expansion_pool(shared\|private)`. |
 | canonical layout, `canonical(ordered)` | The primary index of a relation: the one layout that stores it and owns duplicate elimination on admission. `canonical(ordered)` gives that index the column order of a read layout so one ordered index serves both; it does not sort rows. |
 
 ### Named choices and replay
@@ -2096,7 +2098,7 @@ These directives go **inside** `::cq_datalog::passes::seminaive(...)`. The [pars
 - `plan(Extend, order(Path@1, Path@0));` prioritizes the listed occurrences. Unnamed positive atoms retain written priority. The compiler still checks bindings, dependencies and legality.
 - `plan(Extend, order(Path@0, Path@1(y), Path@1));` requests a partial lookup on bound `y` before expanding the right tuple. A partial read can also introduce one variable. Each partially read occurrence needs a full read. `smallest(R@0, S@1)` after an order requests a checked intersection at those occurrences, not a general heuristic; it requires a matching physical site and `cq-rewrites`.
 - `known(admit)` keeps the committed-row test at admission. `known(at(level 2))` places it after the second positive read, once all head variables are bound. Levels are **one-based**. This does not remove within-round deduplication. GPU uses admission, not `known(at(...))`.
-- `hoist_invariants;` moves eligible frozen filters out of recursion. `factor_roots;` applies to eligible roots; `factor_roots(1, 2);` selects variants. `factor_roots(fan_back);` permits rejoining deferred columns. See [the checked transformations](../frontends/datalog/facade/configuration/src/passes.rs).
+- `hoist_invariants;` moves eligible frozen filters out of recursion. `factorize_deltas;` applies to eligible roots; `factorize_deltas(1, 2);` selects variants. `factorize_deltas(rejoin_payload);` permits rejoining deferred columns. See [the checked transformations](../frontends/datalog/facade/configuration/src/passes.rs).
 
 On an unadvised pipeline, `cq = pipeline { plan = ::mini_linq::passes::plan(no_reduce); };` disables the default reduction. Do not also give that planner conflicting arguments through rule advice. An order must have a planner that can accept it.
 

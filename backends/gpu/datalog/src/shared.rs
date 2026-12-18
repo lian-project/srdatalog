@@ -19,7 +19,7 @@ struct Atom {
     vars: Vec<usize>,
     keys: usize,
     access: Access,
-    /// GPU-FactorRoot distinct mode (DL-FanBack root): the scan reads a proper
+    /// GPU-KeyFactorization distinct mode (DL-RejoinPayload root): the scan reads a proper
     /// prefix of its sorted columns, the rest are `_`, so it visits only the
     /// first row of each prefix group (the distinct projection; set heads).
     leaders: bool,
@@ -84,9 +84,9 @@ fn body(program: &Program, component: usize, rule: &RuleHole, symbols: &Symbols)
         if decl.columns.len() != atom.args.len() || !decl.columns.iter().all(column_ok) { return None; }
         if is_delta { delta = Some((program.storage.seminaive.variants[rule.variant].delta?, host.clone())); }
         let before = names.len();
-        // A DL-FanBack root's trailing wildcards are unread sorted columns.
+        // A DL-RejoinPayload root's trailing wildcards are unread sorted columns.
         // Every other body keeps the all-variable requirement unchanged.
-        let read = if i == 0 && program.storage.seminaive.variants[rule.variant].fanback {
+        let read = if i == 0 && program.storage.seminaive.variants[rule.variant].rejoin_payload {
             atom.args.len() - atom.args.iter().rev().take_while(|a| matches!(cq_syntax::rust::unparen(a), syn::Expr::Infer(_))).count()
         } else {
             atom.args.len()
