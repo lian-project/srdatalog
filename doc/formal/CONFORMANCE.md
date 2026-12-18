@@ -200,6 +200,85 @@ nonlinear derivations, an unseeded cycle, a switch from full to delta,
 a separate framed cell, missing ownership, insufficient fuel and an empty
 domain. It also computes a fact on which raw driver outputs differ.
 
+#### When can a different algorithm replace a whole component?
+
+The observation matters. In ascending order of freedom:
+
+| Observation | What a replacement must preserve | Example |
+|---|---|---|
+| Candidate bag | Each witness with its multiplicity | Reusing a traversal for several consumers |
+| Admitted round | The same new set in this round, under the history invariant | Full versus delta evaluation |
+| Saturated state | The least closed set, not the intermediate frontiers | Finishing a sparse prefix by a graph traversal |
+| Consumer result | Only the specified observation of the final state | The diagonal of a private transitive closure |
+
+The last two contracts do not justify a substitution into a context that
+records the earlier observations. In particular, the graph test below is
+**not** a test of `covers` in `RecursivePlan`.
+
+[FiniteClosure](proofs/calculus/FiniteClosure.v) uses `Iteration.reference`
+on an enumeration containing every fact. For monotone `F`, `close(S)` is
+the least superset of `S` closed under `F`. Repeated entries are harmless.
+`restart` proves that starting again from any `P` between `S` and `close(S)`
+gives the same saturation. `local_saturation` proves that replacing the
+step of one group by its entire closure preserves the least common solution
+with another group. Neither theorem proves fair scheduling, race freedom,
+or profitability.
+
+[HornClosure](proofs/calculus/HornClosure.v) specializes this to `Positive`'s
+nonempty witnesses. Frozen predicates have already been evaluated; ground
+facts with no recursive premises are supplied as seeds. For a **fixed**
+finite system, the checks quantify over every initial set of facts:
+
+- `entails P Q` checks every implication of `Q` by closing its premises under
+  `P`. `equivalent_exact` checks both directions. To test redundancy, compare
+  the original rules with the rules after deletion.
+- `obstruction` looks for a head `b` with enabling premises `W` such that
+  no `a` in `W` derives `b` by itself. `counterexample` certifies a reported
+  failure. `additive_exact` and `graph_exact` prove that absence of such a
+  witness is equivalent both to preservation of binary unions by closure
+  and to reachability in a fixed graph on the facts. `graph_correct`
+  constructs one such graph using singleton closures.
+- `a → b, a ∧ b → c` passes: it has the same closure as `a → b, a → c`
+  even though the first step differs. Remove `a → b` from the first system
+  and the check returns `c` with the two indispensable joint premises.
+
+This is an executable reference decision procedure, not a recommendation to
+ground a query or materialize the reachability relation at planning time.
+It does not decide equivalence for all databases, or for a restricted family
+of legal seeds. A negative result need not rule out a different encoding,
+a richer seed computation, or a consumer-specific replacement.
+
+Key partitioning has a different proof. `slice_round` allows a subset of
+facts whenever each retained head keeps every recursive premise of every
+one of its witnesses. Restricting the rules and seeds then preserves **each
+reference round** on that subset, even for nonlinear rules. Slices may
+overlap; this theorem does not license counting the overlap twice.
+
+For example, in Polonius `N5` moves a loan between origins at a point and
+`N6` moves it along a control-flow edge. With `subset`, liveness and kills
+frozen, each enabled transition needs only one recursive fact. They form
+one graph per loan on `(origin, point)`; the kill test is at the **source**
+and the liveness test at the **destination**. This reasoning does not
+authorize the current GPU sweep: `dl-round/src/propagation.rs` recognizes
+one step with one changed column and a binary frozen edge. The limit of
+one positive guard in `datalog-runtime/src/sweep.rs` belongs to its mask
+construction, not to graph reachability. Conversely, Polonius `N2` composing
+two `subset` facts can require both. Its generator-edge formulation needs
+a separate argument about the generators, not just a scheduling change.
+
+[SupportReduction](proofs/calculus/SupportReduction.v) uses the **same**
+positive witness semantics for semijoin pruning, with eliminated rows as
+facts. Each occurrence-tagged row needs a match in every required support
+group. An empty group seeds a deletion; a nonempty group gives an implication
+from loss of all its members. No groups means no reason to delete. The
+complement of the least loss closure is the greatest locally supported set,
+also obtained by a quiescent delta run satisfying the iteration invariant.
+For the positive `AtomOrder` fragment, the input rows bound the computation
+and every complete valuation survives. On the Boolean triangle `x = y`,
+`y = z`, `z ≠ x`, no row is deleted but no valuation exists. Thus this
+does not prove global consistency, nor that a particular partial or two-pass
+MiniLinq schedule computes the full local closure.
+
 ### 6. Physical representation and materialization
 
 [Materialization](proofs/calculus/Materialization.v) separates the
@@ -225,6 +304,47 @@ disjointness and distribute over disjoint union. This admits `selection`;
 a many-to-one projection cannot in general reuse this maintenance proof.
 [Layouts](proofs/calculus/Layouts.v) instantiates the interface with a
 duplicate-free row list and an incrementally extended dense bitmap.
+
+[ViewProjection](proofs/calculus/ViewProjection.v) separates two conditions
+on filtering rows and projecting their columns. Projection always distributes
+over union. Transporting disjoint batches without readmission requires
+injectivity on the retained rows, and with decidable row equality this is
+also necessary. Fixing a column before dropping it gives a `View`; dropping
+a free bit can both duplicate a batch and turn a fresh row into a known key.
+Thus partitioning the computation and appending its outputs as fresh facts
+are different permissions.
+
+#### Sharing work by key
+
+[Factorization](proofs/calculus/Factorization.v) treats a scan as a bag
+of occurrences. Given a key `k(r)`, a pure computation `W(k)` over one
+snapshot, and an arbitrary continuation `emit(r,w)`, `factor` proves
+
+```text
+for r in rows:                 for k in distinct(map key rows):
+  for w in W(k(r)):              for w in W(k):
+    emit(r,w)                      for r in rows with key k: emit(r,w)
+```
+
+equal **up to permutation**, not sequence equality. The proof constructs
+the groups, including repeated rows, and uses `exchange` to commute two
+independent enumerations. Delta factorization carries the group; payload
+rejoin must recover the same group from the same changing relation.
+The continuation may still depend on the entire row. A distinct-key scan
+alone is insufficient even for sets if a discarded payload affects output.
+
+The same `exchange` interchanges a list of sinks and a common traversal:
+tag outputs by sink, and keep every witness. `cache_exact` characterizes
+reuse for arbitrary pure consumers of witnesses: every read at a key
+must return the same bag as its cached lookup. In contrast, a projected
+union can use `union_support` and `distinct_keys` when only membership
+is observed: two equal witnesses can produce one result instead of two.
+This composes with `Partition.admission`, not with a count of candidates.
+
+These are laws about enumerations. They do not verify Rust dependency
+analysis, storage order, equality of physical snapshots, or the GPU
+implementations. In particular, sharing across a publication needs a
+separate proof that the observed reads have not changed.
 
 ### 7. Parallel composition and synchronization
 
