@@ -186,7 +186,7 @@ variant!(SequentialThreshold, ParallelPlan, sequential_threshold, "inline_below"
 variant!(ExpansionPool, DeviceRules, expansion_pool, "pool", ExpansionPolicy, Names::evaluate,
     |_origin, value| {
         if matches!(value, ExpansionPolicy::ResumePasses(0 | 1)) {
-            return Err(super::error("a frontier needs at least two passes"));
+            return Err(super::error("resume_passes needs at least two passes"));
         }
     });
 variant!(SplitLevels, DeviceRules, split_levels, "split", bool, boolean);

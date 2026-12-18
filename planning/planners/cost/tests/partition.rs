@@ -222,18 +222,18 @@ fn device_search_keeps_unpriced_offers_and_replays_the_joint_winner() {
     assert_eq!(restored.plan().maintenance["R"].ratio, 3);
     assert!(restored.program().overrides.contains(&1));
 
-    // A manual ratio need not be in any family. Frontier permits only spread,
+    // A manual ratio need not be in any family. Resume passes require spread,
     // so neither selected coordinate should require a receipt entry now.
-    let pinned = "size_ratio(R, 5); recursive { factor_root(false); expansion_pool(frontier(3)); }";
+    let pinned = "size_ratio(R, 5); recursive { factor_root(false); expansion_pool(resume_passes(3)); }";
     let fixed = plans(pinned).replay(&Default::default()).unwrap();
     assert_eq!(fixed.plan().maintenance["R"].ratio, 5);
     assert_eq!(fixed.plan().maintenance["R"].basis, "pinned");
     assert!(fixed.plan().scheduling[&1].distribute_roots);
-    assert_eq!(fixed.program().expansion.frontiers, [(1, 3)]);
+    assert_eq!(fixed.program().expansion.resume_passes, [(1, 3)]);
     assert!(plans(pinned).replay(&bindings).is_err());
-    let conflict = "size_ratio(R, 5); recursive { factor_root(false); expansion_pool(frontier(3)); distribute_roots(false); }";
+    let conflict = "size_ratio(R, 5); recursive { factor_root(false); expansion_pool(resume_passes(3)); distribute_roots(false); }";
     let failure = plans(conflict).replay(&Default::default()).err().unwrap();
-    assert!(failure.to_string().contains("frontier requires spread"), "{failure}");
+    assert!(failure.to_string().contains("resume passes require spread"), "{failure}");
 }
 
 fn diagonal() -> (Program, Database) {
@@ -369,7 +369,7 @@ fn offered_rules_keep_coupled_fields_and_bind_the_driver_after_expansion() {
     let mut application = Library::default();
     application.offer::<Expansion>(|_, &v| {
         let split = Expansion { factor_root: false, split_levels: true, pool: ExpansionPolicy::Shared };
-        let frontier = Expansion { split_levels: false, pool: ExpansionPolicy::Frontier(3), ..split };
+        let frontier = Expansion { split_levels: false, pool: ExpansionPolicy::ResumePasses(3), ..split };
         Ok(if v == 1 { vec![split, frontier, split] } else { vec![] })
     });
     application.offer::<RuleCandidate>(|_, &v| {
@@ -403,10 +403,10 @@ fn offered_rules_keep_coupled_fields_and_bind_the_driver_after_expansion() {
         seen.push((step.expansion_pool, step.split_levels, driver, step.reserve_previous_output, step.distribute_roots));
         Ok(step.reserve_previous_output)
     }).unwrap();
-    // Stock and the split admit two placements each; the frontier admits
+    // Stock and the split admit two placements each; the resumable plan admits
     // one. The complete offer must not create a product of its fields.
     assert_eq!(seen.len(), 6);
-    assert!(seen.contains(&(ExpansionPolicy::Frontier(3), false, Recursion::Rounds, true, true)));
+    assert!(seen.contains(&(ExpansionPolicy::ResumePasses(3), false, Recursion::Rounds, true, true)));
     for spread in [true, false] {
         assert!(seen.contains(&(ExpansionPolicy::Private, false, Recursion::Adaptive, true, spread)));
         assert!(seen.contains(&(ExpansionPolicy::Shared, true, Recursion::Rounds, true, spread)));
@@ -467,11 +467,11 @@ fn device_offers_cannot_authorize_an_unimplemented_rule() {
         (0, RuleCandidate { expansion: Expansion { factor_root: true, ..seed.expansion }, ..seed }, "ineligible factor root"),
         (1, RuleCandidate { expansion: Expansion { split_levels: true, ..step.expansion }, ..step }, "incompatible recursive driver"),
         (1, RuleCandidate { recursion: Some(Recursion::CycleMembers), ..step }, "incompatible recursive driver"),
-        (1, RuleCandidate { expansion: Expansion { pool: ExpansionPolicy::Frontier(1), ..step.expansion }, ..step }, "at least two passes"),
+        (1, RuleCandidate { expansion: Expansion { pool: ExpansionPolicy::ResumePasses(1), ..step.expansion }, ..step }, "at least two passes"),
         (1, RuleCandidate {
-            expansion: Expansion { pool: ExpansionPolicy::Frontier(3), ..step.expansion },
+            expansion: Expansion { pool: ExpansionPolicy::ResumePasses(3), ..step.expansion },
             recursion: Some(Recursion::Rounds), spread: false, ..step
-        }, "frontier requires spread"),
+        }, "resume passes require spread"),
     ] {
         let mut library = Library::default();
         library.offer::<RuleCandidate>(move |_, &v| Ok(if v == variant { vec![candidate] } else { vec![] }));

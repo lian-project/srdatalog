@@ -53,7 +53,7 @@ first-order `fn` graphs and `return`. Packages parse their own arguments.
 rule delta seed recursive original valuation join_order
 execution_model execution_costs pull push price
 grain_size sequential_threshold chunks_per_worker
-size_ratio recursion sweep rounds shared private expansion_pool frontier
+size_ratio recursion sweep rounds shared private expansion_pool resume_passes
 split_levels factor_root distribute_roots reserve_previous_output
 ```
 
@@ -82,7 +82,7 @@ all selectors. They may still refer to a particular relation.
 | `size_ratio(Path, 4);` | GPU program | Set the sorted-run merge ratio for `Path` to 4. The relation must own its maintenance and the ratio must be at least 2. |
 | `expansion_pool(private);` | GPU constraint | Disable work sharing through the expansion pool. |
 | `expansion_pool(shared);` | GPU constraint | Allow idle blocks to claim batches from eligible expansions. |
-| `expansion_pool(frontier(3));` | GPU constraint | Use 3 launches, including the first, to resume unfinished expansion work. Requires at least 2 launches, distributed roots and an eligible terminal. |
+| `expansion_pool(resume_passes(3));` | GPU constraint | Use 3 launches, including the first, to resume unfinished expansion work. Requires at least 2 launches, distributed roots and an eligible terminal. |
 | `factor_root(true);` | GPU constraint | Group an eligible delta-first read by key so the rest of the rule can run once per group. |
 | `split_levels(true);` | GPU constraint | Request separate launches for eligible first or final range expansions. |
 | `distribute_roots(true);` | GPU constraint | Spread root rows across blocks. This is separate from sharing descendant work. |
@@ -799,10 +799,10 @@ lab.constructor("resume", |_, args| {
 library.install("lab", lab)?;
 ```
 
-`expansion_pool(lab::resume(3));` and `expansion_pool(frontier(3));`
+`expansion_pool(lab::resume(3));` and `expansion_pool(resume_passes(3));`
 constrain the same coordinate. Saving the plan prints the latter, regardless
 of input spelling. Replace old `resume_passes(n);` statements with
-`expansion_pool(frontier(n));`. `frontier` is a constructor, not a statement.
+`expansion_pool(resume_passes(n));`. `resume_passes` is a constructor, not a statement.
 Numeric scan properties and Boolean rule properties also accept registered
 values of their respective types (`usize` and `bool`).
 
@@ -2220,8 +2220,8 @@ Use a variant from `.parallel.variants`. `PlanConstraints::restrict` intersects 
 
 There are three separate evaluations. A cost is not a query result, and executing a compiler pass is not executing a rule.
 
-1. **Selection.** In the [typed route API](https://github.com/lian-project/mini-linq/blob/0da1b82bc32bc9fec67f586e505e7f2019dbfa82/compiler/cq-stage/src/route.rs), `Route<A,B,O>` describes a path from language `A` to `B` preserving observation `O` (what the caller can distinguish). `id` is empty. `then` requires a matching intermediate language and the same observation. `Choice::or` takes the challenger only if both prices are known and the challenger is strictly cheaper. A tie or unknown keeps the first. For independent routes `Choice::then` adds prices; missing prices or overflow give an unknown price. Shared index builds must be priced jointly. This is not a global runtime optimality guarantee.
-2. **Compilation.** Resolve the named fields against defaults to obtain an ordered queue. For a pass `f` with arguments `a`, compilation of `f(a); rest` on program `x` first checks and transforms `x` to `y`, then compiles `rest` on `y`. Rejection stops that path. A rewrite additionally checks correspondence in the same language. A terminal emits Rust instead of continuing. Fork records nested queues, so the outer printer can expand each hole under its own context. See [ST-Entry and ST-Next](https://github.com/lian-project/mini-linq/blob/0da1b82bc32bc9fec67f586e505e7f2019dbfa82/doc/formal/composition.tex).
-3. **Execution.** In synchronous rounds, all evaluations read the committed snapshot. For each head, the next delta is the **set** of produced rows minus rows already committed. Publication adds the delta to the committed set. Waves may change overlap, not what a reader sees. Stop when all deltas are empty. For example, finding `(1,4)` through both `(1,2)` and `(1,3)` still admits it once. This permits duplicates before set admission, not at a consumer that counts them. See [DL-WaveCommute and the relational progress rules](formal/datalog.tex).
+1. **Selection.** In the [typed route API](https://github.com/lian-project/mini-linq/blob/704da7c639072fbd800a655ce226eb51ead2d1f5/compiler/cq-stage/src/route.rs), `Route<A,B,O>` describes a path from language `A` to `B` preserving observation `O` (what the caller can distinguish). `id` is empty. `then` requires a matching intermediate language and the same observation. `Choice::or` takes the challenger only if both prices are known and the challenger is strictly cheaper. A tie or unknown keeps the first. For independent routes `Choice::then` adds prices; missing prices or overflow give an unknown price. Shared index builds must be priced jointly. This is not a global runtime optimality guarantee.
+2. **Compilation.** Resolve the named fields against defaults to obtain an ordered queue. For a pass `f` with arguments `a`, compilation of `f(a); rest` on program `x` first checks and transforms `x` to `y`, then compiles `rest` on `y`. Rejection stops that path. A rewrite additionally checks correspondence in the same language. A terminal emits Rust instead of continuing. Fork records nested queues, so the outer printer can expand each hole under its own context. See [ST-Entry and ST-Next](https://github.com/lian-project/mini-linq/blob/704da7c639072fbd800a655ce226eb51ead2d1f5/doc/formal/composition.tex).
+3. **Execution.** In synchronous rounds, all evaluations read the committed snapshot. For each head, the next delta is the **set** of produced rows minus rows already committed. Publication adds the delta to the committed set. Waves may change overlap, not what a reader sees. Stop when all deltas are empty. For example, finding `(1,4)` through both `(1,2)` and `(1,3)` still admits it once. This permits duplicates before set admission, not at a consumer that counts them. See [DL-WaveCommute and the asynchronous progress rules](formal/datalog.tex).
 
 **Trust boundary.** The named syntax is not a statically typed language of arbitrary optimizers. A pass path is a Rust macro name and its arguments are opaque until that pass reads them. Typed routes check declared endpoints, not the truth of a macro's semantic claims. Preservation by composition assumes each accepted pass preserves the required observation, providers obey their contracts and embedded Rust is pure and total. Compilation can reject a route, and unbounded recursive value generation can diverge. Neither a successful parse nor a low estimated cost proves otherwise.

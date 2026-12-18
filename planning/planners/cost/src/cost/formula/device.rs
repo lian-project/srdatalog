@@ -1,5 +1,5 @@
 //! GPU composition. The generic path algebra knows neither this refinement
-//! nor the producer's cut model. A cut suggestion is not a frontier proof.
+//! nor the producer's cut model. A cut suggestion does not establish resume passes.
 //! Bind stock suggestions and application expansions to their dependent
 //! continuations before comparing complete rules.
 use super::{ExpansionPolicy, Origin, PlanningContext, Result, RuleConstraints, error, round};
@@ -110,7 +110,7 @@ pub fn propagations(planned: &round::Program, sweep: Option<bool>) -> Vec<Propag
 }
 
 /// Coupled choices: grid splits address edge expansions; only interior
-/// boundaries suggest sharing. Neither request manufactures frontier records.
+/// boundaries suggest sharing. Neither request manufactures resume passes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Expansion {
     pub factor_root: bool,
@@ -119,7 +119,7 @@ pub struct Expansion {
 }
 
 /// `Library::offer::<Expansion>` supplies a coupled implementation for
-/// one Incremental variant. The provider supplies its legal continuations.
+/// one Seminaive variant. The provider supplies its legal continuations.
 impl Domain for Expansion {
     type Key = usize;
     type Value = Self;
@@ -328,7 +328,7 @@ impl RuleOptions<'_> {
                 && split.is_none_or(|b| b == e.split_levels)
                 && pool.is_none_or(|p| p == e.pool)
                 && reserve.is_none_or(|b| b == r.reserve_previous)
-                && spread.is_none_or(|b| b == r.spread && (b || !matches!(e.pool, ExpansionPolicy::Frontier(_))))
+                && spread.is_none_or(|b| b == r.spread && (b || !matches!(e.pool, ExpansionPolicy::ResumePasses(_))))
                 && (self.sweep.is_none() || e.driver(self.seed, shape, self.sweep) == r.recursion)
         });
         Ok(Alternatives::new(first).extend(rest))
@@ -383,14 +383,14 @@ pub fn rule_options<'a>(
 fn realizations<'a>(
     env: &'a PlanningContext<'_, '_>, h: &'a HoleAdvice, variant: usize, seed: bool, open: bool,
 ) -> Result<(RuleOptions<'a>, Option<RuleOptions<'a>>)> {
-    let old = &env.recorded.storage.incremental.variants[variant];
-    let v = env.planned.storage.incremental.variants.get(variant)
+    let old = &env.recorded.storage.seminaive.variants[variant];
+    let v = env.planned.storage.seminaive.variants.get(variant)
         .filter(|v| v.rule == old.rule && v.delta == old.delta)
         .ok_or_else(|| error("variant identity changed during adoption"))?;
     let d = env.proposals.realization(h);
     let constraints = env.constraints();
     let pin = constraints.variants.get(&variant).map(std::borrow::Cow::Borrowed).unwrap_or_default();
-    let eligible = round::incremental::factored_root(v).is_some();
+    let eligible = round::seminaive::factored_root(v).is_some();
     let pinned = pin.get::<FactorRoot>().copied();
     if pinned == Some(true) && !eligible {
         return Err(error(format!("variant {variant}: ineligible factor root")));
@@ -444,7 +444,7 @@ pub fn cycle_recursions(
     Some((cycle.variant, Alternatives::new(current).extend(eligible.then_some(Recursion::CycleMembers))))
 }
 
-/// Coordinates are stable Incremental variants or independent storage owners.
+/// Coordinates are stable Seminaive variants or independent storage owners.
 /// A cycle is keyed by the step whose recursive driver it would replace.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeviceChoice<'a> {
@@ -766,7 +766,7 @@ impl<'s> PartialPlan<'s> {
         &mut self, env: &'s PlanningContext<'_, '_>, site: &impl Fn(DeviceChoice<'_>) -> Option<String>,
     ) -> Result<()> {
         let pins = &env.constraints().ratios;
-        let source = &env.recorded.storage.incremental.strata.source;
+        let source = &env.recorded.storage.seminaive.strata.source;
         let device = env.recorded.storage.device.as_ref().ok_or_else(|| error("missing device realization"))?;
         for (decl, stored) in source.declarations.iter().zip(&device.relations) {
             if decl.value.is_some() || source.views.iter().any(|v| {

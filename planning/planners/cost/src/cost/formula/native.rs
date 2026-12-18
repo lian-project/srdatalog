@@ -1157,7 +1157,7 @@ impl<P: Provider<Output = CodegenPlan>> Candidate<P> {
     /// search already applied its edits before validating the physical plan.
     pub fn emit_macro(self) -> Result<PhysicalPlan> {
         use cq_schedule::policy::Residualize;
-        let variants = self.frame.solution.compiled.1.storage.incremental.variants.len();
+        let variants = self.frame.solution.compiled.1.storage.seminaive.variants.len();
         let checks = Rc::clone(&self.frame.checks);
         self.emit_with(|record, report, code| {
             super::macro_plan(report, code, variants, checks.request(), Some(&record.input_hash))?
