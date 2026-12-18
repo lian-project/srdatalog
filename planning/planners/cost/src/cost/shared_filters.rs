@@ -5,7 +5,7 @@
 //! sums of overlapping kernel times nor per-round averages price the change.
 use cq_cost_model::record::{Configuration, Result, check_hash};
 use cq_datalog_configuration::passes::{shared_filter_hash, stratify};
-use cq_lang_datalog_round::incremental::strata::source;
+use cq_lang_datalog_round::seminaive::strata::source;
 use proc_macro2::TokenStream;
 use quote::quote;
 use serde::{Deserialize, Serialize};

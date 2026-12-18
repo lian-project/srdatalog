@@ -85,13 +85,13 @@ pub fn generate(seed: u64) -> Program {
 pub const CPU_ROUTES: &[(&str, &str)] = &[
     (
         "incremental",
-        "print = cq_datalog_test_passes::eval_incremental_from_round;",
+        "print = cq_datalog_test_passes::eval_seminaive_from_round;",
     ),
     ("round", "print = cq_datalog_test_passes::eval_round;"),
     ("sequential", ""),
     (
         "rayon",
-        "storage_rewrites = [cq_datalog_parallel::shard_storage]; round = [cq_datalog_schedule::schedule(relational), cq_datalog_parallel::partition(threshold = 0, grain = 2)]; print = cq_datalog_parallel::print_rounds;",
+        "storage_rewrites = [cq_datalog_parallel::shard_storage]; round = [cq_datalog_schedule::schedule(asynchronous), cq_datalog_parallel::partition(threshold = 0, grain = 2)]; print = cq_datalog_parallel::print_rounds;",
     ),
     (
         "sharded",

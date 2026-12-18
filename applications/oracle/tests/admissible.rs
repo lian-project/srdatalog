@@ -1,4 +1,4 @@
-//! Executable alternatives plus independent typed Source, Incremental, and Round references.
+//! Executable alternatives plus independent typed Source, Seminaive, and Round references.
 //! Rewritten Round executes coarser strata, alternate layouts, and recorded choices;
 //! the ordinary compiler defaults remain untouched.
 use cq_datalog_testkit::{RefinementFailure, check_refinement};
@@ -10,8 +10,8 @@ macro_rules! reference {
 macro_rules! sequential {
     ($($source:tt)*) => {{
         let production = cq_datalog::datalog! { $($source)* }.collect::<HashSet<_>>();
-        let incremental = cq_datalog::datalog! {
-            pipeline { print = cq_datalog_test_passes::eval_incremental_from_round; }
+        let seminaive = cq_datalog::datalog! {
+            pipeline { print = cq_datalog_test_passes::eval_seminaive_from_round; }
             $($source)*
         };
         let round = cq_datalog::datalog! {
@@ -19,8 +19,8 @@ macro_rules! sequential {
             $($source)*
         };
         let rewritten = alternate_with!(cq_datalog_test_passes::eval_round; $($source)*);
-        assert_eq!(incremental, production, "Incremental versus production");
-        assert_eq!(round, incremental, "Round versus Incremental");
+        assert_eq!(seminaive, production, "Seminaive versus production");
+        assert_eq!(round, seminaive, "Round versus Seminaive");
         assert_eq!(rewritten, round, "coarser strata and alternate layouts");
         production
     }};
@@ -32,7 +32,7 @@ macro_rules! alternate_with {
             pipeline {
                 cq_datalog::passes::stratify,
                 cq_datalog_test_passes::merge_strata,
-                cq_datalog::passes::incremental,
+                cq_datalog::passes::seminaive,
                 cq_datalog::passes::storage,
                 cq_datalog_test_passes::alternate_storage,
                 cq_datalog::passes::fork,
@@ -276,11 +276,11 @@ macro_rules! recorded_choices {
             }
             $($source)*
         };
-        let incremental = cq_datalog::datalog! {
-            pipeline { print = cq_datalog_test_passes::eval_incremental_from_round; }
+        let seminaive = cq_datalog::datalog! {
+            pipeline { print = cq_datalog_test_passes::eval_seminaive_from_round; }
             $($source)*
         };
-        assert_eq!(round, incremental, "recorded choices preserve Incremental answers");
+        assert_eq!(round, seminaive, "recorded choices preserve Seminaive answers");
         assert_eq!(production, round, "recorded choices match production");
         production
     }};

@@ -40,7 +40,7 @@ rule(Extend) {
 
 A **rule** is one source clause. A recursive rule can have several **versions** in semi-naive evaluation. In each version, one body atom reads the **delta** (new rows). A **join order** is the order in which positive atoms are first read. These are different decisions: a delta input need not be read first.
 
-An atom is named by its source relation. If a relation occurs more than once, `Path@1` names the occurrence at zero-based body clause 1. This is the same syntax as incremental advice. Physical index and generated view names are not part of this interface.
+An atom is named by its source relation. If a relation occurs more than once, `Path@1` names the occurrence at zero-based body clause 1. This is the same syntax as seminaive advice. Physical index and generated view names are not part of this interface.
 
 ### Stock schedule vocabulary
 
@@ -102,6 +102,14 @@ compiler. Missing, ambiguous, repeated or ineligible occurrences reject.
 See the [formal semantics](formal/CONFORMANCE.md#15-implementation-constraints-and-finite-search).
 
 Terminology follows [Soufflé rule scheduling](https://souffle-lang.github.io/handtuning), [database execution models](https://15445.courses.cs.cmu.edu/fall2025/notes/13-queryexecution1.pdf) and [compiler passes and analyses](https://mlir.llvm.org/docs/PassManagement). The syntax is SRDatalog's, not a parser for those systems.
+
+| Name | Read it as |
+| --- | --- |
+| `seminaive` pass, `DL-Seminaive` | Semi-naive evaluation: one delta-rule version per changing body occurrence (Bancilhon 1986). It is not incremental view maintenance; the engine is insert-only. |
+| `schedule(asynchronous)` | Asynchronous (chaotic) fixpoint iteration: a relation's new rows are released to their readers without a global step barrier (Cousot and Cousot 1977). `synchronous` progress is the barrier-per-step alternative. |
+| `schedule(whole)`, `schedule(by_head)`, `schedule(per_hole)` | Wave grouping only: one wave per nonempty phase, per head relation, or per rule version. Grouping is independent of progress. |
+| `resume_passes(n)` | Multi-pass work list on the GPU: `n` launches of one dispatch, each resuming the expansions the previous launch saved. |
+| canonical layout, `canonical(ordered)` | The primary index of a relation: the one layout that stores it and owns duplicate elimination on admission. `canonical(ordered)` gives that index the column order of a read layout so one ordered index serves both; it does not sort rows. |
 
 ### Named choices and replay
 
@@ -649,7 +657,7 @@ choice is a schedule constraint that must be known **before** solving.
 The [policy API](../planning/schedule/src/policy.rs) interprets two
 different orders. `Alternatives::new` starts a nonempty family. `extend`
 appends competitors. `bind` evaluates a continuation for each candidate
-in order, so e.g. choosing a frontier changes the legal root placements.
+in order, so e.g. choosing resume passes changes the legal root placements.
 `pin(Some(x))` replaces the family with one candidate; the provider must
 still establish legality. `try_select` keeps the incumbent unless both
 quotes are known and the new one is strictly lower. A failed check is
@@ -786,14 +794,14 @@ of the same GPU policy without changing a parser or adding a plan field:
 ```rust
 let mut lab = Library::default();
 lab.constructor("resume", |_, args| {
-    Ok(ExpansionPolicy::Frontier(syn::parse2::<syn::LitInt>(args)?.base10_parse()?))
+    Ok(ExpansionPolicy::ResumePasses(syn::parse2::<syn::LitInt>(args)?.base10_parse()?))
 })?;
 library.install("lab", lab)?;
 ```
 
 `expansion_pool(lab::resume(3));` and `expansion_pool(frontier(3));`
 constrain the same coordinate. Saving the plan prints the latter, regardless
-of input spelling. Replace old `frontier_passes(n);` statements with
+of input spelling. Replace old `resume_passes(n);` statements with
 `expansion_pool(frontier(n));`. `frontier` is a constructor, not a statement.
 Numeric scan properties and Boolean rule properties also accept registered
 values of their respective types (`usize` and `bool`).
@@ -1194,7 +1202,7 @@ fn(tokens) {
     src <- surface_if_let(tokens);
     s <- stratify(src);
     v <- specialize(s);
-    i <- incremental[driver(delta_first);](v);
+    i <- seminaive[driver(delta_first);](v);
     storage_plan <- storage(i);
     rounds <- fork(storage_plan);
     local <- rule::physical[L1003_reg_def_use_def_used, delta(r_reg_def_use_def_used),
@@ -1340,7 +1348,7 @@ elapsed time; in a real workload a cheaper probe may justify another index.
 ```text
 fn(q) {
     s <- stratify(q);
-    i <- incremental(s);
+    i <- seminaive(s);
     l <- storage[routes = [
         0 => pipeline { plan = app::forward; },
         1 => pipeline { plan = app::backward; }
@@ -1381,7 +1389,7 @@ and updates on fresh rows.
 fn(src) {
     s <- stratify(src);
     v <- views::select[filters](s);
-    i <- incremental(v);
+    i <- seminaive(v);
     l <- storage(i);
     r <- fork(l);
     return r;
@@ -1482,7 +1490,7 @@ fn(tokens) {
     src <- surface_if_let(tokens);
     strata <- stratify(src);
     views <- specialize(strata);
-    versions <- incremental[driver(delta_first);](views);
+    versions <- seminaive[driver(delta_first);](views);
     layouts <- storage(versions);
     keyed <- hasher[keyed](layouts);
     r <- fork(keyed);
@@ -1502,7 +1510,7 @@ With `--source` the default result is **Round IR**. `--emit rust` expects a grap
 
 | Compiler package | What can be scheduled | Where the checks live |
 | --- | --- | --- |
-| [Datalog](../planning/planners/datalog/src/datalog.rs) | Surface `if let`, stratification including shared filters, invariant hoisting, specialization, incremental drivers, per-version orders, smallest inputs, admission, factored roots, fan-back, invariant bridges, Storage and Fork | The pass parses `[...]` using the production grammar. Storage and Fork must agree on routes. |
+| [Datalog](../planning/planners/datalog/src/datalog.rs) | Surface `if let`, stratification including shared filters, invariant hoisting, specialization, seminaive drivers, per-version orders, smallest inputs, admission, factored roots, fan-back, invariant bridges, Storage and Fork | The pass parses `[...]` using the production grammar. Storage and Fork must agree on routes. |
 | [Execution](../planning/planners/datalog/src/execution.rs) | Canonical layout, hash provider, sharded storage, waves, progress, scan policy, partition, device storage and binding | These are the same checked functions used by the macros. Partition returns a sharded program, not Round. Choose that endpoint in Rust. |
 | [Rule focus](../planning/planners/datalog/src/focus.rs) | Open one host rule version, run a [MiniLinq subgraph](#scheduling-minilinq-inside-a-rule), reassemble the checked Round | The child must preserve Physical and its consumer obligations. |
 | [Filtered views](../planning/planners/datalog/src/views.rs) | Materialize individual occurrences or keep their filters inline | The specialization pass re-derives the requested substitutions, residual predicates and exact source erasure. |
@@ -1554,7 +1562,7 @@ fn(tokens) {
     src <- surface_if_let(tokens);
     s <- stratify(src);
     v <- views::select[filters](s);
-    i <- incremental[driver(delta_first);](v);
+    i <- seminaive[driver(delta_first);](v);
     l <- storage(i);
     r <- fork(l);
     return r;
@@ -1652,7 +1660,7 @@ fn(tokens) {
     src <- surface_if_let(tokens);
     s <- stratify(src);
     v <- specialize(s);
-    i <- incremental[driver(delta_first);](v);
+    i <- seminaive[driver(delta_first);](v);
     l <- storage(i);
     shards <- shard_storage[layouts(sharded)](l);
     r <- fork(shards);
@@ -1670,7 +1678,7 @@ fn(tokens) {
     src <- surface_if_let(tokens);
     s <- stratify(src);
     v <- specialize(s);
-    i <- incremental[driver(delta_first);](v);
+    i <- seminaive[driver(delta_first);](v);
     l <- storage(i);
     ordered <- canonical[ordered](l);
     device <- device_storage[ratio(8)](ordered);
@@ -1983,7 +1991,7 @@ fn main() {
     let edges = [(1_i32, 2_i32), (2, 3), (3, 4)];
     let paths: BTreeSet<_> = cq_datalog::datalog! {
         pipeline {
-            incremental = ::cq_datalog::passes::incremental(
+            seminaive = ::cq_datalog::passes::seminaive(
                 plan(Extend, order(Path@0, Path@1));
                 plan(Extend, delta(Path@1), order(Path@1, Path@0));
             );
@@ -1999,7 +2007,7 @@ fn main() {
 }
 ```
 
-Replace the entire block with `pipeline {}` for defaults. For this rule, `incremental = ::cq_datalog::passes::incremental(driver(delta_first););` is the shorter way to prioritize the changing occurrence in both variants. Neither choice removes a variant.
+Replace the entire block with `pipeline {}` for defaults. For this rule, `seminaive = ::cq_datalog::passes::seminaive(driver(delta_first););` is the shorter way to prioritize the changing occurrence in both variants. Neither choice removes a variant.
 
 ## Syntax and resolution
 
@@ -2017,7 +2025,7 @@ Call       ::= RustPath ('(' Tokens ')')?
 Terminal   ::= RustPath '=>' ('pull' | 'push' | 'batch')
 ```
 
-Use paths **without** `!`. Each pass parses its own argument tokens. In `incremental(driver(delta_first););` the inner `;` ends a driver directive and the outer `;` ends the phase assignment. Unknown and repeated fields are errors. Field order does not schedule passes; **the phase order below is fixed**. Within each list the written order matters. An assignment replaces its default, not appends to it. For example `surface = [];` disables the default `if let` expansion.
+Use paths **without** `!`. Each pass parses its own argument tokens. In `seminaive(driver(delta_first););` the inner `;` ends a driver directive and the outer `;` ends the phase assignment. Unknown and repeated fields are errors. Field order does not schedule passes; **the phase order below is fixed**. Within each list the written order matters. An assignment replaces its default, not appends to it. For example `surface = [];` disables the default `if let` expansion.
 
 ### Outer pipeline: the recursive program
 
@@ -2028,7 +2036,7 @@ These are the [Datalog phases](../frontends/datalog/facade/configuration/src/lib
 | `surface[]` | `[surface_if_let]` | Expand source syntax before checking the rules. |
 | `stratify` | `stratify` | Group dependencies and check that negation reads completed relations. Generated formulas also check the source hash here. |
 | `specialize` | `specialize` | Turn constant and repeated-variable restrictions into filtered views. |
-| `incremental` | `incremental` | Construct seed and delta variants, apply driver and rule advice. |
+| `seminaive` | `seminaive` | Construct seed and delta variants, apply driver and rule advice. |
 | `storage` | `storage` | Bind full and delta layouts, lookup demands and canonical admission owners. |
 | `storage_rewrites[]` | `[]` | Refine storage, e.g. keyed hashing, sharding or device storage. |
 | `fork` | `fork` | Create one embedded conjunctive query (CQ) and continuation per evaluation site, called a *hole*. Record dependencies and schedule. |
@@ -2070,7 +2078,7 @@ For the example above, the same right-delta computation has several different ad
 | `Extend` or `1` in `plan(...)` | Source rule, by label or zero-based rule ordinal. |
 | `Path@1` | The positive atom at zero-based body clause 1, before reordering. Use `@` to disambiguate repeated relations. |
 | `delta(Path@1)` | Restrict advice to the version driven by that occurrence. A version-specific plan replaces the rule-wide plan for that version. |
-| `2` in `routes` or `.tuning.variants["2"]` | Incremental variant: `0` is `Init`, `1` is left-delta, `2` is right-delta. These numbers belong to this compilation. |
+| `2` in `routes` or `.tuning.variants["2"]` | Seminaive variant: `0` is `Init`, `1` is left-delta, `2` is right-delta. These numbers belong to this compilation. |
 | `step 1` in a component's schedule policy | Second step in that component, excluding seeds. Not a global variant number. |
 
 Do not use a report's hole position as a variant ID. Frozen negation keys and view maintenance also have holes. Inspect the actual mapping and generated program with:
@@ -2082,7 +2090,7 @@ jq -r '.pipeline' formulas/reach.json
 
 ### Rule and read controls
 
-These directives go **inside** `::cq_datalog::passes::incremental(...)`. The [parser](../frontends/datalog/passes/incremental/src/advice.rs) also reads the `plan(...)` statements emitted by `cq-cost advise`.
+These directives go **inside** `::cq_datalog::passes::seminaive(...)`. The [parser](../frontends/datalog/passes/seminaive/src/advice.rs) also reads the `plan(...)` statements emitted by `cq-cost advise`.
 
 - `driver(written_order);` is the default upstream permutation. `driver(delta_first);` prioritizes the delta. This does not disable the nested CQ planner.
 - `plan(Extend, order(Path@1, Path@0));` prioritizes the listed occurrences. Unnamed positive atoms retain written priority. The compiler still checks bindings, dependencies and legality.
@@ -2134,7 +2142,7 @@ pipeline {
 ```
 
 - `shard_storage` shards canonical admission layouts. `layouts(sharded)` includes keyed derived layouts; `layouts(runs)` selects sorted runs instead. For keyed hashing, place `::cq_datalog_hasher::hasher(keyed)` before sharding. Sorted runs do not accept that hasher.
-- Put `::cq_datalog_schedule::schedule(by_head)` before `scan_policy` to group evaluations by head. Alternatives include `whole`, `per_hole` and explicit `strata(0 { seed [0] step [0] [1] })`. The latter describes component 0 with one seed and two steps. Use `relational` only with a supporting backend; it replaces the global step barrier with consistent per-relation reads. See [schedule syntax](../frontends/datalog/passes/optimizations/src/schedule/mod.rs).
+- Put `::cq_datalog_schedule::schedule(by_head)` before `scan_policy` to group evaluations by head. Alternatives include `whole`, `per_hole` and explicit `strata(0 { seed [0] step [0] [1] })`. The latter describes component 0 with one seed and two steps. Use `asynchronous` only with a supporting backend; it replaces the global step barrier with consistent per-relation reads. See [schedule syntax](../frontends/datalog/passes/optimizations/src/schedule/mod.rs).
 - `scan_policy` changes a partitionable root scan, not admission or wave membership. `grain` is the minimum chunk size; `inline_below` avoids chunking short scans. With length `n`, pool width `w` and budget `b`, the chunk size is `max(grain, floor(n / (b * w)))`. `per_worker` is a target, not a hard task limit. [Parallel details](../backends/parallel/src/lib.rs).
 - GPU execution requires matched device storage, CQ bindings, decomposition, grading, a batch terminal, Round binding and a device printer. Changing only `print` is insufficient. See the [whole GPU pipeline](../backends/gpu/README.md#whole-program-gpu-datalog) and [device planner](../planning/planners/cost/src/cost/formula/device.rs).
 
@@ -2184,7 +2192,7 @@ variant. Reports are output only; replay the saved schedule, not this map.
 | `variants["2"].delivery` | Serial CPU: `"pull"` or `"push"`. |
 | `host_rates` | Serial CPU: `pull` and `push` each have nonnegative integer `startup` and `per_work` costs in comparable units. |
 | `variants["2"].grain`, `.inline_below`, `.chunks` | Parallel CPU: positive grain, inline cutoff and per-worker budget for a variant that owns a scan. |
-| `variants["2"].pool` | GPU: `"private"`, `"shared"` or `{"frontier":3}`. A frontier needs at least two passes and spread roots. |
+| `variants["2"].pool` | GPU: `"private"`, `"shared"` or `{"resume_passes":3}`. `resume_passes` needs at least two passes and spread roots. |
 | `variants["2"].factor`, `.split`, `.spread`, `.reserve_previous` | GPU booleans: factor an eligible root, split edge expansions, distribute roots, reserve from the preceding publication. A seed has no previous publication. |
 | `ratios` | GPU: maintenance ratios by independent derived relation, e.g. `{"Path":4}`. Minimum `2`. |
 | `sweep` | GPU: `false` keeps rounds; `true` requests a sweep where legal. Omission leaves strategy selection to the planner. |

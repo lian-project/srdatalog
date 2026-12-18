@@ -253,9 +253,9 @@ dependencies = [
  "cq-cost-model",
  "cq-datalog-configuration",
  "cq-datalog-fork",
- "cq-datalog-incremental",
  "cq-datalog-optimizations",
  "cq-datalog-partition",
+ "cq-datalog-seminaive",
  "cq-evidence",
  "cq-lang-cq",
  "cq-lang-datalog-round",
@@ -298,8 +298,8 @@ version = "0.5.0-alpha.1"
 dependencies = [
  "cq-datalog-configuration",
  "cq-datalog-macros",
- "cq-lang-datalog-incremental",
  "cq-lang-datalog-round",
+ "cq-lang-datalog-seminaive",
  "cq-lang-datalog-source",
  "cq-lang-datalog-storage",
  "cq-lang-datalog-strata",
@@ -322,13 +322,13 @@ name = "cq-datalog-configuration"
 version = "0.0.0"
 dependencies = [
  "cq-datalog-fork",
- "cq-datalog-incremental",
+ "cq-datalog-seminaive",
  "cq-datalog-specialize",
  "cq-datalog-storage",
  "cq-datalog-stratify",
  "cq-datalog-surface-if-let",
- "cq-lang-datalog-incremental",
  "cq-lang-datalog-round",
+ "cq-lang-datalog-seminaive",
  "cq-lang-datalog-source",
  "cq-lang-datalog-storage",
  "cq-lang-datalog-strata",
@@ -361,20 +361,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cq-datalog-incremental"
-version = "0.0.0"
-dependencies = [
- "cq-datalog-support",
- "cq-lang-datalog-incremental",
- "cq-lang-datalog-strata",
- "cq-order",
- "cq-syntax",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "cq-datalog-macros"
 version = "0.0.0"
 dependencies = [
@@ -382,8 +368,8 @@ dependencies = [
  "cq-datalog-fork",
  "cq-datalog-print-rounds",
  "cq-datalog-storage",
- "cq-lang-datalog-incremental",
  "cq-lang-datalog-round",
+ "cq-lang-datalog-seminaive",
  "cq-lang-datalog-source",
  "cq-lang-datalog-storage",
  "cq-lang-datalog-strata",
@@ -484,6 +470,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "cq-datalog-seminaive"
+version = "0.0.0"
+dependencies = [
+ "cq-datalog-support",
+ "cq-lang-datalog-seminaive",
+ "cq-lang-datalog-strata",
+ "cq-order",
+ "cq-syntax",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "cq-datalog-specialize"
 version = "0.0.0"
 dependencies = [
@@ -501,7 +501,7 @@ version = "0.0.0"
 dependencies = [
  "cq-datalog-fork",
  "cq-datalog-support",
- "cq-lang-datalog-incremental",
+ "cq-lang-datalog-seminaive",
  "cq-lang-datalog-storage",
  "cq-syntax",
  "proc-macro2",
@@ -590,8 +590,8 @@ name = "cq-gpu-datalog-core"
 version = "0.1.0"
 dependencies = [
  "cq-datalog-fork",
- "cq-datalog-incremental",
  "cq-datalog-print",
+ "cq-datalog-seminaive",
  "cq-datalog-specialize",
  "cq-datalog-storage",
  "cq-datalog-stratify",
@@ -731,19 +731,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cq-lang-datalog-incremental"
-version = "0.0.0"
-dependencies = [
- "cq-datalog-support",
- "cq-lang-datalog-strata",
- "cq-stage",
- "cq-syntax",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "cq-lang-datalog-round"
 version = "0.0.0"
 dependencies = [
@@ -754,6 +741,19 @@ dependencies = [
  "cq-lang-ix",
  "cq-lang-vo",
  "cq-planning",
+ "cq-stage",
+ "cq-syntax",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "cq-lang-datalog-seminaive"
+version = "0.0.0"
+dependencies = [
+ "cq-datalog-support",
+ "cq-lang-datalog-strata",
  "cq-stage",
  "cq-syntax",
  "proc-macro2",
@@ -781,7 +781,7 @@ version = "0.0.0"
 dependencies = [
  "cq-datalog-support",
  "cq-lang-cq",
- "cq-lang-datalog-incremental",
+ "cq-lang-datalog-seminaive",
  "cq-lang-structures",
  "cq-stage",
  "cq-syntax",
@@ -2684,3 +2684,219 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
+[[patch.unused]]
+name = "correspondence-performance-fixture"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-ext-aggregate"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-ext-correlated"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-ext-recursion"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-ext-support"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-ext-test-passes"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-extensions-conformance"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-gpu-examples"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-gpu-fuzz"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-gpu-sequence-test-macros"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-gpu-tpch"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-join-filters"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-lang-trace"
+version = "0.0.0"
+
+[[patch.unused]]
+name = "cq-mac"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-planners"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-planners-macros"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-planners-plan"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-planners-test-driver"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-ra-rewrites"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-rewrite-test-driver"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-sequence-conformance"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-sequence-tasks"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-sequence-tasks-macros"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-storage-kani"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-workload-authored"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-workload-corpus"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-workload-e2e"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-workload-macros"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-workload-passes"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-workloads"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-xtask"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "diverged-ra"
+version = "0.0.0"
+
+[[patch.unused]]
+name = "gpu-device-columns-oracle"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "gpu-h05-compiled"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "gpu-h05-reference"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "gpu-index"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "join-lab"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "mac-query-expansion"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "maccal"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "mccl"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "mini-linq-composition-example"
+version = "0.0.0"
+
+[[patch.unused]]
+name = "mini-linq-course"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "mini-linq-inspection-examples"
+version = "0.0.0"
+
+[[patch.unused]]
+name = "mini-linq-paper-overview"
+version = "0.0.0"
+
+[[patch.unused]]
+name = "native-index-bench"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "own-dialect"
+version = "0.0.0"
+
+[[patch.unused]]
+name = "physical-to-trace"
+version = "0.0.0"
+
+[[patch.unused]]
+name = "ra-theta"
+version = "0.0.0"
+
+[[patch.unused]]
+name = "stacked-ir"
+version = "0.0.0"
+
+[[patch.unused]]
+name = "stacked-ir-test-passes"
+version = "0.0.0"
+
+[[patch.unused]]
+name = "storage-cpu-bench"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "theta-passes"
+version = "0.0.0"
+
+[[patch.unused]]
+name = "trace-bridge"
+version = "0.0.0"
+
+[[patch.unused]]
+name = "trace-to-physical"
+version = "0.0.0"

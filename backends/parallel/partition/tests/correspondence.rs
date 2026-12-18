@@ -9,8 +9,8 @@ use quote::{ToTokens, quote};
 fn lower(tokens: TokenStream) -> Program {
     let source = syn::parse2(tokens).unwrap();
     let strata = cq_datalog_stratify::compile(&source).unwrap();
-    let incremental = cq_datalog_incremental::compile(&strata).unwrap();
-    let storage = cq_datalog_storage::compile(&incremental).unwrap();
+    let seminaive = cq_datalog_seminaive::compile(&strata).unwrap();
+    let storage = cq_datalog_storage::compile(&seminaive).unwrap();
     let storage = compile_storage(&storage).unwrap();
     cq_datalog_fork::compile(&storage).unwrap()
 }
@@ -303,7 +303,7 @@ fn keyed_initial_scans_and_key_holes_are_not_partitioned() {
 fn bindings_are_fresh_per_rule_and_avoid_source_identifiers() {
     let mut source = authored();
     // Reconstruct the source so all embedded observer copies remain coherent.
-    let mut input = source.storage.incremental.strata.source.clone();
+    let mut input = source.storage.seminaive.strata.source.clone();
     input.observer = Some(syn::parse_quote!(__cq_datalog_parallel_chunk_0));
     source = lower(input.to_token_stream());
     let target = compile_sharded(&source).unwrap();

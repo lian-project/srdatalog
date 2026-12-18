@@ -10,7 +10,7 @@
 //! Admission uses each relation's canonical layout (a `ShardedLayout` or
 //! `RunLayout` keyed by every column); there is no separate seen store.
 pub mod layout;
-pub mod relational;
+pub mod asynchronous;
 pub mod runs;
 use hashbrown::HashTable;
 use hashbrown::hash_table::Entry;

@@ -20,8 +20,8 @@ fn fixture() -> storage::Program {
         Allowed(*x,*y) :- Reach(x,y), !Blocked(y);
     };
     let strata = cq_datalog_stratify::compile(&source).unwrap();
-    let incremental = cq_datalog_incremental::compile(&strata).unwrap();
-    cq_datalog_storage::compile(&incremental).unwrap()
+    let seminaive = cq_datalog_seminaive::compile(&strata).unwrap();
+    cq_datalog_storage::compile(&seminaive).unwrap()
 }
 
 #[test]
@@ -154,7 +154,7 @@ fn independent_storage_checker_rejects_mutations() {
         |p| {
             p.tokens.pop();
         },
-        |p| p.incremental.strata.source.name = syn::parse_quote!(Different),
+        |p| p.seminaive.strata.source.name = syn::parse_quote!(Different),
     ];
     for (index, mutate) in mutations.iter().enumerate() {
         let mut mutation = selected.clone();

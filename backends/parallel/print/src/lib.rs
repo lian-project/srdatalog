@@ -5,7 +5,7 @@
 //! Cross-task/round duplicates still reach the recorded canonical admission owner.
 //! Recorded waves join in order; completed heads admit and publish alongside
 //! later waves only after every reader has joined.
-//! Relational progress replaces only the step loop with member-batch scheduling;
+//! Asynchronous progress replaces only the step loop with member-batch scheduling;
 //! a single worker retains the recorded synchronous step realization.
 //! Standard rule tasks use the registered push adapter to feed the collector
 //! directly; custom pull terminals retain iteration through their authored API.
@@ -20,7 +20,7 @@ use quote::{format_ident, quote};
 use round::storage::{self, provider::Token};
 use syn::Ident;
 mod publication;
-mod relational;
+mod asynchronous;
 
 pub fn compile(program: &cq_datalog_partition::ShardedProgram) -> syn::Result<syn::Expr> {
     cq_datalog_print::check_host_interfaces(&program.round)?;
@@ -81,7 +81,7 @@ pub fn compile(program: &cq_datalog_partition::ShardedProgram) -> syn::Result<sy
             let seed_phase = Ident::new("__cq_seed_phase", Span::mixed_site());
             vec![quote!(if #seed_phase { #(#seed)* } else { #(#step)* })]
         },
-        |index, stratum, default| relational::step_loop(program, &holes, index, stratum, default),
+        |index, stratum, default| asynchronous::step_loop(program, &holes, index, stratum, default),
         |index| {
             let budget = &program.certificate.chunks;
             let stratum = &program.round.context.strata[index];
@@ -791,8 +791,8 @@ mod tests {
             R((*x + 1) % 2) :- R(x);
         };
         let strata = cq_datalog_stratify::compile(&source).unwrap();
-        let incremental = cq_datalog_incremental::compile(&strata).unwrap();
-        let storage = cq_datalog_storage::compile(&incremental).unwrap();
+        let seminaive = cq_datalog_seminaive::compile(&strata).unwrap();
+        let storage = cq_datalog_storage::compile(&seminaive).unwrap();
         let storage = cq_datalog_partition::compile_storage(&storage).unwrap();
         cq_datalog_fork::compile(&storage).unwrap()
     }
@@ -817,8 +817,8 @@ mod tests {
             C(x) :- P(x,x);
         };
         let strata = cq_datalog_stratify::compile(&source).unwrap();
-        let incremental = cq_datalog_incremental::compile(&strata).unwrap();
-        let storage = cq_datalog_storage::compile(&incremental).unwrap();
+        let seminaive = cq_datalog_seminaive::compile(&strata).unwrap();
+        let storage = cq_datalog_storage::compile(&seminaive).unwrap();
         let mut serial = cq_datalog_fork::compile(&storage).unwrap();
         let index = serial
             .context
@@ -837,7 +837,7 @@ mod tests {
             cq_datalog_print::diagonal_seed(p, index, Some(0)).is_some()
         };
         assert!(selected(&parallel.round));
-        parallel.round.schedule.progress = syn::parse_quote!(relational);
+        parallel.round.schedule.progress = syn::parse_quote!(asynchronous);
         assert!(!selected(&parallel.round));
         let variant = source.context.strata[index].steps[0].variant;
         let tuned = cq_datalog_partition::compile_scan_policy_with(
@@ -850,12 +850,12 @@ mod tests {
     }
 
     #[test]
-    fn relational_step_has_event_driven_branch() {
+    fn asynchronous_step_has_event_driven_branch() {
         let mut source = pull_program();
-        source.schedule.progress = syn::parse_quote!(relational);
+        source.schedule.progress = syn::parse_quote!(asynchronous);
         let sharded = cq_datalog_partition::compile_sharded(&source).unwrap();
         let holes = cq_datalog_print::splice(&sharded.round).unwrap();
-        let block = relational::step_loop(
+        let block = asynchronous::step_loop(
             &sharded,
             &holes,
             0,
@@ -887,7 +887,7 @@ mod tests {
             assert_eq!(sharded.round.schedule, source.schedule);
             cq_datalog_partition::check_sharded(&source, &sharded).unwrap();
             compile(&sharded).unwrap();
-            sharded.round.schedule.progress = syn::parse_quote!(asynchronous);
+            sharded.round.schedule.progress = syn::parse_quote!(unknown_progress);
             assert!(compile(&sharded).is_err());
         }
     }
@@ -932,7 +932,7 @@ mod tests {
         assert!(compile_scan_policy_with(&source, quote!([{ #p } { #p }])).is_err());
         for p in [
             ScanPolicy { variant: seeds[1].variant, ..p },
-            ScanPolicy { variant: source.storage.incremental.variants.len(), ..p },
+            ScanPolicy { variant: source.storage.seminaive.variants.len(), ..p },
             ScanPolicy { grain: 0, ..p },
         ] {
             assert!(compile_scan_policy_with(&source, quote!([{ #p }])).is_err());
@@ -954,8 +954,8 @@ mod tests {
             C(*x + 1) :- B(x), if *x < 12;
         };
         let strata = cq_datalog_stratify::compile(&source).unwrap();
-        let incremental = cq_datalog_incremental::compile(&strata).unwrap();
-        let storage = cq_datalog_storage::compile(&incremental).unwrap();
+        let seminaive = cq_datalog_seminaive::compile(&strata).unwrap();
+        let storage = cq_datalog_storage::compile(&seminaive).unwrap();
         let storage = cq_datalog_partition::compile_storage(&storage).unwrap();
         let mut source = cq_datalog_fork::compile(&storage).unwrap();
         let analysis = round::storage::contract::check(&source.storage).unwrap();

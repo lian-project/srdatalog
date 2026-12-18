@@ -95,7 +95,7 @@ fn main() {{
             src <- surface_if_let(tokens);
             s <- stratify(src);
             v <- {specialize};
-            i <- incremental[driver(delta_first);](v);
+            i <- seminaive[driver(delta_first);](v);
             l <- {storage};
             {body}
             program <- emit_cpu(r);

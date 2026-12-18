@@ -1,5 +1,5 @@
 [package]
-name = "cq-lang-datalog-incremental"
+name = "cq-lang-datalog-seminaive"
 version = "0.0.0"
 edition.workspace = true
 rust-version = "1.85.1"

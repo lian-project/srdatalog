@@ -80,7 +80,7 @@ const DEVICE_GRAPH: &str = "fn(src) {
     d <- surface_if_let(src);
     s <- stratify(d);
     v <- specialize(s);
-    i <- incremental[driver(delta_first);](v);
+    i <- seminaive[driver(delta_first);](v);
     l <- storage(i);
     ordered <- canonical[ordered](l);
     device <- device_storage[ratio(8)](ordered);
@@ -113,7 +113,7 @@ const PARALLEL_GRAPH: &str = "fn(src) {
     d <- surface_if_let(src);
     s <- stratify(d);
     v <- specialize(s);
-    i <- incremental[driver(delta_first);](v);
+    i <- seminaive[driver(delta_first);](v);
     l <- storage(i);
     keyed <- hasher[keyed](l);
     shards <- shard_storage[layouts(sharded)](keyed);
@@ -184,7 +184,7 @@ fn analysis() -> Program {
         .compile_graph::<proc_macro2::TokenStream, Program, _>(
             (),
             "fn(src) { d <- surface_if_let(src); s <- stratify(d); v <- specialize(s);
-         i <- incremental[driver(delta_first);](v); l <- storage(i); r <- fork(l); return r; }",
+         i <- seminaive[driver(delta_first);](v); l <- storage(i); r <- fork(l); return r; }",
         )
         .unwrap();
     build(quote! {
@@ -523,7 +523,7 @@ fn selected_prefix_controls_storage_and_final_coverage() {
     }).unwrap();
     let compiler = std::rc::Rc::new(compiler);
     let lib = with_compiler(std::rc::Rc::clone(&compiler)).unwrap();
-    let input: round::incremental::source::Program = syn::parse_quote! {
+    let input: round::seminaive::source::Program = syn::parse_quote! {
         struct Joins;
         relation Left(a:i32) = (left);
         relation Pair(a:i32,b:i32) = (pairs);

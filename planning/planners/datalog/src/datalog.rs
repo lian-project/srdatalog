@@ -4,18 +4,18 @@ use cq_cost::cost::invariant_bridges;
 use cq_cost_model::record::Result;
 use cq_datalog_configuration::passes;
 use cq_stage_schedule::Stages;
-use cq_lang_datalog_round::{Hole, demands, incremental::{self, source, strata}};
+use cq_lang_datalog_round::{Hole, demands, seminaive::{self, source, strata}};
 use proc_macro2::TokenStream;
 
-/// Bridge orders are version-specific Incremental advice, not a permutation
+/// Bridge orders are version-specific Seminaive advice, not a permutation
 /// of already materialized layouts. Keep the ordinary driver, selector and
-/// conflict checks for any additional Incremental directives.
-fn bridges(input: &strata::Program, arguments: TokenStream) -> syn::Result<incremental::Program> {
+/// conflict checks for any additional Seminaive directives.
+fn bridges(input: &strata::Program, arguments: TokenStream) -> syn::Result<seminaive::Program> {
     let plans = invariant_bridges::advise(input)
         .map_err(|error| syn::Error::new(input.source.name.span(), error))?;
-    let mut packet = passes::incremental_packet(incremental::DriverPolicy::DeltaFirst, &plans);
+    let mut packet = passes::seminaive_packet(seminaive::DriverPolicy::DeltaFirst, &plans);
     packet.extend(arguments);
-    passes::incremental(input, packet)
+    passes::seminaive(input, packet)
 }
 
 /// Installable independently of any cost model, planning policy or backend.
@@ -49,7 +49,7 @@ pub(super) fn with_compiler(compiler: std::rc::Rc<Compiler>) -> Result<Library> 
         passes::hoist_invariants(input)
     })?;
     lib.rewrite("specialize", passes::specialize)?;
-    lib.translation("incremental", passes::incremental)?;
+    lib.translation("seminaive", passes::seminaive)?;
     lib.translation("invariant_bridges", bridges)?;
     // Both consume Fork's packet (including its default CQ roles and terminal
     // registry). Fork checks the final holes against Storage's lookup demands.
@@ -78,7 +78,7 @@ mod tests {
                 components <- stratify(src);
                 frozen <- hoist_invariants(components);
                 views <- specialize(frozen);
-                variants <- incremental[driver(delta_first); plan(Start, known(admit));](views);
+                variants <- seminaive[driver(delta_first); plan(Start, known(admit));](views);
                 layouts <- storage(variants);
                 rounds <- fork(layouts);
                 return rounds;
@@ -94,8 +94,8 @@ mod tests {
             Start: Reach(*x,y) :- Seed(x,v), if let Some(y) = *v;
             Reach(*x,*z) :- Reach(x,y), Edge(1u8,y,z), !Block(z);
         })?;
-        let variants = &program.storage.incremental;
-        assert_eq!(variants.variants[0].known, Some(incremental::Known::Admit));
+        let variants = &program.storage.seminaive;
+        assert_eq!(variants.variants[0].known, Some(seminaive::Known::Admit));
         assert_eq!(variants.strata.source.invariants[0].rule, 1);
         assert_eq!(program.context.views.len(), 1);
         let erased = strata::invariants::erase(&strata::views::erase(&variants.strata)?)?;
@@ -115,12 +115,12 @@ mod tests {
     }
 
     #[test]
-    fn incremental_advice_and_root_choices_use_source_occurrences_and_variant_ids() -> Result<()> {
+    fn seminaive_advice_and_root_choices_use_source_occurrences_and_variant_ids() -> Result<()> {
         let lib = library()?;
-        let run = lib.compile_graph::<source::Program, incremental::Program, _>((),
+        let run = lib.compile_graph::<source::Program, seminaive::Program, _>((),
             "fn(src) {
                 s <- stratify(src);
-                i <- incremental[
+                i <- seminaive[
                     plan(Start, order(Edge@1, Seed@0), smallest(Edge@1, Seed@0), known(at(level 1)));
                     factor_roots(fan_back, 1, 2);
                 ](s);
@@ -141,11 +141,11 @@ mod tests {
         let variants = run(input.clone())?.variants;
         assert_eq!(variants[0].order, [1, 0]);
         assert_eq!(variants[0].smallest, [vec![1, 0]]);
-        assert_eq!(variants[0].known, Some(incremental::Known::At(1)));
+        assert_eq!(variants[0].known, Some(seminaive::Known::At(1)));
         assert!(variants[1].factor && !variants[1].fanback);
         assert!(variants[2].factor && variants[2].fanback);
-        let invalid = lib.compile_graph::<source::Program, incremental::Program, _>((),
-            "fn(src) { s <- stratify(src); i <- incremental[factor_roots(0);](s); return i; }",
+        let invalid = lib.compile_graph::<source::Program, seminaive::Program, _>((),
+            "fn(src) { s <- stratify(src); i <- seminaive[factor_roots(0);](s); return i; }",
         )?;
         assert!(
             invalid(input)
@@ -158,7 +158,7 @@ mod tests {
 
     #[test]
     fn bridge_orders_distinguish_two_deltas_of_the_same_relation() -> Result<()> {
-        let run = library()?.compile_graph::<source::Program, incremental::Program, _>(
+        let run = library()?.compile_graph::<source::Program, seminaive::Program, _>(
             (),
             "fn(src) {
                 s <- stratify(src);
@@ -175,8 +175,8 @@ mod tests {
             Start: R(*k,*x,*p) :- Seed(k,x,p);
             Step: R(*k,*x,*q) :- R(k,x,p), R(k,y,q), Map(x,y);
         })?;
-        assert_eq!(result.driver, incremental::DriverPolicy::DeltaFirst);
-        assert_eq!(result.variants[0].known, Some(incremental::Known::Admit));
+        assert_eq!(result.driver, seminaive::DriverPolicy::DeltaFirst);
+        assert_eq!(result.variants[0].known, Some(seminaive::Known::Admit));
         for (delta, order) in [[0, 2, 1], [1, 2, 0]].into_iter().enumerate() {
             let version = &result.variants[delta + 1];
             assert_eq!(version.delta, Some(delta));
@@ -231,7 +231,7 @@ mod tests {
                 "fn(src) { s <- stratify(src); r <- fork(s); return r; }",
             )
             .err()
-            .expect("the graph must reject a missing Incremental and Storage boundary");
+            .expect("the graph must reject a missing Seminaive and Storage boundary");
         let message = error.to_string();
         assert!(
             message.contains(std::any::type_name::<round::storage::Program>()),

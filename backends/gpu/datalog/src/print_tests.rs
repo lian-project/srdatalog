@@ -25,7 +25,7 @@ fn program_with_orders(
         Reach(*x,*y) :- Edge(x,y);
         Reach(*x,*z) :- Reach(x,y), Edge(y,z);
         strata { component [Reach]; }
-        incremental { scheme seminaive_covering;
+        seminaive { scheme seminaive_covering;
             driver DeltaFirst;
             delta Reach = ReachChanges;
             variant 0 seed { Reach(*x,*y) :- Edge(x,y); }
@@ -68,8 +68,8 @@ fn arena_provenance_preserves_the_source_query_for_seeds_and_steps() {
     let printed = print::compile(&p).unwrap().to_token_stream().to_string();
     for rule in p.context.strata.iter().flat_map(|s| s.seeds.iter().chain(&s.steps)) {
         let label = print::version_label(&p, rule.variant, rule.head);
-        let variant = &p.storage.incremental.variants[rule.variant];
-        let source = &p.storage.incremental.strata.source.rules[variant.rule];
+        let variant = &p.storage.seminaive.variants[rule.variant];
+        let source = &p.storage.seminaive.strata.source.rules[variant.rule];
         let origin = format!("rule `{label}`: `{}`", source.to_token_stream());
         assert!(printed.contains(&quote!(#origin).to_string()), "missing {origin}");
     }
@@ -221,15 +221,15 @@ fn physical_full_states_keep_logical_hosts_without_duplicate_backing_locals() {
 fn device_round_preserves_delta_driver_and_source_permutation_facts() {
     let round = program();
     assert_eq!(
-        round.storage.incremental.driver,
-        cq_lang_datalog_round::incremental::DriverPolicy::DeltaFirst,
+        round.storage.seminaive.driver,
+        cq_lang_datalog_round::seminaive::DriverPolicy::DeltaFirst,
     );
     for stratum in &round.context.strata {
         for rule in stratum.seeds.iter().chain(&stratum.steps) {
-            let variant = &round.storage.incremental.variants[rule.variant];
+            let variant = &round.storage.seminaive.variants[rule.variant];
             let hole = &round.holes[rule.hole];
             let facts = hole.planning.as_ref().unwrap();
-            assert_eq!(facts.driver, round.storage.incremental.driver);
+            assert_eq!(facts.driver, round.storage.seminaive.driver);
             assert_eq!(facts.delta, variant.delta);
             assert_eq!(facts.permutation, variant.order);
             assert_eq!(facts.shared_demand, None);
@@ -299,7 +299,7 @@ fn negative_device_bindings_preserve_fork_declarations() {
         output Result;
         Result(*x,*y) :- Edge(x,y), !Blocked(x);
         strata { component [Result]; }
-        incremental { scheme seminaive_covering;
+        seminaive { scheme seminaive_covering;
             delta Result = ResultChanges;
             variant 0 seed { Result(*x,*y) :- Edge(x,y), !Blocked(x); }
         }
@@ -319,7 +319,7 @@ fn negative_device_bindings_preserve_fork_declarations() {
         );
         record.state_init = syn::parse_quote!(<#state>::new_set(
             __cq_gpu_pool.clone(),
-            ::gpu_relational_runtime::RadixRunParams {
+            ::gpu_relational_runtime::RadixDirectoryRunParams {
                 ratio: #ratio, radix_bits: #radix_bits,
                 merge_tile_rows: #merge_tile_rows, block_threads: #block_threads
             }, #active_bits
@@ -406,8 +406,8 @@ fn tc_emits_resident_waves_admission_and_publication() {
         .to_string();
     assert!(source.contains("append_sorted"));
     assert!(source.contains("RadixLayout"));
-    assert!(source.contains("DeviceRadixRun"));
-    assert!(source.contains("RadixRunParams"));
+    assert!(source.contains("RadixDirectoryRun"));
+    assert!(source.contains("RadixDirectoryRunParams"));
     assert!(source.contains("radix_bits"));
     assert!(source.contains("with_sorted"));
     assert!(source.contains(". republish (&"));
@@ -441,7 +441,7 @@ fn tc_emits_resident_waves_admission_and_publication() {
 #[test]
 fn rejects_host_observers_and_timing() {
     let mut observed = program();
-    observed.storage.incremental.strata.source.observer = Some(syn::parse_quote!(observer));
+    observed.storage.seminaive.strata.source.observer = Some(syn::parse_quote!(observer));
     observed.context.observer = Some(syn::parse_quote!(observer));
     assert!(
         print::compile(&observed)
@@ -708,7 +708,7 @@ fn gpu_admission_is_recorded_at_admit_and_rejects_in_plan_advice() {
             // `x` binds before the last read: in_plan on the CPU route.
             Flag(*x) :- Edge(x,y), Edge(y,x);
             strata { component [Flag]; }
-            incremental { scheme seminaive_covering;
+            seminaive { scheme seminaive_covering;
                 delta Flag = FlagChanges;
                 variant 0 seed #known { Flag(*x) :- Edge(x,y), Edge(y,x); }
             }
@@ -743,7 +743,7 @@ fn multihead_round(second_a: syn::Expr) -> (cq_lang_datalog_round::Program, usiz
         A(*x) :- B(x);
         B(*x) :- A(x);
         strata { component [A,B]; }
-        incremental { scheme seminaive_covering;
+        seminaive { scheme seminaive_covering;
             delta A = RecentA;
             delta B = RecentB;
             variant 0 seed { A(*x) :- E(x,y); }
@@ -843,7 +843,7 @@ fn replay_proof_writers_join_the_cut_without_adding_lane_members() {
         A(*x,*z) :- A(x,y), E(y,z), where x != z;
         B(*x,*z) :- B(x,y), E(y,z), where x != z;
         strata { component [A,B]; }
-        incremental { scheme seminaive_covering;
+        seminaive { scheme seminaive_covering;
             delta A = RecentA;
             delta B = RecentB;
             variant 0 seed { A(*x,*y) :- E(x,y); }
@@ -1045,50 +1045,50 @@ fn indexed_scheduling_addresses_only_its_variant_and_rejects_conflicting_aliases
     let code = print::compile_with(&bound, &hooks).unwrap().to_token_stream().to_string();
     assert_eq!(code.matches("split ;").count(), 1);
     hooks.split.clear();
-    hooks.frontier.insert("#0".into(), 2);
-    hooks.frontier.insert("FirstA@seed".into(), 3);
-    assert!(print::compile_with(&bound, &hooks).unwrap_err().to_string().contains("duplicate frontier"));
+    hooks.resume_passes.insert("#0".into(), 2);
+    hooks.resume_passes.insert("FirstA@seed".into(), 3);
+    assert!(print::compile_with(&bound, &hooks).unwrap_err().to_string().contains("duplicate resume_passes"));
 }
 
 #[test]
-fn frontier_prefixes_only_its_terminal_and_preserves_the_arena_abi() {
+fn resume_passes_prefix_only_their_terminal_and_preserve_the_arena_abi() {
     let (round, binding) = multihead_round(syn::parse_quote!(*y));
     for head in [false, true] {
         let args = if head { quote!(binding = #binding, head_cursor) } else { quote!(binding = #binding) };
         let bound = crate::bindings::compile_with(&round, args).unwrap();
         let mut hooks = print::HoleHooks::default();
-        hooks.frontier.insert("FirstA@seed".into(), 2);
+        hooks.resume_passes.insert("FirstA@seed".into(), 2);
         let source = print::compile_with(&bound, &hooks).unwrap().to_token_stream().to_string();
         // Without the removed observer hook, the replay-safe non-head writer is private.
         let expected = if !head {
-            quote!(frontier; private; &mut *__cq_gpu_arena)
+            quote!(resume_passes; private; &mut *__cq_gpu_arena)
         } else if std::env::var_os("CQ_EXPANSION_COUNTERS").is_none() {
-            quote!(frontier; head; &mut *__cq_gpu_arena)
+            quote!(resume_passes; head; &mut *__cq_gpu_arena)
         } else {
-            quote!(frontier; &mut *__cq_gpu_arena)
+            quote!(resume_passes; &mut *__cq_gpu_arena)
         };
-        assert_eq!(source.matches("frontier ;").count(), 1);
+        assert_eq!(source.matches("resume_passes ;").count(), 1);
         assert!(source.contains(&expected.to_string()));
     }
     let bound = crate::bindings::compile_with(&round, quote!(binding = #binding)).unwrap();
     let mut hooks = print::HoleHooks::default();
-    hooks.frontier.insert("FirstA@seed".into(), 3);
+    hooks.resume_passes.insert("FirstA@seed".into(), 3);
     let source = print::compile_with(&bound, &hooks).unwrap().to_token_stream().to_string();
-    assert_eq!(source.matches("frontier (3) ;").count(), 1);
-    assert!(!source.contains("frontier ;"));
+    assert_eq!(source.matches("resume_passes (3) ;").count(), 1);
+    assert!(!source.contains("resume_passes ;"));
 }
 
 #[test]
-fn frontier_rejects_unknown_versions_and_manual_replacements() {
+fn resume_passes_reject_unknown_versions_and_manual_replacements() {
     let (round, binding) = multihead_round(syn::parse_quote!(*y));
     let bound = crate::bindings::compile_with(&round, quote!(binding = #binding)).unwrap();
     let mut hooks = print::HoleHooks::default();
-    hooks.frontier.insert("Typo@0".into(), 2);
+    hooks.resume_passes.insert("Typo@0".into(), 2);
     assert!(print::compile_with(&bound, &hooks).unwrap_err().to_string().contains("`Typo@0` names no rule version"));
-    hooks.frontier.clear();
-    hooks.frontier.insert("FirstA@seed".into(), 2);
+    hooks.resume_passes.clear();
+    hooks.resume_passes.insert("FirstA@seed".into(), 2);
     hooks.manual.insert("FirstA@seed".into(), manual_hook(syn::parse_quote!(replace), &["E[0, 1]"]));
-    assert!(print::compile_with(&bound, &hooks).unwrap_err().to_string().contains("`FirstA@seed` cannot be both manual and frontier"));
+    assert!(print::compile_with(&bound, &hooks).unwrap_err().to_string().contains("`FirstA@seed` cannot be both manual and resume_passes"));
 }
 
 fn manual_hook(path: syn::Path, reads: &[&str]) -> print::ManualHook {
@@ -1107,7 +1107,7 @@ fn hooked_three_way(reverse: bool) -> cq_lang_datalog_round::Program {
         output A;
         FirstA: A(*x) :- E(x,y), F(y,z), G(z,x);
         strata { component [A]; }
-        incremental { scheme seminaive_covering;
+        seminaive { scheme seminaive_covering;
             delta A = RecentA;
             variant 0 seed { A(*x) :- E(x,y), F(y,z), G(z,x); }
         }
@@ -1226,8 +1226,8 @@ pub(crate) fn view_storage(repeat: bool) -> syn::Result<cq_lang_datalog_storage:
     })?;
     let strata = cq_datalog_stratify::compile(&source)?;
     let strata = cq_datalog_specialize::compile(&strata)?;
-    let incremental = cq_datalog_incremental::compile(&strata)?;
-    cq_datalog_storage::compile(&incremental)
+    let seminaive = cq_datalog_seminaive::compile(&strata)?;
+    cq_datalog_storage::compile(&seminaive)
 }
 
 fn view_relation(program: &cq_lang_datalog_round::Program, base: &str) -> usize {
@@ -1456,8 +1456,8 @@ fn bound_program(source: proc_macro2::TokenStream) -> syn::Result<cq_lang_datalo
     let source = syn::parse2(source)?;
     let strata = cq_datalog_stratify::compile(&source)?;
     let strata = cq_datalog_specialize::compile(&strata)?;
-    let incremental = cq_datalog_incremental::compile(&strata)?;
-    let host = cq_datalog_storage::compile(&incremental)?;
+    let seminaive = cq_datalog_seminaive::compile(&strata)?;
+    let host = cq_datalog_storage::compile(&seminaive)?;
     let device = storage::compile(&host)?;
     let mut pipeline = cq_datalog_fork::default_pipeline();
     let terminal = pipeline.passes.last_mut().unwrap();

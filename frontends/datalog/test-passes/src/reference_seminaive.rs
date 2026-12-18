@@ -1,14 +1,14 @@
 use cq_datalog_support::Fresh;
 use cq_lang_datalog_source::{View, views};
-use cq_lang_datalog_incremental as incremental;
+use cq_lang_datalog_seminaive as seminaive;
 use cq_syntax::symbol_name;
 use proc_macro2::TokenStream;
 use quote::quote;
 use std::collections::BTreeMap;
 
 /// Execute the recorded covering variants, not a newly selected cover.
-pub fn emit(program: &incremental::Program) -> syn::Result<TokenStream> {
-    let analysis = incremental::contract::check(program)?;
+pub fn emit(program: &seminaive::Program) -> syn::Result<TokenStream> {
+    let analysis = seminaive::contract::check(program)?;
     let source = &program.strata.source;
     let mut fresh = Fresh::new(program);
     let state = fresh.id("reference_state");
@@ -129,7 +129,7 @@ pub fn emit(program: &incremental::Program) -> syn::Result<TokenStream> {
         quote!((#(#outputs,)*))
     };
     Ok(quote!({
-        let #state = ::cq_datalog_testkit::eval_incremental(
+        let #state = ::cq_datalog_testkit::eval_seminaive(
             || {
                 #[allow(unused_mut)]
                 let mut #state = (#(#initial,)*);
@@ -146,7 +146,7 @@ pub fn emit(program: &incremental::Program) -> syn::Result<TokenStream> {
     }))
 }
 
-/// Formal rule DL-FilterView (Incremental reference): the rows of `view` over
+/// Formal rule DL-FilterView (Seminaive reference): the rows of `view` over
 /// the rows of `relation` (its base, or its base's delta), evaluated by the
 /// reference body evaluator from the view's definition: one fresh variable
 /// per base column, each constant `v == (c)`, each repeat `v_first ==

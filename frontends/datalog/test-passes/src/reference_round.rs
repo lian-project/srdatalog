@@ -161,7 +161,7 @@ pub fn emit(program: &Program) -> syn::Result<TokenStream> {
 }
 
 /// Read the CQ declarations' actual host expressions, not Source rules or the
-/// Incremental variant behind this hole. In particular, scan and execution
+/// Seminaive variant behind this hole. In particular, scan and execution
 /// bindings remain visible in the generated native query.
 fn hole(program: &Program, index: usize, fresh: &mut Fresh) -> syn::Result<TokenStream> {
     let cq = &program.holes[index].cq;

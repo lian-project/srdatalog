@@ -1,4 +1,4 @@
-//! Checked storage refinement of Boolean incremental Datalog.
+//! Checked storage refinement of Boolean seminaive Datalog.
 //! Records concrete Rust providers, per-layout maintenance, each relation's
 //! canonical layout, occurrence bindings, and negation-key projections.
 //! Applicable provider types and initializers are opaque Rust syntax whose
@@ -21,10 +21,10 @@
 //! Uncertified hosts remain valid storage but cannot discharge CQ host facts.
 //! See doc/formal/datalog.tex for the storage refinement obligations.
 use cq_datalog_support::{ensure, key_columns};
-pub use cq_lang_datalog_incremental as incremental;
+pub use cq_lang_datalog_seminaive as seminaive;
 use cq_lang_structures::{Declaration, provider::InputSchema};
 use cq_syntax::{rust, symbol_name};
-pub use incremental::strata::source::{BodyItem, Query};
+pub use seminaive::strata::source::{BodyItem, Query};
 use std::collections::BTreeSet;
 use syn::{Expr, Ident, Type};
 mod layouts;
@@ -34,7 +34,7 @@ pub use provider::{Hasher, Provider};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Program {
-    pub incremental: incremental::Program,
+    pub seminaive: seminaive::Program,
     /// Declared provider tokens (WF-DL-Storage); Round embeds this table.
     pub tokens: Vec<provider::Token>,
     pub providers: Vec<Providers>,
@@ -300,7 +300,7 @@ impl Program {
     /// view is a DL-ViewGuard proposition) not realized entirely as subtrees,
     /// i.e. one with no layout or with a filtered layout.
     pub fn filtered_view(&self, relation: &Ident) -> bool {
-        let source = &self.incremental.strata.source;
+        let source = &self.seminaive.strata.source;
         if source.view(relation).is_none() || source.guard(relation) {
             return false;
         }
@@ -426,7 +426,7 @@ pub struct Policy {
     pub insertion: Ident,
     pub negation_keys: Ident,
 }
-record!(Program { incremental: incremental::Program, tokens: Vec<provider::Token>, providers: Vec<Providers>, layouts: Vec<Layout>, delta_layouts: Vec<Layout>, reads: Vec<Read>, demands: Vec<Demand>, negations: Vec<Negative>, policy: Policy, device: Option<DeviceStorage> });
+record!(Program { seminaive: seminaive::Program, tokens: Vec<provider::Token>, providers: Vec<Providers>, layouts: Vec<Layout>, delta_layouts: Vec<Layout>, reads: Vec<Read>, demands: Vec<Demand>, negations: Vec<Negative>, policy: Policy, device: Option<DeviceStorage> });
 record!(Providers {
     canonical: Option<usize>,
     delta: Provider,
@@ -465,21 +465,21 @@ record!(Policy {
     negation_keys: Ident
 });
 
-pub use incremental::Analysis;
+pub use seminaive::Analysis;
 /// An occurrence's physical columns and key length, and whether it is a
 /// DL-FactorRoot read: a factored delta root scans an unkeyed delta layout in
 /// its J ++ P order, so each J group is contiguous. When J ++ P is the
 /// declaration order the direct delta already is that order (no layout; hand
 /// kernels bound to the direct delta keep their input).
 pub fn read_columns(
-    variant: &incremental::Variant,
+    variant: &seminaive::Variant,
     position: usize,
     atom: &cq_syntax::Atom,
     bound: &BTreeSet<String>,
 ) -> (Vec<usize>, usize, bool) {
     if position == 0
         && variant.factor
-        && let Some(columns) = incremental::factored_root(variant)
+        && let Some(columns) = seminaive::factored_root(variant)
     {
         let direct = columns.iter().copied().eq(0..columns.len());
         return (columns, 0, !direct);
@@ -529,11 +529,11 @@ pub fn read_columns(
 /// names bound before it. The Storage producer and checker share this walk.
 pub fn walk<'a>(
     query: &'a Query,
-    variant: &incremental::Variant,
+    variant: &seminaive::Variant,
     mut visit: impl FnMut(usize, usize, &'a BodyItem, &BTreeSet<String>) -> syn::Result<()>,
 ) -> syn::Result<()> {
     let mut bound = BTreeSet::new();
-    for (position, &entry) in incremental::variant_order(query, variant)?
+    for (position, &entry) in seminaive::variant_order(query, variant)?
         .iter()
         .enumerate()
     {
@@ -566,7 +566,7 @@ pub mod contract {
     use super::*;
     /// Formal rule WF-DL-Storage: admissible bindings, layouts and total maintenance.
     pub fn check(program: &Program) -> syn::Result<Analysis> {
-        let analysis = incremental::contract::check(&program.incremental)?;
+        let analysis = seminaive::contract::check(&program.seminaive)?;
         if let Some(device) = &program.device {
             ensure(
                 device.ratio >= 2
@@ -585,7 +585,7 @@ pub mod contract {
                 )?;
                 ensure(
                     program
-                        .incremental
+                        .seminaive
                         .strata
                         .source
                         .declarations
@@ -610,7 +610,7 @@ pub mod contract {
                         .all(|(state, layout)| state.provider == layout.provider.ty)
             };
             ensure(
-                device.relations.len() == program.incremental.strata.source.declarations.len()
+                device.relations.len() == program.seminaive.strata.source.declarations.len()
                     && realizes(&device.layouts, &program.layouts)
                     && realizes(&device.delta_layouts, &program.delta_layouts)
                     && device.negations.len() == program.negations.len(),
@@ -649,7 +649,7 @@ pub mod contract {
             for (index, (relation, declaration)) in device
                 .relations
                 .iter()
-                .zip(&program.incremental.strata.source.declarations)
+                .zip(&program.seminaive.strata.source.declarations)
                 .enumerate()
             {
                 let columns = declaration.columns.iter().collect::<Vec<_>>();
@@ -658,7 +658,7 @@ pub mod contract {
                     program,
                     "device relation input must record its complete logical schema",
                 )?;
-                if incremental::has_delta(&program.incremental.strata.source, declaration) {
+                if seminaive::has_delta(&program.seminaive.strata.source, declaration) {
                     ensure(
                         program
                             .providers
@@ -678,7 +678,7 @@ pub mod contract {
                 let relation = analysis
                     .positions
                     .get(&symbol_name(&layout.relation))
-                    .and_then(|&index| program.incremental.strata.source.declarations.get(index))
+                    .and_then(|&index| program.seminaive.strata.source.declarations.get(index))
                     .ok_or_else(|| {
                         syn::Error::new_spanned(layout, "unknown device layout relation")
                     })?;
@@ -698,7 +698,7 @@ pub mod contract {
             }
             for (state, negative) in device.negations.iter().zip(&program.negations) {
                 let relation = program
-                    .incremental
+                    .seminaive
                     .strata
                     .source
                     .declarations
@@ -722,14 +722,14 @@ pub mod contract {
         }
         provider::check_table(&program.tokens)?;
         ensure(
-            program.providers.len() == program.incremental.strata.source.declarations.len(),
+            program.providers.len() == program.seminaive.strata.source.declarations.len(),
             program,
             "storage providers must cover every declaration in declaration order",
         )?;
         for (index, (provider, declaration)) in program
             .providers
             .iter()
-            .zip(&program.incremental.strata.source.declarations)
+            .zip(&program.seminaive.strata.source.declarations)
             .enumerate()
         {
             ensure(
@@ -745,7 +745,7 @@ pub mod contract {
             // layouts, keyed by every column when admission, an output or a
             // frozen-key scan reads it; no separate membership store. A view
             // has none: it is never admitted, returned or negated.
-            if program.incremental.strata.source.view(&declaration.name).is_some() {
+            if program.seminaive.strata.source.view(&declaration.name).is_some() {
                 ensure(
                     provider.canonical.is_none(),
                     provider,
@@ -756,7 +756,7 @@ pub mod contract {
             let canonical = provider.canonical.and_then(|index| program.layouts.get(index));
             let complete_key = analysis.component[index].is_some()
                 || program
-                    .incremental
+                    .seminaive
                     .strata
                     .source
                     .outputs
@@ -803,9 +803,9 @@ pub fn check_rewrite(source: &Program, target: &Program) -> syn::Result<()> {
 // The stage runner has already checked both language contracts.
 fn check_rewrite_admitted(source: &Program, target: &Program) -> syn::Result<()> {
     ensure(
-        source.incremental == target.incremental && source.policy == target.policy,
+        source.seminaive == target.seminaive && source.policy == target.policy,
         target,
-        "storage rewrite changed its incremental base program",
+        "storage rewrite changed its seminaive base program",
     )?;
     // DL-LookupDemand: the planned lookups are facts of the holes, not of the
     // representation; a rewrite may rebind them (checked by the contract) but

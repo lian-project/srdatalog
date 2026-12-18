@@ -1,13 +1,13 @@
 //! Exercise the real pilot, not a force-route switch. The small-bag case
 //! retains witnesses; both grouped cases must write each supported pair once.
-use gpu_relational_runtime::{Buffer, CandidateArena, DeviceRadixRun, Pool, RadixLayout, RadixRunParams, Result, SortedBatch};
+use gpu_relational_runtime::{Buffer, CandidateArena, RadixDirectoryRun, Pool, RadixLayout, RadixDirectoryRunParams, Result, SortedBatch};
 use std::{collections::BTreeSet, sync::Arc};
 
 type Layout = RadixLayout<(i16, i16), (), u64, u64, ()>;
 fn layout(pool: Arc<Pool>, runs: Vec<Vec<(i16, i16)>>) -> Result<Layout> {
     let pack = Layout::derive_packing()?;
-    let params = RadixRunParams { ratio: 2, radix_bits: 0, merge_tile_rows: 32, block_threads: 256 };
-    let mut set = DeviceRadixRun::new_set(pool.clone(), params, pack.bits())?;
+    let params = RadixDirectoryRunParams { ratio: 2, radix_bits: 0, merge_tile_rows: 32, block_threads: 256 };
+    let mut set = RadixDirectoryRun::new_set(pool.clone(), params, pack.bits())?;
     for run in runs {
         let mut keys: Vec<u64> = run.iter().map(|&(a,b)| pack.pack(&[i128::from(a), i128::from(b)]))
             .collect::<Result<_>>()?;

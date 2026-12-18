@@ -13,18 +13,18 @@ use quote::quote;
 /// adopted orders and invariant hoists. The caller owns the physical passes
 /// and queues; the macro planner checks the completed assembly.
 pub fn common(env: &LoweringContext<'_>) -> Result<CodegenPlan> {
-    let inc = &env.recorded().storage.incremental;
+    let inc = &env.recorded().storage.seminaive;
     let (mut source, specialization) = passes::replay_specialization(&inc.strata)?;
     source.declared_evidence = None;
     let hash = passes::shared_filter_hash(&source);
-    let mut packet = passes::incremental_packet(inc.driver, env.orders());
+    let mut packet = passes::seminaive_packet(inc.driver, env.orders());
     if !inc.strata.source.invariants.is_empty() {
         packet.extend(quote!(hoist_invariants;));
     }
     let mut program = DatalogConfiguration::defaults();
     program.stratify.as_mut().unwrap().arguments = quote!(source_hash(#hash));
     program.specialize.as_mut().unwrap().arguments = specialization;
-    program.incremental.as_mut().unwrap().arguments = packet;
+    program.seminaive.as_mut().unwrap().arguments = packet;
     program.cq = Some(cq_datalog_fork::cq_defaults());
     Ok(CodegenPlan {
         program,
@@ -133,7 +133,7 @@ pub(super) fn device_route(
         .device
         .as_ref()
         .ok_or_else(|| error("missing device realization"))?;
-    let source = &recorded.storage.incremental.strata.source;
+    let source = &recorded.storage.seminaive.strata.source;
     let symbols = device.symbols.iter().map(|s| {
         let logical = &s.logical;
         let codec = &s.codec;
@@ -239,7 +239,7 @@ pub(super) fn device(
         let factors = expansion.factors.into_iter().map(syn::Index::from);
         assembly
             .program
-            .incremental
+            .seminaive
             .as_mut()
             .unwrap()
             .arguments
@@ -247,7 +247,7 @@ pub(super) fn device(
     }
     let splits = expansion.splits.iter().map(|v| format!("#{v}"));
     let shares = expansion.shares.iter().map(|v| format!("#{v}"));
-    let frontiers = expansion.frontiers.iter().map(|(v, n)| {
+    let resume_passes = expansion.resume_passes.iter().map(|(v, n)| {
         let label = format!("#{v}");
         let passes = proc_macro2::Literal::u32_unsuffixed(*n);
         quote!(#label => #passes)
@@ -261,7 +261,7 @@ pub(super) fn device(
         quote!(recursion(rounds),)
     };
     assembly.program.print = Some(
-        syn::parse_quote!(::cq_gpu_datalog::print_rounds(#sweep frontier(#(#frontiers),*), split(#(#splits),*), share(#(#shares),*))),
+        syn::parse_quote!(::cq_gpu_datalog::print_rounds(#sweep resume_passes(#(#resume_passes),*), split(#(#splits),*), share(#(#shares),*))),
     );
     assembly.scheduling = selected.scheduling;
     assembly.maintenance = selected.maintenance;

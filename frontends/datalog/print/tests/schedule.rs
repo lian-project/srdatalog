@@ -16,8 +16,8 @@ fn program() -> Program {
         B(*x) :- A(x);
     };
     let strata = cq_datalog_stratify::compile(&source).unwrap();
-    let incremental = cq_datalog_incremental::compile(&strata).unwrap();
-    let storage = cq_datalog_storage::compile(&incremental).unwrap();
+    let seminaive = cq_datalog_seminaive::compile(&strata).unwrap();
+    let storage = cq_datalog_storage::compile(&seminaive).unwrap();
     cq_datalog_fork::compile(&storage).unwrap()
 }
 
@@ -91,9 +91,9 @@ fn rendered_invocations_follow_wave_and_within_wave_order() {
 }
 
 #[test]
-fn renderer_rejects_nonsynchronous_progress() {
+fn renderer_rejects_unknown_progress() {
     let mut program = program();
-    program.schedule.progress = syn::parse_quote!(asynchronous);
+    program.schedule.progress = syn::parse_quote!(unknown_progress);
     assert!(compile(&program).is_err());
 }
 

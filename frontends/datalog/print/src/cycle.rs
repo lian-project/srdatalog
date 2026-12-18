@@ -33,7 +33,7 @@ pub fn diagonal_seed(
         || !stratum.keys.is_empty()
         || stratum.seeds.iter().chain(&stratum.steps).any(|rule| {
             !ordinary(&program.holes[rule.hole])
-                || program.storage.incremental.variants[rule.variant].known.is_some()
+                || program.storage.seminaive.variants[rule.variant].known.is_some()
         })
         || closure.providers.next.token != provider::ROWS_VEC
         || layout.columns != [0, 1]

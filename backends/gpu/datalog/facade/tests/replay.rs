@@ -35,7 +35,7 @@ fn evaluate(starts: u64, limit: u64) -> Answer {
     let device_words = resident.handle();
     let (reach, inner, leaves) = cq_datalog::datalog! {
         pipeline {
-            incremental = ::cq_datalog::passes::incremental(driver(delta_first););
+            seminaive = ::cq_datalog::passes::seminaive(driver(delta_first););
             storage_rewrites = [::cq_gpu_datalog::device_storage];
             cq = pipeline {
                 physical = [::cq_gpu_sequence::capture_constants];

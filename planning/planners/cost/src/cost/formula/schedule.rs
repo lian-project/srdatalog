@@ -376,7 +376,7 @@ impl Schedule {
         let (solution, assembly) = super::solve_with(
             input, evidence, profile, space, super::Inputs::Linked(self), compose,
         )?;
-        let variants = solution.compiled.1.storage.incremental.variants.len();
+        let variants = solution.compiled.1.storage.seminaive.variants.len();
         self.finish_macro(input, solution.report, variants, assembly)
     }
 

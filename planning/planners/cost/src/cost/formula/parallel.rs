@@ -32,7 +32,7 @@ fn storage_summary<S: serde::Serializer>(storage: &StorageReplay, s: S) -> std::
     map.end()
 }
 
-/// Joint offers for the partitionable scan of an Incremental rule variant.
+/// Joint offers for the partitionable scan of a Seminaive rule variant.
 /// The winner supplies the defaults for any fields not pinned by the schedule.
 pub enum ParallelScan {}
 
@@ -88,7 +88,7 @@ pub struct Scan {
 }
 
 fn partition_defaults(program: &round::Program) -> (usize, usize) {
-    if program.schedule.progress == round::schedule::RELATIONAL { (0, 2) } else { (64, DEFAULT_GRAIN) }
+    if program.schedule.progress == round::schedule::ASYNCHRONOUS { (0, 2) } else { (64, DEFAULT_GRAIN) }
 }
 
 /// A checked graph's ShardedProgram loses its wrapper at Round export. Reject
@@ -125,7 +125,7 @@ pub(super) fn schedule_packet(recorded: &round::Program, planned: &round::Progra
         }
     }
     let progress = &recorded.schedule.progress;
-    if progress != round::schedule::RELATIONAL && waves.is_empty() {
+    if progress != round::schedule::ASYNCHRONOUS && waves.is_empty() {
         return None;
     }
     let strata = (!waves.is_empty()).then(|| quote!(, strata(#(#waves),*)));
@@ -281,7 +281,7 @@ struct Extent {
 // filtered slice is not the number of rows passed to par_chunks.
 fn extents(env: &PlanningContext<'_, '_>) -> BTreeMap<String, Extent> {
     let stats = env.proposals.statistics();
-    let source = &env.recorded.storage.incremental.strata.source;
+    let source = &env.recorded.storage.seminaive.strata.source;
     let bindings: BTreeMap<_, _> = source.declared_evidence.iter().flat_map(|e| &e.bindings)
         .filter(|b| b.view == EvidenceView::Full)
         .map(|b| (symbol_name(&b.relation), &b.source)).collect();
@@ -556,7 +556,7 @@ fn prepare(
                 let original = before.get(index).filter(|r| r.variant == variant)
                     .ok_or_else(|| error("parallel phase/variant changed during adoption"))?;
                 let h = &env.report.holes[original.hole];
-                let v = &env.planned.storage.incremental.variants[variant];
+                let v = &env.planned.storage.seminaive.variants[variant];
                 if !matches!(h.origin, Origin::Rule { source_rule, original_delta, .. }
                     if v.rule == source_rule && v.delta == original_delta)
                 {

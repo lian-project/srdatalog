@@ -56,7 +56,7 @@ Input declarations bind Rust collections of tuples. The first rule seeds `Reach`
 | Export checked plans and evaluate candidate orders | [`cq-cost`](planning/planners/cost/src/main.rs) |
 | Read analysis rules and find runners | [Applications](applications/README.md) · [Query Catalog](https://github.com/lian-project/queries/blob/main/catalog/README.md) |
 | Run CodeQL predicate ports | [Blocks and dominance](applications/codeql-blocks) · [SSA and Stage 1](https://github.com/lian-project/queries/tree/main/codeql) |
-| Inspect compiler contracts | [Source, Strata, Incremental, Storage and Round](frontends/datalog/languages) |
+| Inspect compiler contracts | [Source, Strata, Seminaive, Storage and Round](frontends/datalog/languages) |
 | Compare execution strategies | [Paired cycle example](backends/parallel/examples/paired_cycle.rs) · [Evaluation harness](https://github.com/lian-project/evaluation) |
 
 ## Planner usage
@@ -75,7 +75,7 @@ Input declarations bind Rust collections of tuples. The first rule seeds `Reach`
 
 ```rust
 pipeline {
-    incremental = ::cq_datalog::passes::incremental(driver(delta_first););
+    seminaive = ::cq_datalog::passes::seminaive(driver(delta_first););
     cq = pipeline {
         print_input = structures;
         print = ::cq_datalog::passes::print_push;

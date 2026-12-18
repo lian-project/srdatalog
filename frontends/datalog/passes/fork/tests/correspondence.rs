@@ -33,7 +33,7 @@ fn authored() -> Program {
         Reach(*x,*y) :- Edge(x,y), !Blocked(y,_);
         Reach(*x,*z) :- Reach(x,y), Edge(y,z), !Blocked(z,_);
         strata { component [Reach]; }
-        incremental { scheme seminaive_covering;
+        seminaive { scheme seminaive_covering;
 
 
             delta Reach = Recent;
@@ -57,14 +57,14 @@ fn hole_declarations_preserve_source_domain_ids_in_subsets() {
         output Reach;
         Reach(*x,*y) :- Edge(x,y), !Blocked(y);
         strata { component [Reach]; }
-        incremental { scheme seminaive_covering;
+        seminaive { scheme seminaive_covering;
             delta Reach = Recent;
             variant 0 seed { Reach(*x,*y) :- Edge(x,y), !Blocked(y); }
         }
     })
     .unwrap();
     let target = compile(&source).unwrap();
-    let domain = source.incremental.strata.source.declarations[1].columns[0]
+    let domain = source.seminaive.strata.source.declarations[1].columns[0]
         .domain
         .as_ref()
         .unwrap()
@@ -321,7 +321,7 @@ fn reverse_layout_permutes_schema_and_arguments_together() {
         R(*x,(*y).clone()) :- E(x,y);
         R(*z,(*y).clone()) :- R(x,y), E(z,y);
         strata { component [R]; }
-        incremental { scheme seminaive_covering;
+        seminaive { scheme seminaive_covering;
 
 
             delta R = D;
@@ -358,7 +358,7 @@ fn reverse_layout_permutes_schema_and_arguments_together() {
             .unwrap();
         assert_eq!(
             declaration.columns,
-            source.incremental.strata.source.declarations[0].columns
+            source.seminaive.strata.source.declarations[0].columns
         );
     }
 }
@@ -375,7 +375,7 @@ fn constant_schedule() -> Program {
         A(*x) :- A(x), !Modifier("abstract",x);
         B(*x) :- A(x), !Modifier("absent",_), !Modifier("abstract",7);
         strata { component [A]; component [B]; }
-        incremental { scheme seminaive_covering;
+        seminaive { scheme seminaive_covering;
 
 
             delta A = DA;
@@ -484,7 +484,7 @@ fn edb_outputs_do_not_need_delta_relations_or_rule_holes() {
         relation F(x:i32) = (f);
         output F, E;
         strata {}
-        incremental { scheme seminaive_covering;
+        seminaive { scheme seminaive_covering;
 
 
         }
@@ -519,7 +519,7 @@ fn owned_negative_constants_are_post_scan_filters_not_owned_prefixes() {
         output A;
         A((*x).clone()) :- D(x), !M(String::from("static"),x);
         strata { component [A]; }
-        incremental { scheme seminaive_covering;
+        seminaive { scheme seminaive_covering;
 
 
             delta A = DA;
@@ -600,10 +600,10 @@ fn literal_key_filters_are_post_scan_filters() {
 #[test]
 fn later_delta_reuses_var_points_to_probe_without_moving_partial_guards() {
     // This test fixes the admit-hole shape; in-plan holes are covered below.
-    let mut incremental: cq_lang_datalog_round::incremental::Program =
+    let mut seminaive: cq_lang_datalog_round::seminaive::Program =
         syn::parse_str(include_str!("fixtures/written_order.datalog")).unwrap();
-    incremental.variants[4].known = Some(cq_lang_datalog_round::incremental::Known::Admit);
-    let source = schedule(&incremental).unwrap();
+    seminaive.variants[4].known = Some(cq_lang_datalog_round::seminaive::Known::Admit);
+    let source = schedule(&seminaive).unwrap();
     let target = compile(&source).unwrap();
     let context = &target.context;
     let probe = &context.layouts[1];
@@ -678,7 +678,7 @@ fn positive_constant_probes_preserve_repeats_wildcards_and_later_delta() {
         R(*x) :- E(x,x,7), E(_,x,(1 + 2));
         R(*y) :- E(y,7,_), where y != 0, R(x), E(x,x,7);
         strata { component [R]; }
-        incremental { scheme seminaive_covering;
+        seminaive { scheme seminaive_covering;
 
 
             delta R = D;
@@ -841,7 +841,7 @@ fn delta_layout_reorders_heterogeneous_declaration_and_arguments_together() {
         R(*x,(*y).clone()) :- E(x,y);
         R(*x,(*y).clone()) :- E(_,y), R(x,y);
         strata { component [R]; }
-        incremental { scheme seminaive_covering;
+        seminaive { scheme seminaive_covering;
 
 
             delta R = D;
@@ -879,7 +879,7 @@ fn fork_preserves_generators_and_generated_join_values() {
         Reach(y) :- Seed(x), for y in [*x, *x];
         Reach(*z) :- Reach(x), where x < 3, for y in [*x + 1], Link(y,z);
         strata { component [Reach]; }
-        incremental { scheme seminaive_covering;
+        seminaive { scheme seminaive_covering;
 
 
             delta Reach = Recent;
@@ -898,7 +898,7 @@ fn fork_preserves_generators_and_generated_join_values() {
     for step in stratum.seeds.iter().chain(&stratum.steps) {
         let hole = &target.holes[step.hole].cq;
         cq_lang_cq::contract::check(hole).unwrap();
-        let original = &source.incremental.variants[step.variant].query;
+        let original = &source.seminaive.variants[step.variant].query;
         let generators = |query: &cq_lang_cq::Query| {
             query
                 .body
@@ -982,7 +982,7 @@ fn repeated_negative_columns_are_filtered_once_before_distinct_key_projection() 
         A(*id) :- D(id,x,y), !R("blocked",x,y,_);
         A(*id) :- D(id,x,y), !R("blocked",y,y,_);
         strata { component [A]; }
-        incremental { scheme seminaive_covering;
+        seminaive { scheme seminaive_covering;
             delta A = DA;
             variant 0 seed { A(*id) :- D(id,x,y), !R("blocked",x,x,_); }
             variant 1 seed { A(*id) :- D(id,x,y), !R("blocked",x,y,_); }
@@ -1042,7 +1042,7 @@ fn repeated_negative_columns_are_filtered_once_before_distinct_key_projection() 
 
 #[test]
 fn authored_variant_orders_become_explicit_plan_advice_on_their_holes() {
-    let source: cq_lang_datalog_storage::incremental::strata::source::Program = syn::parse_quote! {
+    let source: cq_lang_datalog_storage::seminaive::strata::source::Program = syn::parse_quote! {
         struct Heaps;
         relation Alloc(h:i32,t:i32) = (alloc);
         relation Component(a:i32,c:i32) = (component);
@@ -1055,7 +1055,7 @@ fn authored_variant_orders_become_explicit_plan_advice_on_their_holes() {
     };
     let strata = cq_datalog_stratify::compile(&source).unwrap();
     let plans = vec![
-        cq_datalog_incremental::RulePlan {
+        cq_datalog_seminaive::RulePlan {
             rule: syn::parse_quote!(Helper),
             delta: None,
             smallest: Vec::new(),
@@ -1066,7 +1066,7 @@ fn authored_variant_orders_become_explicit_plan_advice_on_their_holes() {
                 syn::parse_quote!(Alloc@1),
             ],
         },
-        cq_datalog_incremental::RulePlan {
+        cq_datalog_seminaive::RulePlan {
             rule: syn::parse_quote!(Step),
             delta: Some(syn::parse_quote!(Reach)),
             smallest: Vec::new(),
@@ -1074,21 +1074,21 @@ fn authored_variant_orders_become_explicit_plan_advice_on_their_holes() {
             order: vec![syn::parse_quote!(Reach), syn::parse_quote!(Alloc@2)],
         },
     ];
-    let incremental = cq_datalog_incremental::compile_with_advice(
+    let seminaive = cq_datalog_seminaive::compile_with_advice(
         &strata,
-        cq_datalog_incremental::DriverPolicy::DeltaFirst,
+        cq_datalog_seminaive::DriverPolicy::DeltaFirst,
         &plans,
     )
     .unwrap();
     assert_eq!(
-        incremental
+        seminaive
             .variants
             .iter()
             .map(|v| v.authored)
             .collect::<Vec<_>>(),
         [true, false, true]
     );
-    let fork = compile(&schedule(&incremental).unwrap()).unwrap();
+    let fork = compile(&schedule(&seminaive).unwrap()).unwrap();
     let advice = |variant: usize| {
         let rule = fork
             .context
@@ -1131,8 +1131,8 @@ fn authored_variant_orders_become_explicit_plan_advice_on_their_holes() {
         advice(2)
     );
     // Every hole still compiles through its checked pipeline.
-    check(&schedule(&incremental).unwrap(), &fork).unwrap();
-    let storage = schedule(&incremental).unwrap();
+    check(&schedule(&seminaive).unwrap(), &fork).unwrap();
+    let storage = schedule(&seminaive).unwrap();
     let queue = cq_datalog_fork::default_pipeline();
     assert!(cq_datalog_fork::compile_with(&storage, quote!(cq = #queue; lower = 2;)).is_err());
     let mut conflicting = queue;
@@ -1145,7 +1145,7 @@ fn authored_variant_orders_become_explicit_plan_advice_on_their_holes() {
 
 #[test]
 fn step_advice_remaps_delta_occurrences_and_uses_cq_checkers() {
-    use cq_datalog_incremental::{DriverPolicy, RulePlan};
+    use cq_datalog_seminaive::{DriverPolicy, RulePlan};
     let source = syn::parse_quote! {
         struct Advice;
         relation E(x:i32,y:i32) = (edges);
@@ -1177,15 +1177,15 @@ fn step_advice_remaps_delta_occurrences_and_uses_cq_checkers() {
         ],
         ..generic.clone()
     };
-    let incremental = cq_datalog_incremental::compile_with_advice(
+    let seminaive = cq_datalog_seminaive::compile_with_advice(
         &strata,
         DriverPolicy::DeltaFirst,
         &[generic, specific],
     )
     .unwrap();
-    assert_eq!(incremental.variants[1].steps[1].occurrence, 1);
-    assert_eq!(incremental.variants[2].steps[1].occurrence, 2);
-    let fork = compile(&schedule(&incremental).unwrap()).unwrap();
+    assert_eq!(seminaive.variants[1].steps[1].occurrence, 1);
+    assert_eq!(seminaive.variants[2].steps[1].occurrence, 2);
+    let fork = compile(&schedule(&seminaive).unwrap()).unwrap();
     let restored: Fork = syn::parse2(fork.to_token_stream()).unwrap();
     assert_eq!(restored, fork);
     for hole in fork.holes.iter().filter(|hole| {
@@ -1225,14 +1225,14 @@ fn step_advice_remaps_delta_occurrences_and_uses_cq_checkers() {
         invalid[1].columns = Some(vec![syn::parse_quote!(not_a_column)]);
         assert!(cq_order::compile_explicit(&normal, &invalid).is_err());
     }
-    let mut invalid = incremental.clone();
+    let mut invalid = seminaive.clone();
     invalid.variants[1].steps[0].occurrence = 99;
-    assert!(cq_datalog_incremental::check(&strata, &invalid).is_err());
+    assert!(cq_datalog_seminaive::check(&strata, &invalid).is_err());
 }
 
 #[test]
 fn smallest_rule_sites_preserve_recorded_pipeline_ordinals() {
-    use cq_datalog_incremental::{DriverPolicy, RulePlan};
+    use cq_datalog_seminaive::{DriverPolicy, RulePlan};
     let source = syn::parse_quote! {
         struct Intersection;
         relation Seed(a:i32) = (seed);
@@ -1243,7 +1243,7 @@ fn smallest_rule_sites_preserve_recorded_pipeline_ordinals() {
         Join: Out(*x) :- Seed(a), R(a,x), S(a,x);
     };
     let strata = cq_datalog_stratify::compile(&source).unwrap();
-    let baseline = cq_datalog_incremental::compile(&strata).unwrap();
+    let baseline = cq_datalog_seminaive::compile(&strata).unwrap();
     let baseline = compile(&schedule(&baseline).unwrap()).unwrap();
     let advice = RulePlan {
         rule: syn::parse_quote!(Join),
@@ -1256,10 +1256,10 @@ fn smallest_rule_sites_preserve_recorded_pipeline_ordinals() {
         smallest: vec![vec![syn::parse_quote!(R), syn::parse_quote!(S)]],
         known: None,
     };
-    let incremental =
-        cq_datalog_incremental::compile_with_advice(&strata, DriverPolicy::WrittenOrder, &[advice])
+    let seminaive =
+        cq_datalog_seminaive::compile_with_advice(&strata, DriverPolicy::WrittenOrder, &[advice])
             .unwrap();
-    let fork = compile(&schedule(&incremental).unwrap()).unwrap();
+    let fork = compile(&schedule(&seminaive).unwrap()).unwrap();
     let (before, after) = (&baseline.holes[0], &fork.holes[0]);
     assert_eq!(before.lower, after.lower);
     assert_eq!(before.plan, after.plan);
@@ -1282,9 +1282,9 @@ fn smallest_rule_sites_preserve_recorded_pipeline_ordinals() {
     );
     let restored: Fork = syn::parse2(fork.to_token_stream()).unwrap();
     assert_eq!(restored, fork);
-    let mut invalid = incremental.clone();
+    let mut invalid = seminaive.clone();
     invalid.variants[0].smallest = vec![vec![1, 1]];
-    assert!(cq_datalog_incremental::check(&strata, &invalid).is_err());
+    assert!(cq_datalog_seminaive::check(&strata, &invalid).is_err());
 }
 
 /// The hole's planning invocation receives the recorded ordering inputs as
@@ -1298,7 +1298,7 @@ fn planned(hole: &cq_lang_datalog_round::Hole) -> cq_lang_vo::Program {
 
 #[test]
 fn upstream_ordering_facts_survive_both_driver_policies_and_cq_planning() {
-    use cq_datalog_incremental::DriverPolicy;
+    use cq_datalog_seminaive::DriverPolicy;
     let source = syn::parse_quote! {
         struct Paths;
         relation E(x:i32,y:i32) = (edges);
@@ -1309,22 +1309,22 @@ fn upstream_ordering_facts_survive_both_driver_policies_and_cq_planning() {
     };
     let strata = cq_datalog_stratify::compile(&source).unwrap();
     for driver in [DriverPolicy::WrittenOrder, DriverPolicy::DeltaFirst] {
-        let incremental = cq_datalog_incremental::compile_with_driver(&strata, driver).unwrap();
-        assert_eq!(incremental.driver, driver);
-        let parsed: cq_lang_datalog_round::incremental::Program =
-            syn::parse2(incremental.to_token_stream()).unwrap();
-        assert_eq!(incremental, parsed);
+        let seminaive = cq_datalog_seminaive::compile_with_driver(&strata, driver).unwrap();
+        assert_eq!(seminaive.driver, driver);
+        let parsed: cq_lang_datalog_round::seminaive::Program =
+            syn::parse2(seminaive.to_token_stream()).unwrap();
+        assert_eq!(seminaive, parsed);
         assert_eq!(
-            incremental.variants[2].order,
+            seminaive.variants[2].order,
             if driver == DriverPolicy::DeltaFirst { vec![1, 0] } else { vec![0, 1] }
         );
-        let storage = schedule(&incremental).unwrap();
+        let storage = schedule(&seminaive).unwrap();
         let fork = compile(&storage).unwrap();
         let parsed: Fork = syn::parse2(fork.to_token_stream()).unwrap();
         assert_eq!(parsed, fork);
         for stratum in &fork.context.strata {
             for rule in stratum.seeds.iter().chain(&stratum.steps) {
-                let variant = &incremental.variants[rule.variant];
+                let variant = &seminaive.variants[rule.variant];
                 let hole = &fork.holes[rule.hole];
                 let facts = hole.planning.as_ref().unwrap();
                 assert_eq!(facts.delta, variant.delta);
@@ -1403,7 +1403,7 @@ fn optional_stratum_shared_demand_is_checked_and_recorded_without_ranking() {
 
 #[test]
 fn heapalloc_disconnected_authored_order_is_rejected_at_cq_boundary() {
-    use cq_datalog_incremental::{DriverPolicy, RulePlan};
+    use cq_datalog_seminaive::{DriverPolicy, RulePlan};
     use syn::parse::{Parse, Parser};
     let source = syn::parse_quote! {
         struct Heaps;
@@ -1430,10 +1430,10 @@ fn heapalloc_disconnected_authored_order_is_rejected_at_cq_boundary() {
         smallest: Vec::new(),
         known: None,
     };
-    let incremental = cq_datalog_incremental::compile_with_advice(
+    let seminaive = cq_datalog_seminaive::compile_with_advice(
         &strata, DriverPolicy::WrittenOrder, &[advice],
     ).unwrap();
-    let fork = compile(&schedule(&incremental).unwrap()).unwrap();
+    let fork = compile(&schedule(&seminaive).unwrap()).unwrap();
     let hole = &fork.holes[fork.context.strata[0].seeds[0].hole];
     let arguments = without_ordering(hole.invocation_pipeline().unwrap().passes[hole.plan.unwrap()].arguments.clone());
     let selectors = (|input: syn::parse::ParseStream<'_>| {

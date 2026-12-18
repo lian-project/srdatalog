@@ -1,20 +1,20 @@
 use super::*;
-use incremental::strata::source;
+use seminaive::strata::source;
 
 fn storage_of(source: source::Program, delta_first: bool) -> storage::Program {
     let strata = cq_datalog_stratify::compile(&source).unwrap();
     let policy = if delta_first {
-        cq_datalog_incremental::DriverPolicy::DeltaFirst
+        cq_datalog_seminaive::DriverPolicy::DeltaFirst
     } else {
-        cq_datalog_incremental::DriverPolicy::WrittenOrder
+        cq_datalog_seminaive::DriverPolicy::WrittenOrder
     };
-    let incremental = cq_datalog_incremental::compile_with_driver(&strata, policy).unwrap();
-    cq_datalog_storage::compile(&incremental).unwrap()
+    let seminaive = cq_datalog_seminaive::compile_with_driver(&strata, policy).unwrap();
+    cq_datalog_storage::compile(&seminaive).unwrap()
 }
 
 fn canonical<'a>(program: &'a storage::Program, relation: &str) -> &'a storage::Layout {
     let index = program
-        .incremental
+        .seminaive
         .strata
         .source
         .declarations

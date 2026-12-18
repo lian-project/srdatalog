@@ -36,7 +36,7 @@ impl Provider for Cursor {
     }
 
     fn select(env: &PlanningContext<'_, '_>) -> Result<Self::Plan> {
-        let [rule] = env.planned.storage.incremental.variants.as_slice() else {
+        let [rule] = env.planned.storage.seminaive.variants.as_slice() else {
             return Err(ExportError("expected one join".into()));
         };
         Ok(rule.order.clone())
@@ -72,7 +72,7 @@ impl Backend for Cursor {
     }
 
     fn emit(env: &LoweringContext<'_>, order: Self::Plan, packet: Packet) -> Result<Bytecode> {
-        if env.planned().storage.incremental.variants[0].order != order {
+        if env.planned().storage.seminaive.variants[0].order != order {
             return Err(ExportError("emission used a different solved query".into()));
         }
         Ok(Bytecode(packet.0))

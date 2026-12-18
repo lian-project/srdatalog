@@ -17,7 +17,7 @@ macro_rules! query {
         fn $name(edges: &[Edge]) -> Vec<u32> {
             let result = cq_datalog::datalog! {
                 pipeline {
-                    incremental = ::cq_datalog::passes::incremental(driver(delta_first););
+                    seminaive = ::cq_datalog::passes::seminaive(driver(delta_first););
                     $($pipeline)*
                 }
                 struct Diagonal;

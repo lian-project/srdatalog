@@ -33,7 +33,7 @@ members = [
     "frontends/datalog/facade/configuration",
     "frontends/datalog/facade/cq-datalog",
     "frontends/datalog/facade/macros",
-    "frontends/datalog/languages/dl-incremental",
+    "frontends/datalog/languages/dl-seminaive",
     "frontends/datalog/languages/dl-round",
     "frontends/datalog/languages/dl-source",
     "frontends/datalog/languages/dl-storage",
@@ -46,7 +46,7 @@ members = [
     "frontends/datalog/passes/canonical",
     "frontends/datalog/passes/fork",
     "frontends/datalog/passes/hasher",
-    "frontends/datalog/passes/incremental",
+    "frontends/datalog/passes/seminaive",
     "frontends/datalog/passes/optimizations",
     "frontends/datalog/passes/print-rounds",
     "frontends/datalog/passes/schedule",
@@ -87,7 +87,7 @@ cq-datalog-configuration = { version = "0.0.0", path = "frontends/datalog/facade
 cq-datalog-canonical = { version = "0.0.0", path = "frontends/datalog/passes/canonical" }
 cq-datalog-fork = { version = "0.0.0", path = "frontends/datalog/passes/fork" }
 cq-datalog-hasher = { version = "0.0.0", path = "frontends/datalog/passes/hasher" }
-cq-datalog-incremental = { version = "0.0.0", path = "frontends/datalog/passes/incremental" }
+cq-datalog-seminaive = { version = "0.0.0", path = "frontends/datalog/passes/seminaive" }
 cq-datalog-optimizations = { version = "0.0.0", path = "frontends/datalog/passes/optimizations" }
 cq-datalog-macros = { version = "0.0.0", path = "frontends/datalog/facade/macros" }
 cq-datalog-print = { version = "0.0.0", path = "frontends/datalog/print" }
@@ -98,7 +98,7 @@ cq-datalog-storage = { version = "0.0.0", path = "frontends/datalog/passes/stora
 cq-datalog-stratify = { version = "0.0.0", path = "frontends/datalog/passes/stratify" }
 cq-datalog-support = { version = "0.0.0", path = "frontends/datalog/support" }
 cq-datalog-surface-if-let = { version = "0.0.0", path = "frontends/datalog/passes/surface-if-let" }
-cq-lang-datalog-incremental = { version = "0.0.0", path = "frontends/datalog/languages/dl-incremental" }
+cq-lang-datalog-seminaive = { version = "0.0.0", path = "frontends/datalog/languages/dl-seminaive" }
 cq-lang-datalog-round = { version = "0.0.0", path = "frontends/datalog/languages/dl-round" }
 cq-lang-datalog-source = { version = "0.0.0", path = "frontends/datalog/languages/dl-source" }
 cq-lang-datalog-storage = { version = "0.0.0", path = "frontends/datalog/languages/dl-storage" }

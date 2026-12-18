@@ -12,7 +12,7 @@ macro_rules! plan {
         pub fn run(graph: Graph) -> Blocks {
             let (Primitive, PEdge, Member, Edge, Length, Reached, Loop, Reachable, Unreachable) = cq_datalog::datalog! {
                 pipeline {
-                    incremental = ::cq_datalog::passes::incremental(driver(delta_first););
+                    seminaive = ::cq_datalog::passes::seminaive(driver(delta_first););
                     storage_rewrites = [::cq_datalog_canonical::canonical(ordered), ::cq_gpu_datalog::device_storage];
                     cq = pipeline {
                         physical = [::cq_gpu_sequence::capture_constants];

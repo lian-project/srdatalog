@@ -6,7 +6,7 @@ use cq_cost::{
 };
 use cq_cost_model::record::Target;
 use cq_datalog_schedules::{host, relational::Realization};
-use cq_lang_datalog_round::{Program, incremental::source};
+use cq_lang_datalog_round::{Program, seminaive::source};
 use cq_stage::Language;
 use proc_macro2::TokenStream;
 use quote::ToTokens;

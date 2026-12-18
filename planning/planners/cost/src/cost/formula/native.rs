@@ -413,14 +413,14 @@ impl Provider for Gpu {
                 .scheduling
                 .get(&v)
                 .ok_or_else(|| error(format!("missing device variant {v}")))?;
-            let frontier = matches!(s.expansion_pool, ExpansionPolicy::Frontier(_));
+            let resume_passes = matches!(s.expansion_pool, ExpansionPolicy::ResumePasses(_));
             if seed != s.recursion.is_none()
                 || (seed && s.reserve_previous_output)
-                || matches!(s.expansion_pool, ExpansionPolicy::Frontier(0 | 1))
-                || (frontier && !s.distribute_roots)
+                || matches!(s.expansion_pool, ExpansionPolicy::ResumePasses(0 | 1))
+                || (resume_passes && !s.distribute_roots)
                 || (s.factor_root
-                    && round::incremental::factored_root(
-                        &env.planned.storage.incremental.variants[v],
+                    && round::seminaive::factored_root(
+                        &env.planned.storage.seminaive.variants[v],
                     )
                     .is_none())
             {
@@ -447,7 +447,7 @@ impl Provider for Gpu {
         if device.sweep || !device.adaptive.is_empty() {
             device.check_recursion(env.planned)?;
         }
-        let source = &env.recorded.storage.incremental.strata.source;
+        let source = &env.recorded.storage.seminaive.strata.source;
         let owners = source.declarations.iter().filter(|decl| {
             decl.value.is_none()
                 && !source.views.iter().any(|v| {
@@ -491,7 +491,7 @@ impl Backend for Gpu {
 }
 
 fn expansion_scheduled(s: &GpuRulePlan) -> bool {
-    s.factor_root || s.split_levels || matches!(s.expansion_pool, ExpansionPolicy::Frontier(_))
+    s.factor_root || s.split_levels || matches!(s.expansion_pool, ExpansionPolicy::ResumePasses(_))
 }
 
 impl GpuPlan {
@@ -584,7 +584,7 @@ pub struct ExpansionPlan {
     pub factors: Vec<usize>,
     pub splits: Vec<usize>,
     pub shares: Vec<usize>,
-    pub frontiers: Vec<(usize, u32)>,
+    pub resume_passes: Vec<(usize, u32)>,
 }
 pub struct GpuProgram {
     pub expansion: ExpansionPlan,
@@ -618,7 +618,7 @@ impl GpuPlan {
             }
             match s.expansion_pool {
                 ExpansionPolicy::Shared => e.shares.push(v),
-                ExpansionPolicy::Frontier(n) => e.frontiers.push((v, n)),
+                ExpansionPolicy::ResumePasses(n) => e.resume_passes.push((v, n)),
                 ExpansionPolicy::Private => (),
             }
         }
@@ -657,7 +657,7 @@ impl GpuProgram {
         let mut factors = self.expansion.factors.iter();
         let mut splits = self.expansion.splits.iter();
         let mut shares = self.expansion.shares.iter();
-        let mut frontiers = self.expansion.frontiers.iter();
+        let mut resume_passes = self.expansion.resume_passes.iter();
         for &v in &selected.order {
             let s = selected
                 .scheduling
@@ -667,14 +667,14 @@ impl GpuProgram {
                 || (s.split_levels && splits.next() != Some(&v))
                 || match s.expansion_pool {
                     ExpansionPolicy::Shared => shares.next() != Some(&v),
-                    ExpansionPolicy::Frontier(n) => frontiers.next() != Some(&(v, n)),
+                    ExpansionPolicy::ResumePasses(n) => resume_passes.next() != Some(&(v, n)),
                     ExpansionPolicy::Private => false,
                 }
             {
                 return Err(error(format!("device expansion mismatch for variant {v}")));
             }
         }
-        if factors.len() + splits.len() + shares.len() + frontiers.len() != 0
+        if factors.len() + splits.len() + shares.len() + resume_passes.len() != 0
             || !self.overrides.iter().copied().eq(overrides(selected))
         {
             return Err(error(
@@ -798,9 +798,9 @@ pub fn device_operations() -> Result<Library> {
             Ok(View::<GpuPlan, ExpansionPlan>::checked(
                 |_, plan| plan.expansion(),
                 |_, plan, e| {
-                    for &(v, n) in &e.frontiers {
+                    for &(v, n) in &e.resume_passes {
                         if n < 2 || !plan.scheduling[&v].distribute_roots {
-                            return Err(error(format!("invalid frontier for variant {v}")));
+                            return Err(error(format!("invalid resume_passes for variant {v}")));
                         }
                     }
                     Ok(())
@@ -1016,7 +1016,7 @@ impl<I: Borrow<PlannerInput>> MacroCandidate<I> {
     pub(crate) fn finish(self) -> Result<super::MacroProgram> {
         let frame = Frame::take(self.frame)?;
         let assembly = (self.emit)(&frame.lowering())?;
-        let variants = frame.solution.compiled.1.storage.incremental.variants.len();
+        let variants = frame.solution.compiled.1.storage.seminaive.variants.len();
         frame.checks.finish_macro(frame.input.borrow(), frame.solution.report, variants, assembly)
     }
 }

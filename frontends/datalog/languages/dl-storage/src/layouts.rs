@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Occurrence positions refer to emitted variant order; source positions and
 /// delta identity are recovered only from the independently checked driver.
 pub(crate) fn check(program: &Program, analysis: &Analysis) -> syn::Result<()> {
-    let source = &program.incremental.strata.source;
+    let source = &program.seminaive.strata.source;
     for (layout, delta) in program
         .layouts
         .iter()
@@ -37,7 +37,7 @@ pub(crate) fn check(program: &Program, analysis: &Analysis) -> syn::Result<()> {
             .ok_or_else(|| {
                 syn::Error::new_spanned(&layout.relation, "layout relation is not declared")
             })?;
-        let arity = program.incremental.strata.source.declarations[*index].arity();
+        let arity = program.seminaive.strata.source.declarations[*index].arity();
         let columns: BTreeSet<_> = layout.columns.iter().copied().collect();
         ensure(
             layout.columns.len() == arity
@@ -59,7 +59,7 @@ pub(crate) fn check(program: &Program, analysis: &Analysis) -> syn::Result<()> {
         )?;
         // Formal rule DL-LayoutProtocol: the token declares the protocol the
         // layout records; the spelling is the token's spelling of its schema.
-        let declaration = &program.incremental.strata.source.declarations[*index];
+        let declaration = &program.seminaive.strata.source.declarations[*index];
         let (key, payload) = crate::layout_schema(declaration, &layout.columns, layout.key);
         let token = crate::provider::check_instance(
             &program.tokens,
@@ -78,7 +78,7 @@ pub(crate) fn check(program: &Program, analysis: &Analysis) -> syn::Result<()> {
     for layout in &program.delta_layouts {
         let index = analysis.positions[&symbol_name(&layout.relation)];
         ensure(
-            crate::incremental::has_delta(source, &source.declarations[index]),
+            crate::seminaive::has_delta(source, &source.declarations[index]),
             &layout.relation,
             "delta layout must name a base IDB relation or a view of one",
         )?;
@@ -92,8 +92,8 @@ pub(crate) fn check(program: &Program, analysis: &Analysis) -> syn::Result<()> {
         )?;
     }
     let mut negations = Vec::new();
-    for (variant_index, variant) in program.incremental.variants.iter().enumerate() {
-        let query = &program.incremental.strata.source.rules[variant.rule];
+    for (variant_index, variant) in program.seminaive.variants.iter().enumerate() {
+        let query = &program.seminaive.strata.source.rules[variant.rule];
         let head = analysis.positions[&symbol_name(&query.head.relation)];
         let component = analysis.component[head].expect("checked IDB component");
         crate::walk(query, variant, |position, entry, item, bound| {
@@ -148,7 +148,7 @@ pub(crate) fn check(program: &Program, analysis: &Analysis) -> syn::Result<()> {
                         if position == 0 && variant.factor {
                             ensure(
                                 is_delta && layout.key == 0
-                                    && Some(&read.columns) == crate::incremental::factored_root(variant).as_ref(),
+                                    && Some(&read.columns) == crate::seminaive::factored_root(variant).as_ref(),
                                 atom,
                                 "a factored delta root reads its unkeyed J ++ P delta layout",
                             )?;
@@ -290,7 +290,7 @@ pub(crate) fn check(program: &Program, analysis: &Analysis) -> syn::Result<()> {
 /// A filtered layout (`base: None`) has no precondition: the view's holes
 /// feed it from its base's rows (DL-FilterView).
 fn check_view(program: &Program, layout: &crate::Layout, delta: bool) -> syn::Result<()> {
-    let view = program.incremental.strata.source.view(&layout.relation);
+    let view = program.seminaive.strata.source.view(&layout.relation);
     ensure(
         layout.view.is_some() == view.is_some(),
         &layout.relation,

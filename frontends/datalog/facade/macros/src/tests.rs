@@ -1,5 +1,5 @@
 use super::*;
-use cq_datalog_configuration::passes::{hoist_invariants, incremental_arguments, invariant_arguments, no_arguments};
+use cq_datalog_configuration::passes::{hoist_invariants, seminaive_arguments, invariant_arguments, no_arguments};
 use quote::{ToTokens, quote};
 
 #[test]
@@ -53,8 +53,8 @@ fn entry_starts_surface_expansion_before_parsing_source() {
     let mut configuration = DatalogConfiguration::default();
     if cfg!(feature = "hoist-invariants") {
         configuration
-            .incremental
-            .get_or_insert_with(|| syn::parse_quote!(::cq_datalog::passes::incremental))
+            .seminaive
+            .get_or_insert_with(|| syn::parse_quote!(::cq_datalog::passes::seminaive))
             .arguments
             .extend(quote!(hoist_invariants;));
     }
@@ -90,9 +90,9 @@ fn configured_surface_gets_opaque_args_and_remaining_datalog_queue() {
 fn direct_protocol_rejects_wrong_authored_stage_and_missing_terminal() {
     let source = source();
     let wrong_stage =
-        cq_stage::pass::<cq_lang_datalog_strata::Program, cq_lang_datalog_incremental::Program>(
+        cq_stage::pass::<cq_lang_datalog_strata::Program, cq_lang_datalog_seminaive::Program>(
             quote!(pipeline {}; #source),
-            |source, _| cq_datalog_incremental::compile(source),
+            |source, _| cq_datalog_seminaive::compile(source),
         );
     assert!(wrong_stage.to_string().contains("compile_error"));
     let missing_terminal = cq_stage::pass::<
@@ -114,11 +114,11 @@ fn default_pass_arguments_are_not_silently_ignored() {
 }
 
 #[test]
-fn incremental_driver_advice_is_explicit_and_composes_with_invariants() {
-    use cq_datalog_incremental::DriverPolicy;
+fn seminaive_driver_advice_is_explicit_and_composes_with_invariants() {
+    use cq_datalog_seminaive::DriverPolicy;
     use syn::parse::Parser;
     let parsed = |tokens| {
-        let arguments = incremental_arguments.parse2(tokens).unwrap();
+        let arguments = seminaive_arguments.parse2(tokens).unwrap();
         (arguments.hoist, arguments.driver)
     };
     assert_eq!(parsed(quote!()), (false, DriverPolicy::WrittenOrder));
@@ -130,7 +130,7 @@ fn incremental_driver_advice_is_explicit_and_composes_with_invariants() {
         parsed(quote!(hoist_invariants; driver(written_order);)),
         (true, DriverPolicy::WrittenOrder)
     );
-    let planned = incremental_arguments
+    let planned = seminaive_arguments
         .parse2(quote!(
             driver(delta_first); plan(Cast, order(S@3, R)); plan(Step, delta(T@2), order(T@2, R));
         ))
@@ -149,15 +149,15 @@ fn incremental_driver_advice_is_explicit_and_composes_with_invariants() {
         quote!(plan(Cast, order(R), order(S));),
         quote!(plan(order(R));),
     ] {
-        assert!(incremental_arguments.parse2(invalid).is_err());
+        assert!(seminaive_arguments.parse2(invalid).is_err());
     }
 }
 
 #[test]
 fn known_advice_parses_known_only_and_rejects_conflicts() {
-    use cq_datalog_incremental::Known;
+    use cq_datalog_seminaive::Known;
     use syn::parse::Parser;
-    let planned = incremental_arguments
+    let planned = seminaive_arguments
         .parse2(quote!(
             plan(Cast, known(admit));
             plan(Step, delta(T@2), order(T@2, R), known(at(level 2)));
@@ -178,12 +178,12 @@ fn known_advice_parses_known_only_and_rejects_conflicts() {
         quote!(plan(Cast, smallest(R, S), known(admit));),
         quote!(plan(Cast,);),
     ] {
-        assert!(incremental_arguments.parse2(invalid).is_err());
+        assert!(seminaive_arguments.parse2(invalid).is_err());
     }
 }
 
 #[test]
-fn invariant_arguments_reach_the_incremental_pass() {
+fn invariant_arguments_reach_the_seminaive_pass() {
     use syn::parse::Parser;
     assert!(!invariant_arguments.parse2(quote!()).unwrap());
     assert!(
@@ -199,15 +199,15 @@ fn invariant_arguments_reach_the_incremental_pass() {
     })
     .unwrap()
     .to_string();
-    assert!(expanded.contains("incremental (hoist_invariants ;)"));
+    assert!(expanded.contains("seminaive (hoist_invariants ;)"));
 }
 
 #[test]
 fn fork_rejects_an_incompatible_cq_terminal_printer() {
     let source: cq_lang_datalog_source::Program = syn::parse2(source()).unwrap();
     let strata = cq_datalog_stratify::compile(&source).unwrap();
-    let incremental = cq_datalog_incremental::compile(&strata).unwrap();
-    let storage = cq_datalog_storage::compile(&incremental).unwrap();
+    let seminaive = cq_datalog_seminaive::compile(&strata).unwrap();
+    let storage = cq_datalog_storage::compile(&seminaive).unwrap();
     let config: DatalogConfiguration = syn::parse_quote! { pipeline {
         cq = pipeline { print = incompatible::push; };
     } };
@@ -224,8 +224,8 @@ fn fork_rejects_an_incompatible_cq_terminal_printer() {
 fn configuration_records_the_alias_declaration_for_independent_round_checks() {
     let source: cq_lang_datalog_source::Program = syn::parse2(source()).unwrap();
     let strata = cq_datalog_stratify::compile(&source).unwrap();
-    let incremental = cq_datalog_incremental::compile(&strata).unwrap();
-    let storage = cq_datalog_storage::compile(&incremental).unwrap();
+    let seminaive = cq_datalog_seminaive::compile(&strata).unwrap();
+    let storage = cq_datalog_storage::compile(&seminaive).unwrap();
     let config: DatalogConfiguration = syn::parse_quote! { pipeline {
         terminals = [crate::alias::pull => pull, ::other::push => push];
         cq = pipeline { print = crate::alias::pull; };
@@ -263,8 +263,8 @@ fn configuration_records_the_alias_declaration_for_independent_round_checks() {
 fn configuration_records_batch_terminal_through_fork() {
     let source: cq_lang_datalog_source::Program = syn::parse2(source()).unwrap();
     let strata = cq_datalog_stratify::compile(&source).unwrap();
-    let incremental = cq_datalog_incremental::compile(&strata).unwrap();
-    let storage = cq_datalog_storage::compile(&incremental).unwrap();
+    let seminaive = cq_datalog_seminaive::compile(&strata).unwrap();
+    let storage = cq_datalog_storage::compile(&seminaive).unwrap();
     let config: DatalogConfiguration = syn::parse_quote! { pipeline {
         terminals = [::cq_gpu_sequence::translate_arena => batch];
         cq = pipeline { print = ::cq_gpu_sequence::translate_arena; };
@@ -288,9 +288,9 @@ fn configuration_records_batch_terminal_through_fork() {
 }
 
 #[test]
-fn incremental_accepts_step_and_smallest_advice() {
+fn seminaive_accepts_step_and_smallest_advice() {
     use syn::parse::Parser;
-    let parsed = incremental_arguments
+    let parsed = seminaive_arguments
         .parse2(quote!(
             plan(Step, order(R@0, S@1(y), S@1, T@2), smallest(S@1, T@2));
             plan(Step, delta(R@0), order(R@0, T@2, S@1));
@@ -342,7 +342,7 @@ fn macro_round(entry: proc_macro2::TokenStream) -> cq_lang_datalog_round::Progra
             ":: cq_datalog :: passes :: surface_if_let" => surface_if_let_tokens(packet),
             ":: cq_datalog :: passes :: stratify" => stratify_tokens(packet),
             ":: cq_datalog :: passes :: specialize" => specialize_tokens(packet),
-            ":: cq_datalog :: passes :: incremental" => incremental_tokens(packet),
+            ":: cq_datalog :: passes :: seminaive" => seminaive_tokens(packet),
             ":: cq_datalog :: passes :: storage" => storage_tokens(packet),
             ":: cq_datalog :: passes :: fork" => fork_tokens(packet),
             ":: cq_datalog :: passes :: print_rounds" => {
@@ -408,7 +408,7 @@ fn in_process_round_is_the_macro_round_of_a_hoisted_predicate_view() {
         R(*x,*z) :- R(x,y), E(y,z), where y != 3;
     };
     same_round(quote!(), source.clone());
-    same_round(quote!(pipeline { incremental = ::cq_datalog::passes::incremental(driver(delta_first);); }), source);
+    same_round(quote!(pipeline { seminaive = ::cq_datalog::passes::seminaive(driver(delta_first);); }), source);
 }
 
 #[test]
@@ -421,7 +421,7 @@ fn in_process_round_is_the_macro_round_of_doop() {
 #[test]
 fn in_process_round_is_the_macro_round_of_full_ddisasm() {
     same_round(
-        quote!(pipeline { incremental = ::cq_datalog::passes::incremental(driver(delta_first);); }),
+        quote!(pipeline { seminaive = ::cq_datalog::passes::seminaive(driver(delta_first);); }),
         datalog_body(include_str!("../../../../../applications/ddisasm-full/src/generated.rs")),
     );
 }
@@ -447,20 +447,20 @@ fn same_advised_round(source: proc_macro2::TokenStream, advice: proc_macro2::Tok
         invocation: "advised compile against the macro path".into(),
     };
     let input = export::compile_datalog_with_driver(
-        &source.to_string(), configuration, cq_datalog_incremental::DriverPolicy::DeltaFirst,
+        &source.to_string(), configuration, cq_datalog_seminaive::DriverPolicy::DeltaFirst,
     ).unwrap();
     let plans: cq_cost::cost::advice::AdviceList = syn::parse2(advice.clone()).unwrap();
     assert!(!plans.0.is_empty());
     let bridged = cq_cost::cost::advice::compile_datalog_advice(&input, &plans.0).unwrap();
     let by_macro = macro_round(quote! {
-        pipeline { incremental = ::cq_datalog::passes::incremental(driver(delta_first); #advice); }
+        pipeline { seminaive = ::cq_datalog::passes::seminaive(driver(delta_first); #advice); }
         #source
     });
     assert_eq!(bridged.to_token_stream().to_string(), by_macro.to_token_stream().to_string());
     assert!(bridged == by_macro);
     // The advice took effect: the unadvised Round differs.
     let unadvised = macro_round(quote! {
-        pipeline { incremental = ::cq_datalog::passes::incremental(driver(delta_first);); }
+        pipeline { seminaive = ::cq_datalog::passes::seminaive(driver(delta_first);); }
         #source
     });
     assert!(unadvised != by_macro);

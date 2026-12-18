@@ -19,5 +19,5 @@ target = "cq-lang-datalog-strata"
 
 [dev-dependencies]
 cq-datalog-stratify.workspace = true
-cq-datalog-incremental.workspace = true
-cq-lang-datalog-incremental.workspace = true
+cq-datalog-seminaive.workspace = true
+cq-lang-datalog-seminaive.workspace = true

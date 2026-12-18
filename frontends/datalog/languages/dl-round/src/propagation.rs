@@ -46,7 +46,7 @@ pub fn recognize(program: &Program, index: usize) -> Option<Propagation> {
     if step.head != relation || context.view(relation).is_some() || !step.guards.is_empty() {
         return None;
     }
-    let inc = &program.storage.incremental;
+    let inc = &program.storage.seminaive;
     let rule = &inc.strata.source.rules[inc.variants[step.variant].rule];
     let find = |name: &syn::Ident| {
         let name = symbol_name(name);

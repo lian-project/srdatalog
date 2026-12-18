@@ -9,7 +9,7 @@
 //! and the rule holes' admission records, and checked for equality; they are
 //! not a second source of truth.
 //!
-//! Only `synchronous` progress is admitted. The text form follows `record!`:
+//! Progress may be `synchronous` or `asynchronous`. The text form follows `record!`:
 //! `progress { synchronous } strata [ { reads [ { phase { seed } index { 0 }
 //! reads [ { relation { 1 } version { delta } } ] } ] waves [ { phase { step }
 //! holes [ 0 1 ] } ] } ]`.
@@ -115,7 +115,8 @@ record!(Wave {
 pub const SEED: &str = "seed";
 pub const STEP: &str = "step";
 pub const SYNCHRONOUS: &str = "synchronous";
-pub const RELATIONAL: &str = "relational";
+/// Asynchronous (chaotic) fixpoint iteration (Cousot & Cousot, 1977).
+pub const ASYNCHRONOUS: &str = "asynchronous";
 
 fn ident(name: &str) -> Ident {
     Ident::new(name, proc_macro2::Span::call_site())
@@ -267,7 +268,7 @@ pub fn derive_reads(
     analysis: &storage::Analysis,
     stratum: &Stratum,
 ) -> syn::Result<Vec<HoleReads>> {
-    let source = &storage.incremental.strata.source;
+    let source = &storage.seminaive.strata.source;
     let owner = |relation: usize| {
         source
             .view(&source.declarations[relation].name)
@@ -388,26 +389,26 @@ pub fn derive_publication(
     out
 }
 
-/// Formal rule WF-DL-Progress: synchronous or relational progress; relational requires no observer and no phase timing.
+/// Formal rule WF-DL-Progress: synchronous or asynchronous progress; asynchronous requires no observer and no phase timing.
 pub fn check_progress(program: &Program) -> syn::Result<()> {
     let progress = &program.schedule.progress;
     match progress.to_string().as_str() {
         SYNCHRONOUS => Ok(()),
-        RELATIONAL => {
+        ASYNCHRONOUS => {
             ensure(
                 program.context.observer.is_none(),
                 progress,
-                "relational progress has no global rounds for an observer",
+                "asynchronous progress has no global rounds for an observer",
             )?;
             ensure(
                 program.policy.timing == "none",
                 progress,
-                "relational progress has no global phases to time",
+                "asynchronous progress has no global phases to time",
             )
         }
         _ => Err(syn::Error::new_spanned(
             progress,
-            "schedule progress must be `synchronous` or `relational`",
+            "schedule progress must be `synchronous` or `asynchronous`",
         )),
     }
 }

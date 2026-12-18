@@ -4,7 +4,7 @@
 //! computed bindings and generators. It cannot interpret opaque Rust soundly.
 //! The test-pass evaluators instead generate typed, written-order nested loops,
 //! keeping Rust expressions native. [`eval_source`] drives a naive fixpoint;
-//! [`eval_incremental`] executes recorded semi-naive variants; [`eval_round`]
+//! [`eval_seminaive`] executes recorded semi-naive variants; [`eval_round`]
 //! drives recorded CQ holes, admission, publication, and termination.
 //! No production CQ compiler or printer participates in reference evaluation.
 //! Relations use set union, EDBs are canonicalized once, and lower components
@@ -50,7 +50,7 @@ pub fn eval_source<S>(
 /// assigns `delta = candidates \\ accumulated`, unions delta into accumulated,
 /// and returns whether any delta is nonempty. Lower components remain frozen.
 /// Initialization and rule panics propagate unchanged.
-pub fn eval_incremental<S>(
+pub fn eval_seminaive<S>(
     initialize: impl FnOnce() -> S,
     components: usize,
     mut round: impl FnMut(&mut S, usize, bool) -> bool,

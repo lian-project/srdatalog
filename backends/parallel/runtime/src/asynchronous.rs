@@ -1,4 +1,4 @@
-//! Event-driven step executor for relational progress (P-DL-Relational).
+//! Event-driven step executor for asynchronous progress (P-DL-Asynchronous).
 //!
 //! The scheduler is pure bookkeeping over component-local member and step-hole
 //! indices; it owns no relation data. Generated code supplies one closure that
@@ -25,14 +25,14 @@ pub enum Completion {
     Commit { fresh: bool },
 }
 
-/// Bookkeeping for one component's step phase.
+/// Asynchronous (chaotic) fixpoint iteration for one component’s step phase (Cousot & Cousot, 1977).
 ///
 /// Isolation is a scheduling property: a member commits only while no hole
 /// reading it runs, and no hole reading a committing or draining member is
 /// released. Host access therefore never waits, so nested work stealing inside
 /// a task cannot block on state held lower on the same thread.
 #[derive(Clone, Debug)]
-pub struct RelationalScheduler {
+pub struct AsynchronousScheduler {
     delta_of: Vec<usize>,
     reads: Vec<Vec<usize>>,
     delta_readers: Vec<Vec<usize>>,
@@ -45,7 +45,7 @@ pub struct RelationalScheduler {
     committing: Vec<bool>,
 }
 
-impl RelationalScheduler {
+impl AsynchronousScheduler {
     /// `holes[h] = (delta, reads)`: step hole `h` consumes batches of member
     /// `delta` and reads the members in `reads` (either version; `delta` is
     /// added if absent). `initial[m]` states whether the seed publication left
@@ -89,7 +89,7 @@ impl RelationalScheduler {
         }
     }
 
-    /// Formal rule DL-RelationalScheduler: release each hole once per unconsumed committed batch, never concurrently with itself nor with a commit of a member it reads; release a member commit only when it has pending candidates, every delta reader consumed its current batch, and no reader runs.
+    /// Formal rule DL-AsynchronousScheduler: release each hole once per unconsumed committed batch, never concurrently with itself nor with a commit of a member it reads; release a member commit only when it has pending candidates, every delta reader consumed its current batch, and no reader runs.
     ///
     /// A member that is ready except for running readers is marked draining:
     /// no new reader is released until it commits, so commits cannot starve.
@@ -177,7 +177,7 @@ impl RelationalScheduler {
 /// The calling thread only dispatches: it spawns every action the scheduler
 /// releases into one joining scope and blocks for completions. A panicking
 /// action stops further dispatch; the panic resumes after in-flight work ends.
-pub fn drive(scheduler: &mut RelationalScheduler, run: &(dyn Fn(Action) -> Completion + Sync)) {
+pub fn drive(scheduler: &mut AsynchronousScheduler, run: &(dyn Fn(Action) -> Completion + Sync)) {
     let (sender, receiver) = mpsc::channel();
     let mut failure = None;
     rayon::in_place_scope(|scope| {
@@ -223,7 +223,7 @@ mod tests {
     fn holes_wait_for_batches_and_commits_wait_for_readers() {
         // members 0,1; hole 0 reads delta of 0, holes 1 and 2 read delta of 1.
         let mut s =
-            RelationalScheduler::new(vec![(0, vec![]), (1, vec![]), (1, vec![])], &[true, false]);
+            AsynchronousScheduler::new(vec![(0, vec![]), (1, vec![]), (1, vec![])], &[true, false]);
         assert_eq!(s.actions(), vec![Action::Hole { hole: 0, batch: 1 }]);
         assert_eq!(s.actions(), vec![], "a running hole is not respawned");
         s.complete(
@@ -259,7 +259,7 @@ mod tests {
     #[test]
     fn commits_wait_for_full_readers_and_draining_stops_new_readers() {
         // Members 0, 1. Hole 0: delta 0, reads full 1. Hole 1: delta 1.
-        let mut s = RelationalScheduler::new(vec![(0, vec![1]), (1, vec![])], &[true, true]);
+        let mut s = AsynchronousScheduler::new(vec![(0, vec![1]), (1, vec![])], &[true, true]);
         let first = s.actions();
         assert_eq!(
             first,
@@ -288,7 +288,7 @@ mod tests {
     #[test]
     fn a_draining_member_blocks_release_of_its_readers() {
         // Member 0 with two delta readers; member 1 read in full by hole 2 (delta 0).
-        let mut s = RelationalScheduler::new(vec![(1, vec![]), (0, vec![1])], &[false, true]);
+        let mut s = AsynchronousScheduler::new(vec![(1, vec![]), (0, vec![1])], &[false, true]);
         let first = s.actions();
         assert_eq!(first, vec![Action::Hole { hole: 0, batch: 1 }]);
         // Member 0 gets candidates; it has no delta reader pending a batch (version 0).
@@ -305,7 +305,7 @@ mod tests {
 
     #[test]
     fn candidates_during_a_commit_are_kept_for_the_next_commit() {
-        let mut s = RelationalScheduler::new(vec![(0, vec![]), (0, vec![])], &[true]);
+        let mut s = AsynchronousScheduler::new(vec![(0, vec![]), (0, vec![])], &[true]);
         let first = s.actions();
         s.complete(first[0], &Completion::Hole { produced: vec![0] });
         assert_eq!(s.actions(), vec![], "reader 1 has not consumed batch 1");
@@ -337,7 +337,7 @@ mod tests {
                 let batches: Mutex<Vec<Vec<(u32, u32)>>> = Mutex::new(vec![edges.clone()]);
                 let pending: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
                 let seen_batches: Mutex<HashMap<u64, usize>> = Mutex::new(HashMap::new());
-                let mut scheduler = RelationalScheduler::new(vec![(0, vec![])], &[true]);
+                let mut scheduler = AsynchronousScheduler::new(vec![(0, vec![])], &[true]);
                 drive(&mut scheduler, &|action| match action {
                     Action::Hole { batch, .. } => {
                         *seen_batches.lock().unwrap().entry(batch).or_default() += 1;
@@ -383,7 +383,7 @@ mod tests {
     #[test]
     #[should_panic]
     fn a_panicking_action_resumes_after_in_flight_work() {
-        let mut s = RelationalScheduler::new(vec![(0, vec![]), (0, vec![])], &[true]);
+        let mut s = AsynchronousScheduler::new(vec![(0, vec![]), (0, vec![])], &[true]);
         drive(&mut s, &|action| match action {
             Action::Hole { hole: 0, .. } => panic!("boom"),
             Action::Hole { .. } => Completion::Hole { produced: vec![] },

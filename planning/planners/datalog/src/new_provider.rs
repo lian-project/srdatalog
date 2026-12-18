@@ -17,7 +17,7 @@ pub fn create(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn Erro
     if !name.starts_with(|c: char| c.is_ascii_alphabetic())
         || !ident.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
         || syn::parse_str::<syn::Ident>(&ident).is_err()
-        || matches!(ident.as_str(), "gen" | "test" | "build" | "deps" | "examples" | "incremental"
+        || matches!(ident.as_str(), "gen" | "test" | "build" | "deps" | "examples" | "seminaive"
             | "std" | "core" | "alloc" | "proc_macro" | "cq_schedule" | "cq_schedule_graph" | "syn" | "proc_macro2")
     {
         return Err("expected an unreserved Rust package name starting with an ASCII letter".into());

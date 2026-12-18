@@ -62,7 +62,7 @@ fn invalid_names_are_rejected_even_with_a_valid_destination() {
     let dir = Fixture::new();
     for name in [
         "", "2bad", "_bad", "-bad", "bad.name", "bad/name", "bad name", "café",
-        "type", "abstract", "gen", "build", "deps", "examples", "incremental",
+        "type", "abstract", "gen", "build", "deps", "examples", "seminaive",
     ] {
         dir.reject(&[name, "--out", "plugin"]);
         assert!(fs::read_dir(&dir.0).unwrap().next().is_none(), "left files for {name:?}");

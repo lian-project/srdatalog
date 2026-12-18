@@ -3,14 +3,14 @@
 //! may have many witnesses, so the choice belongs to the planner.
 use super::advice::{prefix, selector};
 use cq_cost_model::record::Result;
-use cq_datalog_incremental::RulePlan;
-use cq_lang_datalog_round::{cq::BodyItem, incremental::strata};
+use cq_datalog_seminaive::RulePlan;
+use cq_lang_datalog_round::{cq::BodyItem, seminaive::strata};
 use cq_syntax::symbol_name;
 use std::collections::BTreeSet;
 use std::ops::Range;
 
 /// Produce only the version-specific overrides to `driver(delta_first)`.
-/// Compose the selected plans with `passes::incremental_packet` before
+/// Compose the selected plans with `passes::seminaive_packet` before
 /// Storage, so demand and layout selection see the same order as Fork.
 pub fn advise(program: &strata::Program) -> Result<Vec<RulePlan>> {
     let analysis = strata::contract::check(program)?;

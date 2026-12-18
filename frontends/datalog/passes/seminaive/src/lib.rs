@@ -1,17 +1,17 @@
-//! Record the exact Boolean semi-naive cover without storage decisions.
+//! Generate covering semi-naive delta rules (Bancilhon, 1986; Abiteboul, Hull & Vianu, 1995, ch. 13).
 use cq_datalog_support::{Fresh, ensure};
 mod advice;
 /// ADM-InPlan advice carried by [`RulePlan::known`].
-pub use cq_lang_datalog_incremental::Known;
-use cq_lang_datalog_incremental::{AdviceStep, Delta, Program, Variant, contract, has_delta};
+pub use cq_lang_datalog_seminaive::Known;
+use cq_lang_datalog_seminaive::{AdviceStep, Delta, Program, Variant, contract, has_delta};
 use cq_lang_datalog_strata as strata;
 /// CQ `plan(order(...))` atom selectors, shared by rule plan advice.
 pub use cq_order::OrderAtom;
 use cq_syntax::symbol_name;
 use std::collections::{BTreeMap, BTreeSet};
 use strata::source::{BodyItem, Query};
-/// Authored scan-driver policy, retained in Incremental and CQ/VO facts.
-pub use cq_lang_datalog_incremental::DriverPolicy;
+/// Authored scan-driver policy, retained in Seminaive and CQ/VO facts.
+pub use cq_lang_datalog_seminaive::DriverPolicy;
 /// Authored CQ step order, Physical sites and admission placement for a
 /// rule (by label or zero-based Source ordinal) or one version.
 ///
@@ -272,7 +272,7 @@ struct ResolvedPlan {
 }
 
 /// Resolve advice to source-occurrence certificates keyed by `(rule, delta
-/// position)`. Incremental checks erasure; CQ checks the eventual step plan.
+/// position)`. Seminaive checks erasure; CQ checks the eventual step plan.
 fn resolve_plans(
     source: &strata::Program,
     analysis: &strata::Analysis,
@@ -487,6 +487,6 @@ pub fn check(source: &strata::Program, target: &Program) -> syn::Result<()> {
     ensure(
         source == &target.strata,
         target,
-        "incremental changed strata",
+        "seminaive changed strata",
     )
 }

@@ -487,9 +487,9 @@ pub(crate) fn source_label(program: &Program, rule: &round::RuleHole) -> syn::Li
 }
 
 /// The authored label, delta phase (`seed` or the delta position) and
-/// authored rule of a rule hole's Incremental variant.
+/// authored rule of a rule hole's Seminaive variant.
 pub(crate) fn rule_version<'a>(program: &'a Program, rule: &round::RuleHole) -> (&'a Ident, String, &'a round::cq::Query) {
-    let incr = &program.storage.incremental;
+    let incr = &program.storage.seminaive;
     let variant = &incr.variants[rule.variant];
     let source = &incr.strata.source;
     let query = &source.rules[variant.rule];

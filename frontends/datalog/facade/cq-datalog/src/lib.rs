@@ -1,6 +1,6 @@
 //! Insert-only Datalog implemented above the ordinary MiniLinq compiler.
 //!
-//! Each stage has its own checked language: Source, Strata, Incremental,
+//! Each stage has its own checked language: Source, Strata, Seminaive,
 //! Storage and Round. The terminal printer executes ordinary CQ holes against
 //! borrowed hosts and admits each candidate by an anti-join with its
 //! relation's canonical layout (an ordinary all-column-keyed layout) and
@@ -28,7 +28,7 @@
 //! ```
 //!
 //! An optional named `pipeline { ... }` selects Datalog phases:
-//! `surface = [..]; stratify = pass; specialize = pass; incremental = pass;`
+//! `surface = [..]; stratify = pass; specialize = pass; seminaive = pass;`
 //! `storage = pass; storage_rewrites = [..]; fork = pass; round = [..];`
 //! `print = pass;`. `specialize` (DL-Specialize) turns constant and repeated-
 //! variable atoms into view relations; Storage, Round and the printers keep
@@ -97,13 +97,13 @@
 //! occurrence and filters (a closed selection constant such as `meta.load`, or
 //! a locally bound frozen negation) becomes a helper computed once in an earlier
 //! stratum; frozen joins are never materialized, so each helper is bounded by its
-//! input. The checked transformation runs between Strata and Incremental, before
-//! semi-naive expansion. Direct `passes::incremental!` entries accept the same
+//! input. The checked transformation runs between Strata and Seminaive, before
+//! semi-naive expansion. Direct `passes::seminaive!` entries accept the same
 //! argument. The `hoist-invariants` Cargo feature enables this policy by default;
 //! ordinary CPU builds retain the unmodified scheduling policy.
 //!
 //! Per-rule join orders use CQ `plan(order(...))` selectors on labelled rules.
-//! A rule is labelled as `Label: head :- body;`. The incremental pass accepts
+//! A rule is labelled as `Label: head :- body;`. The seminaive pass accepts
 //! `plan(Label, order(R, S@2, ...));` for every version of a rule and
 //! `plan(Label, delta(R@k), order(...));` to override one semi-naive version.
 //! Selectors use original rule-body clause numbers, before delta or layout
@@ -182,10 +182,10 @@
 //! synchronous and answers are unchanged.
 //!
 //! Resume authored IR at its next pass, not at a separate front-end macro:
-//! `cq_datalog::passes::incremental! { pipeline {
+//! `cq_datalog::passes::seminaive! { pipeline {
 //! cq_datalog::passes::storage, cq_datalog::passes::fork,
 //! cq_datalog::passes::print_rounds }; <strata program> }`.
-//! For authored Incremental text, enter [`passes::storage!`] instead.
+//! For authored Seminaive text, enter [`passes::storage!`] instead.
 //! Every direct entry accepts `arguments { ... }; pipeline { ... }; <IR>`.
 //! Storage records full and delta layouts separately; a derived, returned or
 //! negated relation's canonical layout is one of its full layouts keyed by
@@ -276,10 +276,10 @@
 //! ```sh
 //! packages="-p cq-datalog -p cq-datalog-configuration -p cq-datalog-macros
 //! -p cq-datalog-support -p cq-datalog-surface-if-let -p cq-datalog-stratify
-//! -p cq-datalog-incremental -p cq-datalog-storage -p cq-datalog-hasher
+//! -p cq-datalog-seminaive -p cq-datalog-storage -p cq-datalog-hasher
 //! -p cq-datalog-schedule -p cq-datalog-fork -p cq-datalog-print-rounds
 //! -p cq-datalog-print -p cq-datalog-testkit -p cq-datalog-test-passes
-//! -p cq-lang-datalog-source -p cq-lang-datalog-strata -p cq-lang-datalog-incremental
+//! -p cq-lang-datalog-source -p cq-lang-datalog-strata -p cq-lang-datalog-seminaive
 //! -p cq-lang-datalog-storage -p cq-lang-datalog-round -p datalog-oracle
 //! -p oracle-shared -p oracle-ascent -p oracle-mini -p oracle-mini-keyed
 //! -p datalog-doop -p doop-shared -p doop-ascent -p doop-mini -p doop-mini-keyed
@@ -346,7 +346,7 @@ pub use cq_datalog_macros::datalog;
 pub use cq_datalog_macros::{plan_template, with_plan};
 #[cfg(feature = "planner-calibration")]
 pub use cq_cost::calibration;
-pub use cq_lang_datalog_incremental as incremental;
+pub use cq_lang_datalog_seminaive as seminaive;
 pub use cq_lang_datalog_round as round;
 pub use cq_lang_datalog_source as source;
 pub use cq_lang_datalog_storage as storage;
@@ -392,7 +392,7 @@ pub mod __codegen {
 /// Direct checked entries, each consuming its source IR and a continuation.
 pub mod passes {
     pub use cq_datalog_macros::{
-        fork, incremental, lower_valuation, print_rounds, restore_physical, restore_structures, smallest_before,
+        fork, seminaive, lower_valuation, print_rounds, restore_physical, restore_structures, smallest_before,
         specialize, storage, stratify, surface_if_let,
     };
     pub use own_push::push_into as print_push;

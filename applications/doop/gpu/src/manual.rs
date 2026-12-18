@@ -29,7 +29,7 @@
 //! validates a bounded attempt before any candidate prefix is published.
 //! The candidate multiset is the generated plan's.
 use cuda_device::device;
-use gpu_relational_runtime::radix_run::device::{decode_key, encode_prefix, interval, run};
+use gpu_relational_runtime::radix_directory_run::device::{decode_key, encode_prefix, interval, run};
 use gpu_relational_runtime::{Buffer, CandidateArena, CandidateBatch, Packing, RadixLayout, RadixLayoutView, Scalar, Word};
 
 /// Inclusive key bounds of the one-field prefix `a`.

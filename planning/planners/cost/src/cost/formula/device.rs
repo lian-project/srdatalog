@@ -92,9 +92,9 @@ pub fn factor_roots(eligible: bool) -> Alternatives<bool, impl Iterator<Item = b
 #[derive(Clone, Copy)]
 pub enum Propagation { Ordinary, Linear, Guarded }
 
-/// Indexed by stable Incremental variant, never by hole number.
+/// Indexed by stable Seminaive variant, never by hole number.
 pub fn propagations(planned: &round::Program, sweep: Option<bool>) -> Vec<Propagation> {
-    let mut shapes = vec![Propagation::Ordinary; planned.storage.incremental.variants.len()];
+    let mut shapes = vec![Propagation::Ordinary; planned.storage.seminaive.variants.len()];
     if sweep != Some(false) {
         for i in 0..planned.context.strata.len() {
             let Some(shape) = round::propagation::recognize(planned, i) else { continue };
@@ -154,13 +154,13 @@ impl Expansion {
 
     /// An expanded step cannot also use an immediate recursive driver.
     pub fn scheduled(self) -> bool {
-        self.factor_root || self.split_levels || matches!(self.pool, ExpansionPolicy::Frontier(_))
+        self.factor_root || self.split_levels || matches!(self.pool, ExpansionPolicy::ResumePasses(_))
     }
 
     /// Spread is the incumbent even when neither alternative has a price.
-    /// A frontier has no single-part implementation.
+    /// Resume passes have no single-part implementation.
     pub fn distributions(self) -> Alternatives<bool, impl Iterator<Item = bool>> {
-        Alternatives::new(true).extend((!matches!(self.pool, ExpansionPolicy::Frontier(_))).then_some(false))
+        Alternatives::new(true).extend((!matches!(self.pool, ExpansionPolicy::ResumePasses(_))).then_some(false))
     }
 
     /// A global sweep requests immediate propagation only on eligible,
@@ -251,8 +251,8 @@ pub struct RootPrices {
 impl RootPrices {
     /// Reject a contradictory pin even when both prices are missing.
     pub fn quote(self, variant: usize, candidate: &RuleCandidate) -> Result<Option<f64>> {
-        if matches!(candidate.expansion.pool, ExpansionPolicy::Frontier(_)) && !candidate.spread {
-            return Err(error(format!("variant {variant}: frontier requires spread roots")));
+        if matches!(candidate.expansion.pool, ExpansionPolicy::ResumePasses(_)) && !candidate.spread {
+            return Err(error(format!("variant {variant}: resume passes require spread roots")));
         }
         Ok(if candidate.spread { self.spread } else { self.declared })
     }
@@ -699,7 +699,7 @@ pub fn maintenance_prices<'a>(
     env: &'a PlanningContext<'_, '_>, name: &str, baseline: usize,
 ) -> Option<MaintenancePrices<'a>> {
     let stats = env.proposals.statistics();
-    let source = &env.recorded.storage.incremental.strata.source;
+    let source = &env.recorded.storage.seminaive.strata.source;
     let mapped = source
         .declared_evidence
         .as_ref()?

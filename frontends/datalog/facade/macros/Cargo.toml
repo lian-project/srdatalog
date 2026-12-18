@@ -23,7 +23,7 @@ serde_json.workspace = true
 cq-datalog-configuration.workspace = true
 cq-lang-datalog-source.workspace = true
 cq-lang-datalog-strata.workspace = true
-cq-lang-datalog-incremental.workspace = true
+cq-lang-datalog-seminaive.workspace = true
 cq-lang-datalog-storage.workspace = true
 cq-lang-datalog-round.workspace = true
 cq-datalog-storage.workspace = true
@@ -39,6 +39,6 @@ syn.workspace = true
 [dev-dependencies]
 cq-datalog-stratify.workspace = true
 cq-datalog-specialize.workspace = true
-cq-datalog-incremental.workspace = true
+cq-datalog-seminaive.workspace = true
 cq-cost-model.workspace = true
 cq-cost = { path = "../../../../planning/planners/cost" }

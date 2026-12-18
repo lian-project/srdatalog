@@ -42,16 +42,16 @@ fn independently_selected_batch_and_positions_holes_match_default_and_ascent() {
             ];);
         };
         assert_eq!(mixed, oracle);
-        let incremental = evaluate! {
-            print = cq_datalog_test_passes::eval_incremental_from_round;
+        let seminaive = evaluate! {
+            print = cq_datalog_test_passes::eval_seminaive_from_round;
         };
         let reference = evaluate! { print = cq_datalog_test_passes::eval_round; };
         let rewritten_reference = evaluate! {
             round = [cq_datalog_test_passes::per_hole_pipeline(1, 2)];
             print = cq_datalog_test_passes::eval_round;
         };
-        assert_eq!(incremental, oracle);
-        assert_eq!(reference, incremental);
+        assert_eq!(seminaive, oracle);
+        assert_eq!(reference, seminaive);
         assert_eq!(rewritten_reference, reference);
     }
 }

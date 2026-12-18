@@ -4,9 +4,9 @@ use cq_cost_model::{AdmissionHint, AdmissionOwner, AdviceReport, Candidate, Deci
 use cq_cost_model::record::{self, CheckedIr, Origin, PlannerInput, Result};
 use cq_cost_model::variables::Planner;
 use crate::export::CheckInput;
-use cq_datalog_incremental::{Known, OrderAtom, RulePlan};
+use cq_datalog_seminaive::{Known, OrderAtom, RulePlan};
 use cq_lang_datalog_round as round;
-use round::incremental::strata;
+use round::seminaive::strata;
 use cq_syntax::symbol_name;
 use quote::{ToTokens, quote};
 use std::collections::{BTreeMap, BTreeSet};
@@ -37,7 +37,7 @@ impl ToTokens for AdviceList {
     }
 }
 /// The selector of the occurrence at `position` of `query`. Advice names
-/// authored relations and clauses, and Incremental resolves it on the bodies
+/// authored relations and clauses, and Seminaive resolves it on the bodies
 /// with DL-Specialize erased: where the rule reads a view, `authored` is its
 /// erased body and the selector names the authored clause that became
 /// `position`.
@@ -54,7 +54,7 @@ pub(super) fn selector(query: &round::cq::Query, authored: Option<&round::cq::Qu
 }
 /// The program with DL-Specialize erased, where a rule reads a view.
 pub(super) fn erased(program: &round::Program) -> Result<Option<strata::Program>> {
-    let specialized = &program.storage.incremental.strata;
+    let specialized = &program.storage.seminaive.strata;
     Ok(if specialized.source.specialized() { Some(strata::views::erase(specialized)?) } else { None })
 }
 /// A valuation as authored selectors. An atom order names each reorderable
@@ -101,7 +101,7 @@ fn check_report(input: &PlannerInput, report: &AdviceReport) -> Result<()> {
             return Err(error("advice hole identity, coverage or selected candidate is invalid"));
         }
         // Only a rule variant's or a CQ's order is advice. Fork records no
-        // Incremental planning for a key hole or a view hole (DL-ViewHole):
+        // Seminaive planning for a key hole or a view hole (DL-ViewHole):
         // its single scan has no directive that could adopt another order.
         if choice.decision == Decision::Changed && matches!(choice.origin, Origin::NegativeKey { .. } | Origin::View { .. }) {
             return Err(error(format!("hole {} {:?} has a fixed plan and cannot change", choice.hole, choice.origin)));
@@ -114,8 +114,8 @@ fn expected_admission(program: &round::Program, origin: &Origin) -> Result<Fixed
     let Origin::Rule { variant, admission, .. } = origin else {
         return Err(error("only a rule variant has an admission owner"));
     };
-    let source = &program.storage.incremental.strata.source;
-    let variant_record = program.storage.incremental.variants.get(*variant)
+    let source = &program.storage.seminaive.strata.source;
+    let variant_record = program.storage.seminaive.variants.get(*variant)
         .ok_or_else(|| error("admission constraint references an absent variant"))?;
     let owner = match admission.as_str() {
         "admit" => AdmissionOwner::Admit,
@@ -201,8 +201,8 @@ pub fn datalog_plans(input: &PlannerInput, report: &AdviceReport) -> Result<Vec<
 /// The directive of one variant: a selected valuation with its admission
 /// constraint, or else the variant's own authored directives, if any.
 fn variant_plan(program: &round::Program, erased: Option<&strata::Program>, index: usize, replacement: Option<(&Candidate, Option<Known>)>) -> Result<Option<RulePlan>> {
-    let source = &program.storage.incremental.strata.source;
-    let variant = &program.storage.incremental.variants[index];
+    let source = &program.storage.seminaive.strata.source;
+    let variant = &program.storage.seminaive.variants[index];
     if replacement.is_none() && !variant.authored && variant.known.is_none() { return Ok(None); }
     let label = source.labels[variant.rule].clone().map(syn::Member::Named)
         .unwrap_or_else(|| syn::Member::Unnamed(syn::Index::from(variant.rule)));
@@ -276,8 +276,8 @@ fn plans_with<'a>(input: &PlannerInput, program: &round::Program, replace: impl 
     }).collect::<BTreeMap<_, _>>();
     let erased = erased(program)?;
     let mut plans = Vec::new();
-    for index in 0..program.storage.incremental.variants.len() {
-        let hole = *holes.get(&index).ok_or_else(|| error("the checked input lost an Incremental variant"))?;
+    for index in 0..program.storage.seminaive.variants.len() {
+        let hole = *holes.get(&index).ok_or_else(|| error("the checked input lost a Seminaive variant"))?;
         plans.extend(variant_plan(program, erased.as_ref(), index, replace(hole)?)?);
     }
     Ok(plans)
@@ -318,7 +318,7 @@ pub(crate) fn provisioned(program: &round::Program, hole: &record::Hole, plan: &
     let Origin::Rule { variant: target, .. } = &hole.origin else { return Ok(Ok(())) };
     let erased = erased(program)?;
     let mut plans = Vec::new();
-    for index in 0..program.storage.incremental.variants.len() {
+    for index in 0..program.storage.seminaive.variants.len() {
         // The directive the report would emit: the valuation with its variant's fixed admission constraint.
         let replacement = if index == *target { Some((plan, Some(known(expected_admission(program, &hole.origin)?.hint)))) } else { None };
         match variant_plan(program, erased.as_ref(), index, replacement) {
@@ -364,13 +364,13 @@ pub(crate) fn check_incumbent(
     check(&original, &planned).map_err(|reason| error(format!("{REJECT} ({reason})")))
 }
 
-/// The default `datalog!` pipeline with `plans` as the incremental `plan(..)`
+/// The default `datalog!` pipeline with `plans` as the seminaive `plan(..)`
 /// arguments, run by `compile_round` from the authored program: the recorded
 /// source with its views and hoisted invariants erased (CK-DL-Specialize),
 /// under the recorded driver, hoisting again where the recorded source did.
 fn compile_datalog_advice_checked(original: &round::Program, plans: &[RulePlan]) -> Result<round::Program> {
     use cq_datalog_configuration::passes;
-    let inc = &original.storage.incremental;
+    let inc = &original.storage.seminaive;
     let (authored, specialization) = passes::replay_specialization(&inc.strata)?;
     let mut datalog = cq_datalog_configuration::DatalogConfiguration::default();
     if !specialization.is_empty() {
@@ -379,9 +379,9 @@ fn compile_datalog_advice_checked(original: &round::Program, plans: &[RulePlan])
             arguments: specialization,
         });
     }
-    datalog.incremental = Some(cq_stage::Invocation {
-        path: syn::parse_quote!(::cq_datalog::passes::incremental),
-        arguments: passes::incremental_packet(inc.driver, plans),
+    datalog.seminaive = Some(cq_stage::Invocation {
+        path: syn::parse_quote!(::cq_datalog::passes::seminaive),
+        arguments: passes::seminaive_packet(inc.driver, plans),
     });
     let pipeline = datalog.resolve_entry(!inc.strata.source.invariants.is_empty())?;
     let planned = cq_datalog_configuration::compile_round(&pipeline, authored.to_token_stream())?;
@@ -396,7 +396,7 @@ fn compile_datalog_advice_checked(original: &round::Program, plans: &[RulePlan])
 }
 
 fn demanded(program: &round::Program) -> BTreeSet<IndexDemand> {
-    let source = &program.storage.incremental.strata.source;
+    let source = &program.storage.seminaive.strata.source;
     let mut result = BTreeSet::new();
     for (version, layouts) in [(IndexVersion::Full, &program.context.layouts), (IndexVersion::Delta, &program.context.delta_layouts)] {
         for layout in layouts {
@@ -508,7 +508,7 @@ pub(crate) fn render(input: &PlannerInput, report: &AdviceReport, compiled: Opti
             check_compiled(report, planned)?;
             text.push_str("// Complete replacement for existing authored directives; never append duplicate rule/variant advice.\n");
             for plan in plans { text.push_str(&quote!(plan(#plan);).to_string()); text.push('\n'); }
-            Ok((text, "production Source/Incremental/Storage/Fork/CQ/VO-Order with recorded driver; target-specific realization required on adoption".into()))
+            Ok((text, "production Source/Seminaive/Storage/Fork/CQ/VO-Order with recorded driver; target-specific realization required on adoption".into()))
         }
     }
 }

@@ -30,7 +30,7 @@ fn same_phase(a: &Visit, b: &Visit) -> bool {
 // Follow recorded visit order. Resource claims are supplied by the caller
 // in source order, not inferred from hole positions or rule names.
 fn waves<'a>(p: &'a Program, scratch: &'a [usize]) -> impl Iterator<Item = impl Iterator<Item = Visit> + 'a> + 'a {
-    let inc = &p.storage.incremental;
+    let inc = &p.storage.seminaive;
     p.schedule
         .strata
         .iter()
@@ -60,7 +60,7 @@ type Order = Rc<[Visit]>;
 
 fn prepare(scratch: &[usize], p: &Program) -> Result<Order> {
     round::contract::check(p)?;
-    if scratch.len() != p.storage.incremental.strata.source.rules.len() || scratch.contains(&0) {
+    if scratch.len() != p.storage.seminaive.strata.source.rules.len() || scratch.contains(&0) {
         return Err(ExportError("expected a positive resource claim for every source rule".into()));
     }
     if p.schedule.progress != SYNCHRONOUS {
@@ -159,7 +159,7 @@ fn lower(plan: Partition, layout: &Layout) -> Result<Program> {
 
 fn validate(scratch: &[usize], order: &Order, layout: &Layout, p: &Program) -> Result<()> {
     round::contract::check(p)?;
-    if scratch.len() != p.storage.incremental.strata.source.rules.len() {
+    if scratch.len() != p.storage.seminaive.strata.source.rules.len() {
         return Err(ExportError("changed rule set".into()));
     }
     let mut expected = order.iter();
@@ -205,9 +205,9 @@ fn application(scratch: Rc<[usize]>) -> Result<Library> {
 
 fn fixture() -> Result<Program> {
     let build = cq_datalog_schedules::datalog::library()?
-        .compile_graph::<round::incremental::source::Program, Program, _>(
+        .compile_graph::<round::seminaive::source::Program, Program, _>(
             (),
-            "fn(x) { s <- stratify(x); i <- incremental(s); t <- storage(i); r <- fork(t); return r; }",
+            "fn(x) { s <- stratify(x); i <- seminaive(s); t <- storage(i); r <- fork(t); return r; }",
         )?;
     let p = build(syn::parse_quote! {
         struct Mutual;

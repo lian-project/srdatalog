@@ -1,4 +1,4 @@
-use cq_lang_datalog_round::{self as round, incremental::strata::source, storage};
+use cq_lang_datalog_round::{self as round, seminaive::strata::source, storage};
 use cq_syntax::declared_evidence::EvidenceView;
 use quote::{ToTokens, quote};
 
@@ -22,8 +22,8 @@ fn source(evidence: Option<&str>) -> source::Program {
 }
 fn compile(program: &source::Program) -> (storage::Program, round::Program) {
     let strata = cq_datalog_stratify::compile(program).unwrap();
-    let incremental = cq_datalog_incremental::compile(&strata).unwrap();
-    let storage = cq_datalog_storage::compile(&incremental).unwrap();
+    let seminaive = cq_datalog_seminaive::compile(&strata).unwrap();
+    let storage = cq_datalog_storage::compile(&seminaive).unwrap();
     let round = cq_datalog_fork::compile(&storage).unwrap();
     cq_datalog_fork::check(&storage, &round).unwrap();
     (storage, round)
@@ -100,8 +100,8 @@ fn coalesced_source(json: &str) -> source::Program {
 fn round_result(program: &source::Program, merge: bool) -> syn::Result<round::Program> {
     let mut strata = cq_datalog_stratify::compile(program)?;
     if merge { strata.components = vec![vec![syn::parse_quote!(R), syn::parse_quote!(S)]]; }
-    let incremental = cq_datalog_incremental::compile(&strata)?;
-    let storage = cq_datalog_storage::compile(&incremental)?;
+    let seminaive = cq_datalog_seminaive::compile(&strata)?;
+    let storage = cq_datalog_storage::compile(&seminaive)?;
     let result = cq_datalog_fork::compile(&storage)?;
     round::contract::check(&result)?;
     Ok(result)

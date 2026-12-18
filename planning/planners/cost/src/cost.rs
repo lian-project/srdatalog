@@ -19,7 +19,7 @@ fn error(message: impl Into<String>) -> ExportError { ExportError(message.into()
 
 pub(crate) fn dataset<'a>(input: &'a PlannerInput, evidence: &'a DatasetEvidence) -> Result<bounds::Dataset<'a>> {
     bounds::Dataset::with_attachment(input, evidence, || {
-        let source: round::incremental::source::Program = syn::parse_str(&input.source)?;
+        let source: round::seminaive::source::Program = syn::parse_str(&input.source)?;
         let attachment = source.declared_evidence.ok_or_else(|| error("bound input has no evidence attachment"))?;
         Ok(std::sync::Arc::unwrap_or_clone(attachment.document))
     })
@@ -48,7 +48,7 @@ fn prepare<'a>(
     }).transpose()?;
     let mut model = Model::new(dataset, target, space, profile.zip(synthesized.as_ref()))?;
     if let Some(program) = &recorded {
-        let source = &program.storage.incremental.strata.source;
+        let source = &program.storage.seminaive.strata.source;
         if source.declared_evidence.is_some() {
             let measured = synthesized.as_ref().map_or(evidence, |extended| &extended.evidence);
             model.infer_rows(|| Ok((inferred::project(source)?, inferred::bound(source, measured)?)), |at| {

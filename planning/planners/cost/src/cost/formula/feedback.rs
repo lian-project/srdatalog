@@ -67,7 +67,7 @@ pub fn select(input: &PlannerInput, paths: &[String], campaign: Campaign) -> Res
     }
     check_hash(&campaign.context_hash)?;
     check_hash(&campaign.oracle_hash)?;
-    let mut source: round::incremental::source::Program = syn::parse_str(&input.source)?;
+    let mut source: round::seminaive::source::Program = syn::parse_str(&input.source)?;
     source.declared_evidence = None;
     let guard = passes::shared_filter_hash(&source);
     let expected = quote!(source_hash(#guard));

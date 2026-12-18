@@ -112,25 +112,25 @@ fn default_pipeline_pass_cases_refine_their_actual_targets() {
     let strata_reference = super::reference::emit_strata(&strata).unwrap();
     check(source_reference, strata_reference.clone(), prelude.clone());
 
-    let incremental = PassCase {
+    let seminaive = PassCase {
         source: strata,
         expected_next: None,
-        compile: Box::new(cq_datalog_incremental::compile),
-        check: Box::new(cq_datalog_incremental::check),
+        compile: Box::new(cq_datalog_seminaive::compile),
+        check: Box::new(cq_datalog_seminaive::check),
         mutations: vec![],
         answers: None,
     }
     .run(None)
     .unwrap();
-    let incremental_reference = super::reference_incremental::emit(&incremental).unwrap();
+    let seminaive_reference = super::reference_seminaive::emit(&seminaive).unwrap();
     check(
         strata_reference,
-        incremental_reference.clone(),
+        seminaive_reference.clone(),
         prelude.clone(),
     );
 
     let storage = PassCase {
-        source: incremental,
+        source: seminaive,
         expected_next: None,
         compile: Box::new(cq_datalog_storage::compile),
         check: Box::new(cq_datalog_storage::check),
@@ -139,10 +139,10 @@ fn default_pipeline_pass_cases_refine_their_actual_targets() {
     }
     .run(None)
     .unwrap();
-    // Storage's alpha map is its embedded Incremental program, not its layouts.
-    let storage_reference = super::reference_incremental::emit(&storage.incremental).unwrap();
+    // Storage's alpha map is its embedded Seminaive program, not its layouts.
+    let storage_reference = super::reference_seminaive::emit(&storage.seminaive).unwrap();
     check(
-        incremental_reference,
+        seminaive_reference,
         storage_reference.clone(),
         prelude.clone(),
     );

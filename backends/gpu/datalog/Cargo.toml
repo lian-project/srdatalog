@@ -21,4 +21,4 @@ cq-datalog-storage = { path = "../../../frontends/datalog/passes/storage" }
 cq-datalog-fork = { path = "../../../frontends/datalog/passes/fork" }
 cq-datalog-stratify = { path = "../../../frontends/datalog/passes/stratify" }
 cq-datalog-specialize = { path = "../../../frontends/datalog/passes/specialize" }
-cq-datalog-incremental = { path = "../../../frontends/datalog/passes/incremental" }
+cq-datalog-seminaive = { path = "../../../frontends/datalog/passes/seminaive" }

@@ -26,7 +26,7 @@ use cq_cost::export;
 use cq_cost_model::record::{self, Configuration, Origin, PlannerInput, Target, Version};
 use cq_evidence::{self as ev, DatasetEvidence, RelationSemantics, ScalarDomain};
 use cq_lang_cq::BodyItem;
-use cq_lang_datalog_round::incremental::source as dl;
+use cq_lang_datalog_round::seminaive::source as dl;
 use cq_load::{stats::{ColumnSpec, DistinctMode, RelationSpec}, stats_manifest::{DatasetRequest, MetadataInput, RelationInput, REQUEST_SCHEMA}, stats_source::{SourceFormat, SourceOptions}};
 use cq_syntax::{constraint::{Comparison, Constraint, Term}, declared_evidence::{ColumnBinding, DeclaredEvidence, EvidenceView, RelationBinding}, rust, symbol_name};
 use quote::ToTokens;
@@ -461,8 +461,8 @@ impl Doop {
         // `DOOP_DRIVER=delta_first` compiles as `srd-doop-gpu` does, so the
         // written order is the one the GPU runs; the default keeps the text order.
         let driver = match std::env::var("DOOP_DRIVER").as_deref() {
-            Ok("delta_first") => cq_datalog_incremental::DriverPolicy::DeltaFirst,
-            _ => cq_datalog_incremental::DriverPolicy::WrittenOrder,
+            Ok("delta_first") => cq_datalog_seminaive::DriverPolicy::DeltaFirst,
+            _ => cq_datalog_seminaive::DriverPolicy::WrittenOrder,
         };
         (export::compile_datalog_with_driver(&source.to_token_stream().to_string(), configuration, driver).unwrap(), evidence)
     }

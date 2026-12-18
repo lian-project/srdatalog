@@ -120,11 +120,11 @@ pub(crate) fn check_storage_with_analysis(
     target: &Program,
     analysis: &storage::Analysis,
 ) -> syn::Result<()> {
-    let variants = &source.incremental.variants;
+    let variants = &source.seminaive.variants;
     let context = &target.context;
     let iterated = origins::iterated(source, analysis);
     ensure(
-        context.relations.len() == source.incremental.strata.source.declarations.len()
+        context.relations.len() == source.seminaive.strata.source.declarations.len()
             && context.strata.len() == analysis.components.len(),
         source,
         "fork changed relation or stratum coverage",
@@ -136,15 +136,15 @@ pub(crate) fn check_storage_with_analysis(
             .map(|output| output.relation)
             .collect::<Vec<_>>()
             == source
-                .incremental
+                .seminaive
                 .strata
                 .source
                 .outputs
                 .iter()
                 .map(|id| analysis.positions[&symbol_name(id)])
                 .collect::<Vec<_>>()
-            && context.observer == source.incremental.strata.source.observer
-            && context.views == source.incremental.strata.source.views,
+            && context.observer == source.seminaive.strata.source.observer
+            && context.views == source.seminaive.strata.source.views,
         source,
         "fork changed output, observer or views",
     )?;
@@ -161,7 +161,7 @@ pub(crate) fn check_storage_with_analysis(
     for ((relation, declaration), providers) in context
         .relations
         .iter()
-        .zip(&source.incremental.strata.source.declarations)
+        .zip(&source.seminaive.strata.source.declarations)
         .zip(&source.providers)
     {
         ensure(
@@ -272,13 +272,13 @@ pub(crate) fn check_storage_with_analysis(
                 key.equalities.clone(),
             );
             ensure(
-                key.relation < source.incremental.strata.source.declarations.len()
+                key.relation < source.seminaive.strata.source.declarations.len()
                     && !projections.contains(&projection),
                 source,
                 "fork has invalid or duplicate key projection",
             )?;
             projections.push(projection);
-            let declaration = &source.incremental.strata.source.declarations[key.relation];
+            let declaration = &source.seminaive.strata.source.declarations[key.relation];
             ensure(
                 key.columns.windows(2).all(|w| w[0] < w[1])
                     && key.columns.iter().all(|&i| i < declaration.arity()),
@@ -312,7 +312,7 @@ pub(crate) fn check_storage_with_analysis(
             ensure(
                 target.holes[key.hole].planning.is_none(),
                 hole,
-                "key holes have no Incremental planning advice",
+                "key holes have no Seminaive planning advice",
             )?;
             let batch = target.holes[key.hole].interface == HoleInterface::Batch;
             add_name(&hole.name)?;
@@ -421,7 +421,7 @@ pub(crate) fn check_storage_with_analysis(
                 )?;
                 let hole = checked_hole(source, target, rule.hole, &mut used_holes)?;
                 add_name(&hole.name)?;
-                let mut output = source.incremental.strata.source.declarations[rule.head].clone();
+                let mut output = source.seminaive.strata.source.declarations[rule.head].clone();
                 output.name = hole.name.clone();
                 let mut query = variant.query.clone();
                 query.head.relation = hole.name.clone();
@@ -591,7 +591,7 @@ pub(crate) fn check_storage_with_analysis(
                 // and recorded keys. FK-Known: advice decides; otherwise a hole
                 // with a recorded planning invocation is in plan iff a later
                 // read is recorded `multiply`.
-                let strata_source = &source.incremental.strata.source;
+                let strata_source = &source.seminaive.strata.source;
                 let mut reads = variant.query.clone();
                 remove_positions(&mut reads, &guarded);
                 ensure(
@@ -600,8 +600,8 @@ pub(crate) fn check_storage_with_analysis(
                     "fork must record the fan-out of every variant read",
                 )?;
                 let expected = match variant.known {
-                    Some(incremental::Known::At(_)) => Admission::InPlan,
-                    Some(incremental::Known::Admit) => Admission::Admit,
+                    Some(seminaive::Known::At(_)) => Admission::InPlan,
+                    Some(seminaive::Known::Admit) => Admission::Admit,
                     None if source.device.is_none()
                         && target.holes[rule.hole].plan.is_some()
                         && crate::fanout_follows(&rule.fanout, crate::head_level(&query).0) =>
@@ -620,10 +620,10 @@ pub(crate) fn check_storage_with_analysis(
                 })?;
                 ensure(
                     planning.delta == variant.delta
-                        && planning.driver == source.incremental.driver
+                        && planning.driver == source.seminaive.driver
                         && planning.permutation == variant.order,
                     hole,
-                    "ordering facts must preserve Incremental delta, driver and permutation",
+                    "ordering facts must preserve Seminaive delta, driver and permutation",
                 )?;
                 ensure(&planning.rule == strata_source.labels[variant.rule].as_ref().unwrap_or(&variant.query.head.relation),
                     hole, "DL-OrderingInputs: diagnostic label differs from source rule")?;
@@ -665,7 +665,7 @@ pub(crate) fn check_storage_with_analysis(
                                     && recorded.columns == authored.columns
                             }),
                     hole,
-                    "planning facts must preserve Incremental occurrence advice",
+                    "planning facts must preserve Seminaive occurrence advice",
                 )?;
                 let (last, reads) = crate::head_level(&query);
                 ensure(
@@ -676,7 +676,7 @@ pub(crate) fn check_storage_with_analysis(
                             level >= last.max(1)
                                 && level <= reads
                                 && match variant.known {
-                                    Some(incremental::Known::At(authored)) => level == authored,
+                                    Some(seminaive::Known::At(authored)) => level == authored,
                                     _ => false,
                                 }
                         }
@@ -788,7 +788,7 @@ fn view_hole(
     ensure(
         target.holes[entry.hole].planning.is_none(),
         hole,
-        "view holes have no Incremental planning advice",
+        "view holes have no Seminaive planning advice",
     )?;
     add_name(&hole.name)?;
     add_name(&entry.scan.binding)?;
@@ -844,7 +844,7 @@ fn view_hole(
         .predicates
         .iter()
         .map(|predicate| {
-            storage::incremental::strata::source::views::rename(predicate, &names)
+            storage::seminaive::strata::source::views::rename(predicate, &names)
                 .map(|predicate| predicate.cq_tokens())
                 .ok_or_else(|| syn::Error::new_spanned(&view.name, "view predicate names no view column"))
         })
@@ -876,11 +876,11 @@ fn view_hole(
 fn view_guards(
     source: &storage::Program,
     analysis: &storage::Analysis,
-    variant: &incremental::Variant,
+    variant: &seminaive::Variant,
 ) -> syn::Result<(Vec<usize>, Vec<HoleGuard>)> {
-    let strata = &source.incremental.strata.source;
+    let strata = &source.seminaive.strata.source;
     let rule = &strata.rules[variant.rule];
-    let order = incremental::variant_order(rule, variant)?;
+    let order = seminaive::variant_order(rule, variant)?;
     let mut positions = Vec::new();
     let mut guards = Vec::new();
     for (position, item) in variant.query.body.iter().enumerate() {

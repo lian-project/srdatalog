@@ -1,6 +1,6 @@
-use cq_datalog_incremental as seminaive;
+use cq_datalog_seminaive as seminaive;
 use cq_datalog_stratify as stratify;
-use cq_lang_datalog_incremental::{self as incremental, source, strata};
+use cq_lang_datalog_seminaive::{self as ir, source, strata};
 use quote::{ToTokens, quote};
 use source::BodyItem;
 fn source() -> source::Program {
@@ -166,14 +166,14 @@ fn fan_back_reads_the_root_by_key_and_restores_its_payload_before_use() {
     let strata = stratify::compile(&source).unwrap();
     let mut planned =
         seminaive::compile_with_driver(&strata, seminaive::DriverPolicy::DeltaFirst).unwrap();
-    incremental::factor_roots(&mut planned, true);
+    ir::factor_roots(&mut planned, true);
     let variant = planned.variants.iter().find(|variant| variant.delta.is_some()).unwrap();
     assert!(variant.fanback && variant.factor && variant.authored);
     // Δ(_,b), Base, Meth, Δ(h,b) re-read (entry 5 = body length), Alloc, Look.
     assert_eq!(variant.order, [0, 1, 2, 5, 3, 4]);
     let text = variant.query.to_token_stream().to_string();
     assert!(text.contains("(_ , b)"), "{text}");
-    assert_eq!(incremental::factored_root(variant), Some(vec![1, 0]));
+    assert_eq!(ir::factored_root(variant), Some(vec![1, 0]));
     roundtrip(&planned);
     seminaive::check(&strata, &planned).unwrap();
     // The re-read must restore the root's arguments.
@@ -363,13 +363,13 @@ fn stages_reject_wrong_input_and_target_shapes() {
     assert!(syn::parse2::<source::Program>(u.to_token_stream()).is_err());
     assert!(syn::parse2::<strata::Program>(s.to_token_stream()).is_err());
     assert!(syn::parse2::<strata::Program>(u.to_token_stream()).is_err());
-    assert!(syn::parse2::<incremental::Program>(s.to_token_stream()).is_err());
-    assert!(syn::parse2::<incremental::Program>(t.to_token_stream()).is_err());
+    assert!(syn::parse2::<ir::Program>(s.to_token_stream()).is_err());
+    assert!(syn::parse2::<ir::Program>(t.to_token_stream()).is_err());
     let bad = u
         .to_token_stream()
         .to_string()
         .replace("seminaive_covering", "naive");
-    assert!(syn::parse_str::<incremental::Program>(&bad).is_err());
+    assert!(syn::parse_str::<ir::Program>(&bad).is_err());
 }
 #[test]
 fn authored_alternatives_are_checked_without_replaying_compilers() {
@@ -380,7 +380,7 @@ fn authored_alternatives_are_checked_without_replaying_compilers() {
     let t: strata::Program =
         syn::parse2(quote!(#s strata {component [B]; component [A];})).unwrap();
     stratify::check(&s, &t).unwrap();
-    let u: incremental::Program = syn::parse2(quote!(#t incremental {
+    let u: ir::Program = syn::parse2(quote!(#t seminaive {
         scheme seminaive_covering; delta B = FreshB; delta A = FreshA;
         variant 1 seed {B(*x) :- E(x);} variant 0 seed {A(*x) :- E(x);}
     }))
@@ -398,7 +398,7 @@ fn checks_reject_source_edits_and_missing_decisions() {
     assert!(stratify::check(&s, &changed).is_err());
     let mut changed = u.clone();
     changed.strata.source.outputs = vec![syn::parse_quote!(Other)];
-    incremental::contract::check(&changed).unwrap();
+    ir::contract::check(&changed).unwrap();
     assert!(seminaive::check(&t, &changed).is_err());
     let mut changed = u.clone();
     changed.deltas.pop();
@@ -482,7 +482,7 @@ fn multioutput_and_constant_negation_survive_both_schedules() {
         unreachable!()
     };
     negative.atom.args[0] = syn::parse_quote!("static");
-    assert!(incremental::contract::check(&changed).is_err());
+    assert!(ir::contract::check(&changed).is_err());
 }
 
 #[test]
@@ -500,7 +500,7 @@ fn edb_outputs_preserve_empty_and_mixed_schedules() {
         assert_eq!(delta.deltas.len(), source.rules.len());
         assert_eq!(
             delta,
-            syn::parse2::<incremental::Program>(delta.to_token_stream()).unwrap()
+            syn::parse2::<ir::Program>(delta.to_token_stream()).unwrap()
         );
     }
 }
@@ -550,9 +550,9 @@ fn authored_coarser_cover_with_redundancy_is_admitted_independently() {
         B(*x) :- A(x);
         strata { component [B,A]; }
     };
-    let target: incremental::Program = syn::parse2(quote! {
+    let target: ir::Program = syn::parse2(quote! {
         #source
-        incremental {
+        seminaive {
             scheme seminaive_covering;
             delta B = ChangesB;
             delta A = ChangesA;
@@ -581,13 +581,13 @@ fn known_only_advice_keeps_driver_order_and_round_trips() {
         known: Some(known),
     };
     let plans = vec![
-        known(syn::parse_quote!(Step), None, incremental::Known::Admit),
+        known(syn::parse_quote!(Step), None, ir::Known::Admit),
         known(
             syn::parse_quote!(Step),
             Some(syn::parse_quote!(Reach)),
-            incremental::Known::At(2),
+            ir::Known::At(2),
         ),
-        known(syn::parse_quote!(Helper), None, incremental::Known::At(1)),
+        known(syn::parse_quote!(Helper), None, ir::Known::At(1)),
     ];
     let written = seminaive::compile(&strata).unwrap();
     let advised =
@@ -599,10 +599,10 @@ fn known_only_advice_keeps_driver_order_and_round_trips() {
         assert_eq!(advised.order, written.order);
         assert!(!advised.authored);
         let expected = match (advised.rule, advised.delta) {
-            (0, None) => Some(incremental::Known::At(1)),
+            (0, None) => Some(ir::Known::At(1)),
             // The version-specific plan overrides the rule-wide one.
-            (2, Some(1)) => Some(incremental::Known::At(2)),
-            (2, _) => Some(incremental::Known::Admit),
+            (2, Some(1)) => Some(ir::Known::At(2)),
+            (2, _) => Some(ir::Known::Admit),
             _ => None,
         };
         assert_eq!(advised.known, expected, "{advised:?}");
@@ -611,7 +611,7 @@ fn known_only_advice_keeps_driver_order_and_round_trips() {
     let beyond = vec![known(
         syn::parse_quote!(Step),
         None,
-        incremental::Known::At(4),
+        ir::Known::At(4),
     )];
     assert!(
         seminaive::compile_with_advice(&strata, seminaive::DriverPolicy::WrittenOrder, &beyond)
@@ -619,8 +619,8 @@ fn known_only_advice_keeps_driver_order_and_round_trips() {
     );
     // One version accepts one plan, so duplicate known advice is rejected.
     let duplicate = vec![
-        known(syn::parse_quote!(Step), None, incremental::Known::Admit),
-        known(syn::parse_quote!(Step), None, incremental::Known::At(1)),
+        known(syn::parse_quote!(Step), None, ir::Known::Admit),
+        known(syn::parse_quote!(Step), None, ir::Known::At(1)),
     ];
     assert!(
         seminaive::compile_with_advice(&strata, seminaive::DriverPolicy::WrittenOrder, &duplicate)

@@ -1,14 +1,14 @@
-use cq_lang_datalog_storage::{Layout, Program, check_rewrite, contract, incremental};
+use cq_lang_datalog_storage::{Layout, Program, check_rewrite, contract, seminaive};
 fn authored(text: &str) -> Program {
     cq_datalog_storage::compile(&syn::parse_str(text).unwrap()).unwrap()
 }
 use quote::ToTokens;
 
-const INCREMENTAL: &str = include_str!("fixtures/incremental.datalog");
+const SEMINAIVE: &str = include_str!("fixtures/seminaive.datalog");
 
 #[test]
 fn layouts_require_complete_permutations_and_available_leading_keys() {
-    let original: Program = authored(INCREMENTAL);
+    let original: Program = authored(SEMINAIVE);
     let mutations: &[fn(&mut Program)] = &[
         |p| p.layouts.clear(),
         |p| {
@@ -45,14 +45,14 @@ fn layouts_require_complete_permutations_and_available_leading_keys() {
 
 #[test]
 fn storage_choices_are_not_accepted_by_logical_languages() {
-    let source = authored(INCREMENTAL);
-    assert!(syn::parse2::<incremental::Program>(source.to_token_stream()).is_err());
-    assert!(syn::parse2::<incremental::strata::Program>(source.to_token_stream()).is_err());
-    assert!(syn::parse2::<incremental::strata::source::Program>(source.to_token_stream()).is_err());
+    let source = authored(SEMINAIVE);
+    assert!(syn::parse2::<seminaive::Program>(source.to_token_stream()).is_err());
+    assert!(syn::parse2::<seminaive::strata::Program>(source.to_token_stream()).is_err());
+    assert!(syn::parse2::<seminaive::strata::source::Program>(source.to_token_stream()).is_err());
 }
 #[test]
 fn layout_syntax_round_trips_and_rejects_malformed_records() {
-    let source = authored(INCREMENTAL);
+    let source = authored(SEMINAIVE);
     let tokens = source.to_token_stream();
     assert_eq!(syn::parse2::<Program>(tokens.clone()).unwrap(), source);
     for malformed in [
@@ -65,8 +65,8 @@ fn layout_syntax_round_trips_and_rejects_malformed_records() {
 
 #[test]
 fn variant_order_does_not_redefine_layout_order_but_rewrites_preserve_both() {
-    let source: Program = authored(INCREMENTAL);
-    let mut reversed = source.incremental.clone();
+    let source: Program = authored(SEMINAIVE);
+    let mut reversed = source.seminaive.clone();
     reversed.variants.reverse();
     let target = cq_datalog_storage::compile(&reversed).unwrap();
     contract::check(&target).unwrap();
@@ -83,7 +83,7 @@ fn variant_order_does_not_redefine_layout_order_but_rewrites_preserve_both() {
 fn source_order_not_later_delta_bindings_determines_var_points_to_keys() {
     let source: Program = authored(include_str!("fixtures/written_order.datalog"));
     contract::check(&source).unwrap();
-    let mut reversed = source.incremental.clone();
+    let mut reversed = source.seminaive.clone();
     reversed.variants.reverse();
     let reordered = cq_datalog_storage::compile(&reversed).unwrap();
     contract::check(&reordered).unwrap();
@@ -114,7 +114,7 @@ fn authored_constant_keys_are_optional_but_new_variables_and_wildcards_are_not_k
         output R;
         R(*x) :- E(x,x,7), E(_,x,(1 + 2));
         strata { component [R]; }
-        incremental { scheme seminaive_covering;
+        seminaive { scheme seminaive_covering;
 
 
             delta R = D;
@@ -175,7 +175,7 @@ fn delta_layouts_require_idb_relations_and_available_keys() {
 
 #[test]
 fn alternate_layouts_and_recorded_reads_are_admissible() {
-    let original = authored(INCREMENTAL);
+    let original = authored(SEMINAIVE);
     let mut alternate = original.clone();
     let index = alternate.layouts.len();
     alternate.layouts.push(Layout {
@@ -193,7 +193,7 @@ fn alternate_layouts_and_recorded_reads_are_admissible() {
     alternate.reads[0].index = index;
     alternate.reads[0].columns = vec![1, 0];
     check_rewrite(&original, &alternate).unwrap();
-    cq_datalog_storage::check(&original.incremental, &alternate).unwrap();
+    cq_datalog_storage::check(&original.seminaive, &alternate).unwrap();
 
     // Layout storage order is not an IR obligation when bindings are updated.
     let count = alternate.layouts.len();
@@ -229,7 +229,7 @@ fn alternate_layouts_and_recorded_reads_are_admissible() {
 
 #[test]
 fn every_read_must_serve_exactly_its_positive_occurrence() {
-    let original = authored(INCREMENTAL);
+    let original = authored(SEMINAIVE);
     let mutations: &[fn(&mut Program)] = &[
         |p| p.reads.push(p.reads[0].clone()),
         |p| p.reads[0].variant = usize::MAX,
@@ -258,7 +258,7 @@ fn every_read_must_serve_exactly_its_positive_occurrence() {
 #[test]
 fn negations_record_a_checked_set_key_provider_and_hasher() {
     use cq_lang_datalog_storage::{Hasher, LayoutProtocol, provider};
-    let original = authored(INCREMENTAL);
+    let original = authored(SEMINAIVE);
     assert!(!original.negations.is_empty());
     for negative in &original.negations {
         assert_eq!(
@@ -323,7 +323,7 @@ fn rust_bindings_are_available_only_after_their_written_clause() {
         "struct Q; relation E(x:i32,y:i32)=(e); relation R(x:i32); output R;
          R(*x) :- E(x,_), let n = x, for y in [x], E(n,y);
          strata { component [R]; }
-         incremental { scheme seminaive_covering; delta R = D;
+         seminaive { scheme seminaive_covering; delta R = D;
            variant 0 seed { R(*x) :- E(x,_), let n = x, for y in [x], E(n,y); }
          }",
     );
@@ -353,7 +353,7 @@ fn rust_bindings_are_available_only_after_their_written_clause() {
 
 #[test]
 fn direct_delta_scans_may_replace_later_indexed_probes() {
-    let original = authored(INCREMENTAL);
+    let original = authored(SEMINAIVE);
     let mut alternate = original.clone();
     let read = alternate
         .reads
@@ -369,7 +369,7 @@ fn direct_delta_scans_may_replace_later_indexed_probes() {
 
 #[test]
 fn provider_coverage_and_every_layout_maintenance_are_required() {
-    let original = authored(INCREMENTAL);
+    let original = authored(SEMINAIVE);
     let mutations: &[fn(&mut Program)] = &[
         |p| p.providers.clear(),
         |p| {
@@ -413,13 +413,13 @@ fn provider_coverage_and_every_layout_maintenance_are_required() {
             "provider mutation {index}"
         );
         assert!(check_rewrite(&original, &changed).is_err());
-        assert!(cq_datalog_storage::check(&original.incremental, &changed).is_err());
+        assert!(cq_datalog_storage::check(&original.seminaive, &changed).is_err());
     }
 }
 
 #[test]
 fn opaque_providers_and_initializers_are_not_whitelisted() {
-    let original = authored(INCREMENTAL);
+    let original = authored(SEMINAIVE);
     let mut alternate = original.clone();
     // Opaque providers are authored verbatim tokens with declared facts.
     let canonical = alternate.providers[2].canonical_layout();
@@ -462,7 +462,7 @@ fn opaque_providers_and_initializers_are_not_whitelisted() {
     alternate.layouts[0].hasher = cq_lang_datalog_storage::Hasher::None;
     alternate.delta_layouts[0].hasher = cq_lang_datalog_storage::Hasher::None;
     check_rewrite(&original, &alternate).unwrap();
-    cq_datalog_storage::check(&original.incremental, &alternate).unwrap();
+    cq_datalog_storage::check(&original.seminaive, &alternate).unwrap();
     let replay: Program = syn::parse2(alternate.to_token_stream()).unwrap();
     assert_eq!(replay, alternate);
     contract::check(&replay).unwrap();
@@ -470,7 +470,7 @@ fn opaque_providers_and_initializers_are_not_whitelisted() {
 
 #[test]
 fn provider_records_reject_missing_or_malformed_fields() {
-    let source = authored(INCREMENTAL);
+    let source = authored(SEMINAIVE);
     let provider = source.providers[0].to_token_stream().to_string();
     for malformed in [
         provider.replacen("canonical", "unknown", 1),
@@ -496,7 +496,7 @@ fn respell(program: &mut Program, index: usize) {
     use cq_lang_datalog_storage::provider;
     let layout = &mut program.layouts[index];
     let declaration = program
-        .incremental
+        .seminaive
         .strata
         .source
         .declarations
@@ -530,19 +530,19 @@ fn specialized(text: &str) -> Program {
     let source = syn::parse_str(text).unwrap();
     let strata = cq_datalog_stratify::compile(&source).unwrap();
     let strata = cq_datalog_specialize::compile(&strata).unwrap();
-    let incremental = cq_datalog_incremental::compile(&strata).unwrap();
-    cq_datalog_storage::compile(&incremental).unwrap()
+    let seminaive = cq_datalog_seminaive::compile(&strata).unwrap();
+    cq_datalog_storage::compile(&seminaive).unwrap()
 }
 
 fn view_relations(program: &Program) -> Vec<usize> {
-    let source = &program.incremental.strata.source;
+    let source = &program.seminaive.strata.source;
     (0..source.declarations.len())
         .filter(|&index| source.view(&source.declarations[index].name).is_some())
         .collect()
 }
 
 fn relation_index(program: &Program, layout: &Layout) -> usize {
-    let source = &program.incremental.strata.source;
+    let source = &program.seminaive.strata.source;
     source
         .declarations
         .iter()
@@ -607,7 +607,7 @@ fn view_layouts_are_filtered_with_their_base_and_views_have_no_canonical_layout(
 fn subtree_view_layouts_require_their_base_ordered_by_the_fixed_prefix() {
     use cq_lang_datalog_storage::ViewLayout;
     let mut program = specialized(VIEWS);
-    let source = program.incremental.strata.source.clone();
+    let source = program.seminaive.strata.source.clone();
     let view = source
         .views
         .iter()
@@ -669,7 +669,7 @@ fn subtree_view_layouts_require_their_base_ordered_by_the_fixed_prefix() {
         Box::new(move |p| p.layouts[view_layout].view = Some(ViewLayout { base: Some(usize::MAX) })),
         // DL-SubtreeView: a view carrying a predicate is never a subtree.
         Box::new(move |p| {
-            p.incremental.strata.source.views[view_index].predicates = vec![syn::parse_quote!(x > 0)];
+            p.seminaive.strata.source.views[view_index].predicates = vec![syn::parse_quote!(x > 0)];
         }),
     ];
     for (index, mutate) in mutations.iter().enumerate() {
@@ -689,7 +689,7 @@ fn selected_requirements_are_checked_in_source_coordinates() {
         output Out;
         Out(*a,*b) :- Pair(a,b);
     }).unwrap();
-    let inc = cq_datalog_incremental::compile(&source).unwrap();
+    let inc = cq_datalog_seminaive::compile(&source).unwrap();
     let bind = |occurrences, occurrence, keys: &[&[&str]]| {
         cq_datalog_storage::compile_using(&inc, quote::quote!(), &|_| {
             Ok(Some(Requirements {
@@ -715,7 +715,7 @@ fn selected_requirements_are_checked_in_source_coordinates() {
 /// bound like its read, in the read's lifetime, and leads its layout.
 #[test]
 fn lookup_demands_are_recorded_leading_reads_of_their_layouts() {
-    let original = authored(INCREMENTAL);
+    let original = authored(SEMINAIVE);
     assert!(!original.demands.is_empty());
     let round = cq_datalog_fork::compile(&original).unwrap();
     // A missing demand: the final holes still look the read up.

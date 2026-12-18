@@ -10,8 +10,8 @@ pub fn device_storage(input: TokenStream) -> TokenStream {
     .into()
 }
 
-/// `print_rounds(frontier("rule@delta", "rule@delta" => passes, ...), split("rule@delta", ...), share("rule@delta", ...), manual("rule@delta" => path["read", ...], ...), observe("rule@delta" => path, ...), recursion(sweep))`.
-/// Each section is optional. `frontier` selects the generated GPU frontier plan
+/// `print_rounds(resume_passes("rule@delta", "rule@delta" => passes, ...), split("rule@delta", ...), share("rule@delta", ...), manual("rule@delta" => path["read", ...], ...), observe("rule@delta" => path, ...), recursion(sweep))`.
+/// Each section is optional. `resume_passes` selects the generated GPU resume-pass plan
 /// (two passes unless `=> passes`, at least two) and cannot replace a manual
 /// version. Observers may accompany either. A manual hook lists the hole inputs
 /// it takes, in its parameter order, as read descriptions (`delta R`,
@@ -22,11 +22,11 @@ pub fn device_storage(input: TokenStream) -> TokenStream {
 /// `recursion(rounds)` keeps ordinary rounds; `recursion(sweep)` requests
 /// immediate per-key closure for all supported linear strata.
 /// `recursion(adaptive, 1, 3)` restricts automatic selection to the listed
-/// Incremental step variants and checks their eligibility on replay.
+/// Seminaive step variants and checks their eligibility on replay.
 /// `split` requests grid-wide lists for eligible first and final expansions.
 /// `share` allows the listed versions to retain eligible expansion pools.
 /// An empty list requests private expansion throughout. Cooperative witness
-/// chains retain their pools, and frontier versions use separate descriptors.
+/// chains retain their pools, and resume-pass versions use separate descriptors.
 /// `resident("Edge", ...)` binds immutable numeric EDB declarations to borrowed
 /// `ResidentInput` handles. Other inputs and all derived relations stay fresh.
 /// Without a list the ordinary structural selection applies. An allowlisted
@@ -76,8 +76,8 @@ fn hooks(args: proc_macro2::TokenStream) -> syn::Result<cq_gpu_datalog_core::pri
                 }
                 continue;
             }
-            if name != "frontier" && name != "manual" && name != "observe" && name != "split" && name != "share" && name != "resident" {
-                return Err(syn::Error::new_spanned(name, "expected frontier(...), split(...), share(...), resident(...), manual(...), observe(...) or recursion(sweep)"));
+            if name != "resume_passes" && name != "manual" && name != "observe" && name != "split" && name != "share" && name != "resident" {
+                return Err(syn::Error::new_spanned(name, "expected resume_passes(...), split(...), share(...), resident(...), manual(...), observe(...) or recursion(sweep)"));
             }
             let content;
             syn::parenthesized!(content in input);
@@ -93,19 +93,19 @@ fn hooks(args: proc_macro2::TokenStream) -> syn::Result<cq_gpu_datalog_core::pri
                     !hooks.split.insert(key)
                 } else if name == "share" {
                     !hooks.share.as_mut().expect("the share section is recorded").insert(key)
-                } else if name == "frontier" {
+                } else if name == "resume_passes" {
                     let passes = if content.peek(syn::Token![=>]) {
                         content.parse::<syn::Token![=>]>()?;
                         let passes: syn::LitInt = content.parse()?;
                         let value: u32 = passes.base10_parse()?;
                         if value < 2 {
-                            return Err(syn::Error::new_spanned(passes, "a frontier needs at least two passes"));
+                            return Err(syn::Error::new_spanned(passes, "`resume_passes` needs at least two passes"));
                         }
                         value
                     } else {
                         2
                     };
-                    hooks.frontier.insert(key, passes).is_some()
+                    hooks.resume_passes.insert(key, passes).is_some()
                 } else {
                     content.parse::<syn::Token![=>]>()?;
                     let path: syn::Path = content.parse()?;
@@ -165,19 +165,19 @@ mod tests {
     use super::hooks;
 
     #[test]
-    fn frontier_labels_are_bare_strings_with_optional_passes_and_can_be_observed() {
-        let parsed = hooks(r#"observe("A@0" => watch), frontier("A@0", "B@seed" => 3,)"#.parse().unwrap()).unwrap();
-        assert_eq!(parsed.frontier.len(), 2);
-        assert!(parsed.frontier.get("A@0") == Some(&2) && parsed.observe.contains_key("A@0"));
-        assert_eq!(parsed.frontier.get("B@seed"), Some(&3));
-        assert!(hooks(r#"frontier("A@0" => watch)"#.parse().unwrap()).is_err());
-        assert!(hooks(r#"frontier("A@0" => 1)"#.parse().unwrap()).is_err());
+    fn resume_pass_labels_are_bare_strings_with_optional_passes_and_can_be_observed() {
+        let parsed = hooks(r#"observe("A@0" => watch), resume_passes("A@0", "B@seed" => 3,)"#.parse().unwrap()).unwrap();
+        assert_eq!(parsed.resume_passes.len(), 2);
+        assert!(parsed.resume_passes.get("A@0") == Some(&2) && parsed.observe.contains_key("A@0"));
+        assert_eq!(parsed.resume_passes.get("B@seed"), Some(&3));
+        assert!(hooks(r#"resume_passes("A@0" => watch)"#.parse().unwrap()).is_err());
+        assert!(hooks(r#"resume_passes("A@0" => 1)"#.parse().unwrap()).is_err());
     }
 
     #[test]
-    fn rejects_duplicate_frontier_labels_across_sections() {
-        let error = hooks(r#"frontier("A@0"), frontier("A@0")"#.parse().unwrap()).err().unwrap();
-        assert!(error.to_string().contains("duplicate frontier label `A@0`"));
+    fn rejects_duplicate_resume_pass_labels_across_sections() {
+        let error = hooks(r#"resume_passes("A@0"), resume_passes("A@0")"#.parse().unwrap()).err().unwrap();
+        assert!(error.to_string().contains("duplicate resume_passes label `A@0`"));
     }
 
     #[test]

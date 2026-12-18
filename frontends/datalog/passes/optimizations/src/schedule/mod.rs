@@ -6,8 +6,8 @@
 //! Combine forms with commas: `by_head, grain(128), inline_below(0)`.
 //! Global policy applies to all holes; `policy(0 { step 1 grain 64 })`
 //! overrides only the named fields of individual holes, after wave selection.
-//! `synchronous` or `relational` selects the step-phase progress mode
-//! (WF-DL-Progress); otherwise the source's mode is kept. Relational progress
+//! `synchronous` or `asynchronous` selects the step-phase progress mode
+//! (WF-DL-Progress); otherwise the source's mode is kept. Asynchronous progress
 //! drops the round barrier between steps; seeds stay synchronous.
 
 mod rewrite {
@@ -112,7 +112,7 @@ mod rewrite {
                         }
                         advice.waves = Some(input.parse()?);
                     }
-                    "synchronous" | "relational" => {
+                    "synchronous" | "asynchronous" => {
                         let name: Ident = input.parse()?;
                         if advice.progress.replace(name.clone()).is_some() {
                             return Err(syn::Error::new_spanned(

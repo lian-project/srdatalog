@@ -17,7 +17,7 @@ fn source_duplicate_fixture_executes_before_and_after_rewrite() {
             || {
                 cq_datalog_test_passes::deduplicate_source! {
                     pipeline { cq_datalog::passes::stratify,
-                        cq_datalog::passes::incremental, cq_datalog::passes::storage,
+                        cq_datalog::passes::seminaive, cq_datalog::passes::storage,
                         cq_datalog::passes::fork, cq_datalog_test_passes::eval_round };
                     struct Q; relation E(x:i32) = (rows); relation R(x:i32); output R;
                     R(x) :- E(x); R(x) :- E(x);
@@ -45,13 +45,13 @@ fn strata_merge_fixture_executes_recorded_components() {
         }
         check_refinement(
             || {
-                evaluate!(cq_datalog::passes::incremental;
+                evaluate!(cq_datalog::passes::seminaive;
                 cq_datalog::passes::storage, cq_datalog::passes::fork,
                 cq_datalog_test_passes::eval_strata_from_round)
             },
             || {
                 evaluate!(cq_datalog_test_passes::merge_strata;
-                cq_datalog::passes::incremental, cq_datalog::passes::storage,
+                cq_datalog::passes::seminaive, cq_datalog::passes::storage,
                 cq_datalog::passes::fork, cq_datalog_test_passes::eval_round)
             },
         )
@@ -73,7 +73,7 @@ fn storage_alternative_fixture_executes_rebound_column_order() {
             };
         }
         check_refinement(
-            || evaluate! { print = cq_datalog_test_passes::eval_incremental_from_round; },
+            || evaluate! { print = cq_datalog_test_passes::eval_seminaive_from_round; },
             || {
                 evaluate! {
                     storage_rewrites = [cq_datalog_test_passes::alternate_storage];

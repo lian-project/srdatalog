@@ -1,4 +1,4 @@
-use cq_datalog_incremental as seminaive;
+use cq_datalog_seminaive as seminaive;
 use cq_datalog_stratify::{self as stratify, invariants};
 use cq_lang_datalog_source::{BodyItem, Program};
 use cq_lang_datalog_strata::contract;
@@ -27,7 +27,7 @@ fn frozen_filter_roundtrips_and_erases_independently() {
     assert_eq!(parsed, after);
     invariants::check(&before, &parsed).unwrap();
     let scheduled = seminaive::compile(&parsed).unwrap();
-    cq_lang_datalog_incremental::contract::check(
+    cq_lang_datalog_seminaive::contract::check(
         &syn::parse2(scheduled.to_token_stream()).unwrap(),
     )
     .unwrap();

@@ -36,7 +36,7 @@ fn closure_chain_and_random_graph() {
                     let actual = run!(
                         fork = cq_datalog::passes::fork(timing = none;);
                         storage_rewrites = [cq_datalog_parallel::shard_storage];
-                        round = [cq_datalog_schedule::schedule(relational), cq_datalog_parallel::partition(threshold = 0, grain = 2)];
+                        round = [cq_datalog_schedule::schedule(asynchronous), cq_datalog_parallel::partition(threshold = 0, grain = 2)];
                         print = cq_datalog_parallel::print_rounds;
                     );
                     assert_eq!(sets(actual), expected);
@@ -74,7 +74,7 @@ fn three_member_two_rules_per_head() {
                 let (a,b,c) = run!(
                     fork = cq_datalog::passes::fork(timing = none;);
                     storage_rewrites = [cq_datalog_parallel::shard_storage];
-                    round = [cq_datalog_schedule::schedule(relational), cq_datalog_parallel::partition(threshold = 0, grain = 2)];
+                    round = [cq_datalog_schedule::schedule(asynchronous), cq_datalog_parallel::partition(threshold = 0, grain = 2)];
                     print = cq_datalog_parallel::print_rounds;
                 );
                 assert_eq!((sets(a),sets(b),sets(c)), expected);
@@ -109,7 +109,7 @@ fn lower_stratum_negation_feeds_recursion() {
                 let (a,r) = run!(
                     fork = cq_datalog::passes::fork(timing = none;);
                     storage_rewrites = [cq_datalog_parallel::shard_storage];
-                    round = [cq_datalog_schedule::schedule(relational), cq_datalog_parallel::partition(threshold = 0, grain = 2)];
+                    round = [cq_datalog_schedule::schedule(asynchronous), cq_datalog_parallel::partition(threshold = 0, grain = 2)];
                     print = cq_datalog_parallel::print_rounds;
                 );
                 assert_eq!((sets(a),sets(r)), expected);

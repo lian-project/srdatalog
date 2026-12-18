@@ -22,7 +22,7 @@
 //! The fresh rows (closure minus seeds) are emitted once, sorted in the
 //! relation's canonical packing, for the ordinary publication path.
 use gpu_relational_runtime::{
-    capture::RowSource, Buffer, DeviceRadixRun, PackedField, Pool, RadixLayout, Result, SortedBatch,
+    capture::RowSource, Buffer, RadixDirectoryRun, PackedField, Pool, RadixLayout, Result, SortedBatch,
     Word,
 };
 use cuda_core::LaunchConfig1D;
@@ -125,7 +125,7 @@ impl Strategy {
 ///
 /// `keys` and `point` are field indices of `relation`'s packing.
 pub fn closure<K: 'static, W: Word + 'static>(
-    state: &DeviceRadixRun<W, u64, ()>,
+    state: &RadixDirectoryRun<W, u64, ()>,
     relation: &RadixLayout<K, (), W, u64, ()>,
     keys: &[usize],
     point: usize,

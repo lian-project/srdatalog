@@ -5,7 +5,7 @@ use cq_cost_model::estimate::Profile;
 use cq_cost_model::record::{self, CheckedIr, DatasetIdentity, SourceForm, Target};
 use cq_lang_datalog_round::{
     self as round,
-    incremental::{DriverPolicy, source},
+    seminaive::{DriverPolicy, source},
 };
 use std::{env, fs, io};
 
@@ -43,7 +43,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("expected an authored Datalog GPU record".into());
     };
     let supplied: round::Program = syn::parse_str(round)?;
-    let inc = &supplied.storage.incremental;
+    let inc = &supplied.storage.seminaive;
     if inc.driver != DriverPolicy::DeltaFirst {
         return Err("expected a delta-first seed program".into());
     }

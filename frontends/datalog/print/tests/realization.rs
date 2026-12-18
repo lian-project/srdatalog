@@ -2,10 +2,10 @@
 // its offering of the relations to it.
 #![cfg(not(feature = "planner-calibration"))]
 use cq_datalog_print::*;
-use incremental::strata::source;
+use seminaive::strata::source;
 use proc_macro2::TokenStream;
 use quote::{ToTokens, quote};
-use round::storage::incremental;
+use round::storage::seminaive;
 
 fn compile(program: &Program) -> syn::Result<syn::Expr> {
     let expression = cq_datalog_print::compile(program)?;
@@ -20,7 +20,7 @@ struct Expanded {
     holes: Vec<TokenStream>,
 }
 fn expand(
-    source: &incremental::Program,
+    source: &seminaive::Program,
     mut callback: impl FnMut(round::cq::Program) -> syn::Result<TokenStream>,
 ) -> syn::Result<Expanded> {
     let storage = cq_datalog_storage::compile(source)?;
@@ -131,11 +131,11 @@ fn source() -> TokenStream {
 #[test]
 fn authored_round_expansion_matches_independent_fixture() {
     let source = source();
-    let program: incremental::Program = syn::parse2(quote! {
+    let program: seminaive::Program = syn::parse2(quote! {
         #source
         R(*x) :- E(x), R(x);
         strata { component [R]; }
-        incremental { scheme seminaive_covering;
+        seminaive { scheme seminaive_covering;
 
 
             delta R = Recent;
@@ -170,11 +170,11 @@ fn in_plan_holes_admit_without_the_committed_probe() {
     let source = source();
     // Two producers of R: the delta variant is advised in plan after its
     // first read (`x` binds there); the seed keeps the default (admit).
-    let program: incremental::Program = syn::parse2(quote! {
+    let program: seminaive::Program = syn::parse2(quote! {
         #source
         R(*x) :- E(x), R(x);
         strata { component [R]; }
-        incremental { scheme seminaive_covering;
+        seminaive { scheme seminaive_covering;
             delta R = Recent;
             variant 0 seed { R(*x) :- E(x); }
             variant 1 delta 1 known(at(level 1)) { R(*x) :- E(x), Recent(x); }
@@ -210,7 +210,7 @@ fn in_plan_holes_admit_without_the_committed_probe() {
 
 #[test]
 fn lower_stratum_negation_builds_one_key_set_outside_rounds() {
-    let program: incremental::Program = syn::parse_quote! {
+    let program: seminaive::Program = syn::parse_quote! {
         observe = (observer);
         struct Layered;
         relation Domain(x:String) = (domain);
@@ -220,7 +220,7 @@ fn lower_stratum_negation_builds_one_key_set_outside_rounds() {
         Blocked(x.clone()) :- Domain(x);
         Out(x.clone()) :- Domain(x), !Blocked(x), !Blocked(x);
         strata { component [Blocked]; component [Out]; }
-        incremental { scheme seminaive_covering;
+        seminaive { scheme seminaive_covering;
 
 
             delta Blocked = DB;
@@ -248,7 +248,7 @@ fn lower_stratum_negation_builds_one_key_set_outside_rounds() {
 
 #[test]
 fn full_idb_layouts_publish_only_admitted_rows_after_all_holes() {
-    let program: incremental::Program = syn::parse_quote! {
+    let program: seminaive::Program = syn::parse_quote! {
         struct Closure;
         relation E(x:String,y:String) = (edges);
         relation R(x:String,y:String);
@@ -256,7 +256,7 @@ fn full_idb_layouts_publish_only_admitted_rows_after_all_holes() {
         R((*x).clone(),(*y).clone()) :- E(x,y);
         R((*x).clone(),(*z).clone()) :- R(x,y), R(y,z);
         strata { component [R]; }
-        incremental { scheme seminaive_covering;
+        seminaive { scheme seminaive_covering;
 
 
             delta R = D;
@@ -318,7 +318,7 @@ fn delta_layout_runs_are_built_once_per_publication_outside_all_holes() {
         R((*x).clone(),(*z).clone()) :- E(x,y), R(z,w);
     };
     let strata = cq_datalog_stratify::compile(&source).unwrap();
-    let program = cq_datalog_incremental::compile(&strata).unwrap();
+    let program = cq_datalog_seminaive::compile(&strata).unwrap();
     let fork = expand(&program, |hole| {
         let name = hole.name;
         Ok(quote!(#name()))
@@ -426,7 +426,7 @@ fn multioutput_render_moves_each_relation_in_output_order() {
         B(x.to_string()) :- A(x);
     };
     let strata = cq_datalog_stratify::compile(&source).unwrap();
-    let program = cq_datalog_incremental::compile(&strata).unwrap();
+    let program = cq_datalog_seminaive::compile(&strata).unwrap();
     let fork = expand(&program, |_| Ok(quote!(rows()))).unwrap();
     let host = |relation: usize| {
         fork.context.layouts[fork.context.relations[relation].providers.canonical_layout()]
@@ -457,7 +457,7 @@ fn constant_key_projection_is_built_once_before_recursive_rounds() {
         A(*x) :- A(x), !M("abstract",x), !M("abstract",x);
     };
     let strata = cq_datalog_stratify::compile(&source).unwrap();
-    let program = cq_datalog_incremental::compile(&strata).unwrap();
+    let program = cq_datalog_seminaive::compile(&strata).unwrap();
     let fork = expand(&program, |hole| {
         if hole.name.to_string().contains("key_hole") {
             Ok(quote!(filtered_keys()))
@@ -483,7 +483,7 @@ fn edb_load_admits_once_into_canonical_shared_by_layouts_keys_and_outputs() {
         R((*x).clone(),(*z).clone()) :- R(x,y), E(z,y), !E(z,x);
     };
     let strata = cq_datalog_stratify::compile(&source).unwrap();
-    let program = cq_datalog_incremental::compile(&strata).unwrap();
+    let program = cq_datalog_seminaive::compile(&strata).unwrap();
     let fork = expand(&program, |hole| {
         if hole.name.to_string().contains("key_hole") {
             Ok(quote!(canonical_keys()))
@@ -533,8 +533,8 @@ fn push_program() -> Program {
         R(*x) :- E(x), !B(x);
     };
     let strata = cq_datalog_stratify::compile(&source).unwrap();
-    let incremental = cq_datalog_incremental::compile(&strata).unwrap();
-    let storage = cq_datalog_storage::compile(&incremental).unwrap();
+    let seminaive = cq_datalog_seminaive::compile(&strata).unwrap();
+    let storage = cq_datalog_storage::compile(&seminaive).unwrap();
     let mut program = cq_datalog_fork::compile(&storage).unwrap();
     for hole in &mut program.holes {
         hole.interface = HoleInterface::Push;
@@ -557,8 +557,8 @@ fn diagonal_edb_specialization_keeps_custom_holes() {
         Visible(*v) :- Reach(v,v);
     };
     let strata = cq_datalog_stratify::compile(&source).unwrap();
-    let incremental = cq_datalog_incremental::compile(&strata).unwrap();
-    let storage = cq_datalog_storage::compile(&incremental).unwrap();
+    let seminaive = cq_datalog_seminaive::compile(&strata).unwrap();
+    let storage = cq_datalog_storage::compile(&seminaive).unwrap();
     let standard = cq_datalog_fork::compile(&storage).unwrap();
     assert!(diagonal_seed(&standard, 0, None).is_some());
 
@@ -587,8 +587,8 @@ fn batch_program() -> Program {
         R(*x) :- E(x), !B(x);
     };
     let strata = cq_datalog_stratify::compile(&source).unwrap();
-    let incremental = cq_datalog_incremental::compile(&strata).unwrap();
-    let storage = cq_datalog_storage::compile(&incremental).unwrap();
+    let seminaive = cq_datalog_seminaive::compile(&strata).unwrap();
+    let storage = cq_datalog_storage::compile(&seminaive).unwrap();
     cq_datalog_fork::compile_with(
         &storage,
         quote! {

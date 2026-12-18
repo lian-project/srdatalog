@@ -14,7 +14,7 @@ fn shared_filter_wakes_for_late_keys_and_preserves_both_consumers() {
         let result = cq_datalog::datalog! {
             pipeline {
                 stratify = ::cq_datalog::passes::stratify(shared_filters(force));
-                incremental = ::cq_datalog::passes::incremental(driver(delta_first););
+                seminaive = ::cq_datalog::passes::seminaive(driver(delta_first););
             }
             struct Branches;
             relation Seed(x:i32) = ([(0,)]);
@@ -217,7 +217,7 @@ fn named_datalog_phases_and_nested_cq_configuration_execute() {
         pipeline {
             surface = [];
             stratify = cq_datalog::passes::stratify;
-            incremental = cq_datalog::passes::incremental;
+            seminaive = cq_datalog::passes::seminaive;
             storage = cq_datalog::passes::storage;
             storage_rewrites = [];
             fork = cq_datalog::passes::fork;
@@ -280,7 +280,7 @@ fn source_stratified_and_seminaive_text_have_the_same_answer() {
             Reach(*x,*z) :- Reach(x,y), Reach(y,z);
     }
     .collect();
-    let stratified: BTreeSet<_> = cq_datalog::passes::incremental! {
+    let stratified: BTreeSet<_> = cq_datalog::passes::seminaive! {
             pipeline { cq_datalog::passes::storage, cq_datalog::passes::fork,
                 cq_datalog::passes::print_rounds };
             struct Closure;
@@ -301,7 +301,7 @@ fn source_stratified_and_seminaive_text_have_the_same_answer() {
             Reach(*x,*y) :- Edge(x,y);
             Reach(*x,*z) :- Reach(x,y), Reach(y,z);
             strata { component [Reach]; }
-            incremental {
+            seminaive {
                 scheme seminaive_covering;
                 delta Reach = Recent;
                 variant 0 seed { Reach(*x,*y) :- Edge(x,y); }
@@ -571,7 +571,7 @@ fn multioutput_replay_retains_constants_and_result_order() {
         A(*x) :- D(x), !M(7,x);
         B(*x + 10) :- A(x);
     };
-    let stratified = cq_datalog::passes::incremental! {
+    let stratified = cq_datalog::passes::seminaive! {
         pipeline { cq_datalog::passes::storage, cq_datalog::passes::fork,
             cq_datalog::passes::print_rounds };
         struct Replay;
@@ -593,7 +593,7 @@ fn multioutput_replay_retains_constants_and_result_order() {
         A(*x) :- D(x), !M(7,x);
         B(*x + 10) :- A(x);
         strata { component [A]; component [B]; }
-        incremental {
+        seminaive {
             scheme seminaive_covering;
             delta A = DA;
             delta B = DB;
@@ -669,7 +669,7 @@ fn edb_only_replay_preserves_grouped_host_schema() {
         relation E(name:Vec<i64>,value:i32) = (&input);
         output E;
     };
-    let stratified = cq_datalog::passes::incremental! {
+    let stratified = cq_datalog::passes::seminaive! {
         pipeline { cq_datalog::passes::storage, cq_datalog::passes::fork,
             cq_datalog::passes::print_rounds };
         struct Facts;
@@ -683,7 +683,7 @@ fn edb_only_replay_preserves_grouped_host_schema() {
         relation E(name:Vec<i64>,value:i32) = (&input);
         output E;
         strata {}
-        incremental {
+        seminaive {
             scheme seminaive_covering;
         }
     };
@@ -1219,7 +1219,7 @@ fn fan_back_roots_preserve_recursive_answers() {
         ($($arguments:tt)*) => {
             cq_datalog::datalog! {
                 pipeline {
-                    incremental = ::cq_datalog::passes::incremental(driver(delta_first); $($arguments)*);
+                    seminaive = ::cq_datalog::passes::seminaive(driver(delta_first); $($arguments)*);
                 }
                 struct Dispatch;
                 relation Seed(h:i32,v:i32) = (seed);

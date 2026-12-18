@@ -14,7 +14,7 @@ fn analysis(input: &PlannerInput, evidence: &DatasetEvidence) -> Result<Analysis
 }
 
 pub(super) fn project(program: &round::Program, evidence: &DatasetEvidence) -> Result<Analysis> {
-    let source = &program.storage.incremental.strata.source;
+    let source = &program.storage.seminaive.strata.source;
     let bound = source.declared_evidence.iter().flat_map(|attachment| &attachment.bindings)
         .map(|binding| symbol_name(&binding.relation)).collect();
     let inferred = inferred::project(source)?;

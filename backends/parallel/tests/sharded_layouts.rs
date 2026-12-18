@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 fn sparse_graph() -> Vec<(i32, i32)> {
     // Four layers cover 2,000 nodes without a dense transitive closure. Each
     // source has three distinct successors, so the 4,500-row seed also crosses
-    // the runtime's bulk-insertion threshold. Reuse the relational fixture's LCG.
+    // the runtime's bulk-insertion threshold. Reuse the asynchronous fixture's LCG.
     let mut state = 0x5eed_u64;
     let mut edges = Vec::with_capacity(4500);
     for source in 0..1500 {
@@ -76,7 +76,7 @@ fn recursive_keyed_joins_match_round_on_2000_node_sparse_graph() {
             }
             check!(whole);
             check!(by_head);
-            check!(relational);
+            check!(asynchronous);
         });
     }
 }
@@ -124,7 +124,7 @@ fn keyed_three_member_scc_matches_round() {
             }
             check!(whole);
             check!(by_head);
-            check!(relational);
+            check!(asynchronous);
         });
     }
 }
@@ -228,7 +228,7 @@ fn reordered_split_publications_reach_consumers_across_schedules() {
             }
                 check!(whole);
                 check!(by_head);
-                check!(relational);
+                check!(asynchronous);
             });
     }
 }

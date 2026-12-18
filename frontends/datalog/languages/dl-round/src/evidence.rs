@@ -12,7 +12,7 @@ pub fn for_hole(
     hole: usize,
     declarations: &[RelationDecl],
 ) -> syn::Result<Option<DeclaredEvidence>> {
-    let Some(evidence) = &source.incremental.strata.source.declared_evidence else {
+    let Some(evidence) = &source.seminaive.strata.source.declared_evidence else {
         return Ok(None);
     };
     let scan = context.scan(hole);
@@ -73,7 +73,7 @@ pub fn for_hole(
 /// Iteration is owned by the checked component, not merely by the intrinsic
 /// source SCC: a legal union of SCCs also iterates its acyclic members.
 pub fn check_iteration_scope(program: &crate::Program) -> syn::Result<()> {
-    let source = &program.storage.incremental.strata.source;
+    let source = &program.storage.seminaive.strata.source;
     let Some(evidence) = &source.declared_evidence else { return Ok(()) };
     for binding in &evidence.bindings {
         let relation = source.declarations.iter().position(|d| d.name == binding.relation)

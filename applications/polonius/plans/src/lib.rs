@@ -37,13 +37,13 @@ fn compact(tokens: &impl ToTokens) -> String {
 fn write(round: &Program, directory: &Path) -> Result<(), Box<dyn Error>> {
     fs::create_dir_all(directory.join("vo"))?;
     fs::write(directory.join("round.ir"), round.to_token_stream().to_string())?;
-    let incremental = &round.storage.incremental;
-    let source = &incremental.strata.source;
+    let seminaive = &round.storage.seminaive;
+    let source = &seminaive.strata.source;
     let mut plans = String::from("stratum\tkind\thole\trule\tdelta\texecution_order\tpositive_order\tvo_steps\n");
     for (index, stratum) in round.context.strata.iter().enumerate() {
         for (kind, holes) in [("seed", &stratum.seeds), ("step", &stratum.steps)] {
             for rule_hole in holes {
-                let variant = &incremental.variants[rule_hole.variant];
+                let variant = &seminaive.variants[rule_hole.variant];
                 let rule = &source.rules[variant.rule];
                 let label = source.labels[variant.rule]
                     .as_ref()

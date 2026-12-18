@@ -730,20 +730,20 @@ pub fn compile(program: &Program) -> syn::Result<syn::Expr> {
 pub enum Recursion {
     Rounds,
     Sweep,
-    /// Incremental variants selected by the offline planner.
+    /// Seminaive variants selected by the offline planner.
     Adaptive(BTreeSet<usize>),
 }
 
 /// Round printer hooks keyed by `rule@delta` (the profile label without `#hole`).
-/// Scheduling selectors also admit `#variant` relative to this Incremental
+/// Scheduling selectors also admit `#variant` relative to this Seminaive
 /// program. Manual Rust replacements always require a named version.
 #[derive(Default)]
 pub struct HoleHooks {
     /// Borrow immutable publications across invocations of this declaration.
     pub resident: BTreeSet<String>,
-    /// Requests GPU-FrontierResume from the generated terminal for each
+    /// Requests GPU-ResumePasses from the generated terminal for each
     /// version, with its pass count (at least two).
-    pub frontier: BTreeMap<String, u32>,
+    pub resume_passes: BTreeMap<String, u32>,
     /// Replaces the generated hole. Receives the arena, read descriptions,
     /// optional scan, and inputs in the hook's declared order; returns a
     /// `CandidateBatch`.
@@ -757,9 +757,9 @@ pub struct HoleHooks {
     /// splits its first-level and terminal expansions over the grid (`split;`).
     pub split: BTreeSet<String>,
     /// GPU-ExpansionShare: an allowlist for ordinary expansion pools. Unlisted
-    /// non-frontier generated versions receive `unshared;`. Sequence still
+    /// generated versions without resume passes receive `unshared;`. Sequence still
     /// applies structural eligibility and the cooperative witness exception.
-    /// Frontier versions keep their descriptor pools and are not listed.
+    /// Resume-pass versions keep their descriptor pools and are not listed.
     pub share: Option<BTreeSet<String>>,
 }
 
@@ -813,8 +813,8 @@ fn bind_manual<'a>(
 /// `rule@delta` of a rule version: its rule label (or head relation) and the
 /// delta occurrence it drives, `seed` for a seed version.
 pub(crate) fn version_label(program: &Program, variant: usize, head: usize) -> String {
-    let variant = &program.storage.incremental.variants[variant];
-    let label = program.storage.incremental.strata.source.labels[variant.rule]
+    let variant = &program.storage.seminaive.variants[variant];
+    let label = program.storage.seminaive.strata.source.labels[variant.rule]
         .as_ref()
         .map(ToString::to_string)
         .unwrap_or_else(|| program.context.relations[head].declaration.name.to_string());
@@ -824,7 +824,7 @@ pub(crate) fn version_label(program: &Program, variant: usize, head: usize) -> S
     format!("{label}@{delta}")
 }
 
-/// [`compile`] with source-selected frontier plans and manual replacements.
+/// [`compile`] with source-selected resume passes and manual replacements.
 pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Expr> {
     // Expansion instrumentation observes Sequence child and bag-output counts;
     // like an input hook, it is a consumer in addition to the set terminal.
@@ -926,7 +926,7 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
     let mut split_holes = BTreeSet::new();
     let mut unshared_holes = BTreeSet::new();
     let mut replaced = BTreeMap::new();
-    let mut frontier = BTreeMap::new();
+    let mut resume_passes = BTreeMap::new();
     for stratum in &context.strata {
         for key in &stratum.keys {
             hosts.insert(key.name.to_string(), key.provider.ty.clone());
@@ -951,15 +951,15 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
              // Variant indices (never hole ordinals) also distinguish two
              // unlabelled rules with the same head and delta position.
              let variant = format!("#{}", rule.variant);
-             let requested = match (hooks.frontier.get(&label), hooks.frontier.get(&variant)) {
-                 (Some(_), Some(_)) => return Err(syn::Error::new_spanned(rule, "duplicate frontier for one variant")),
+             let requested = match (hooks.resume_passes.get(&label), hooks.resume_passes.get(&variant)) {
+                 (Some(_), Some(_)) => return Err(syn::Error::new_spanned(rule, "duplicate resume_passes for one variant")),
                  (named, indexed) => named.or(indexed),
              };
              if let Some(&passes) = requested {
                 if manual.is_some() {
-                    return Err(syn::Error::new_spanned(rule, format!("rule version `{label}` cannot be both manual and frontier")));
+                    return Err(syn::Error::new_spanned(rule, format!("rule version `{label}` cannot be both manual and resume_passes")));
                 }
-                frontier.insert(rule.hole, passes);
+                resume_passes.insert(rule.hole, passes);
             }
              if hooks.split.contains(&label) || hooks.split.contains(&variant) {
                 if manual.is_some() {
@@ -971,7 +971,7 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
                 // A manual replacement has no generated dispatch to share.
                  let listed = share.contains(&label) || share.contains(&variant);
                  if listed && requested.is_some() {
-                    return Err(syn::Error::new_spanned(rule, format!("rule version `{label}` cannot be both shared and frontier")));
+                    return Err(syn::Error::new_spanned(rule, format!("rule version `{label}` cannot be both shared and resume_passes")));
                 }
                  if !listed && requested.is_none() {
                     unshared_holes.insert(rule.hole);
@@ -1013,14 +1013,14 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
         scans.insert(entry.hole, (&entry.scan.binding, ty));
         view_labels.insert(entry.hole, (format!("view:{}", relation_name(entry.view)), phase));
     }
-    if let Some(unknown) = hooks.manual.keys().chain(hooks.frontier.keys()).chain(&hooks.split).chain(hooks.share.iter().flatten()).find(|key| {
+    if let Some(unknown) = hooks.manual.keys().chain(hooks.resume_passes.keys()).chain(&hooks.split).chain(hooks.share.iter().flatten()).find(|key| {
         !context.strata.iter().flat_map(|stratum| stratum.seeds.iter().chain(&stratum.steps))
              .any(|rule| &version_label(program, rule.variant, rule.head) == *key
                  || (!hooks.manual.contains_key(*key) && &format!("#{}", rule.variant) == *key))
     }) {
         return Err(syn::Error::new(proc_macro2::Span::call_site(), format!("hole hook `{unknown}` names no rule version")));
     }
-    let excluded: BTreeSet<_> = replaced.keys().chain(frontier.keys()).copied().collect();
+    let excluded: BTreeSet<_> = replaced.keys().chain(resume_passes.keys()).copied().collect();
     let heads = program.holes.iter().enumerate().filter(|(_,h)| crate::bindings::head_argument(h)).map(|(i,_)| i).collect();
     let mut shared_epochs = BTreeMap::new();
     let mut shared_sinks = BTreeMap::new();
@@ -1034,10 +1034,10 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
     }
     // Only final rule writers are members: a key-set hole has an immediate
     // consumer, and a shared sink publishes without a Sequence result header.
-    // GPU-FactorRoot: holes whose Incremental version factors its delta root
+    // GPU-FactorRoot: holes whose Seminaive version factors its delta root
     // (DL-FactorRoot) carry `factor;` on their terminal; nothing else does.
     let factored: BTreeSet<_> = context.strata.iter().flat_map(|s| s.seeds.iter().chain(&s.steps))
-        .filter(|rule| program.storage.incremental.variants[rule.variant].factor)
+        .filter(|rule| program.storage.seminaive.variants[rule.variant].factor)
         .map(|rule| rule.hole).collect();
     let writer = |i: usize| {
         let h = &program.holes[i];
@@ -1217,13 +1217,13 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
                 let arena = &terminal.arguments;
                 terminal.arguments = quote!(private; #arena);
             }
-            if let Some(&passes) = frontier.get(&index) {
+            if let Some(&passes) = resume_passes.get(&index) {
                 let arena = &terminal.arguments;
                 terminal.arguments = if passes == 2 {
-                    quote!(frontier; #arena)
+                    quote!(resume_passes; #arena)
                 } else {
                     let passes = proc_macro2::Literal::u32_unsuffixed(passes);
-                    quote!(frontier(#passes); #arena)
+                    quote!(resume_passes(#passes); #arena)
                 };
             }
             if unshared_holes.contains(&index) {
@@ -1920,7 +1920,7 @@ fn disjoint_reads(
     set_writers: &BTreeSet<usize>,
     shared: impl Fn(usize) -> bool,
 ) -> BTreeMap<usize, usize> {
-    let mut reads = vec![Vec::new(); program.storage.incremental.variants.len()];
+    let mut reads = vec![Vec::new(); program.storage.seminaive.variants.len()];
     for read in &program.storage.reads {
         reads[read.variant].push(read);
     }
@@ -1929,7 +1929,7 @@ fn disjoint_reads(
     for stratum in &context.strata {
         let mut first = BTreeMap::new();
         for rule in &stratum.steps {
-            let variant = &program.storage.incremental.variants[rule.variant];
+            let variant = &program.storage.seminaive.variants[rule.variant];
             if !set_writers.contains(&rule.hole) || shared(rule.hole) || context.view(rule.head).is_some() {
                 continue;
             }
@@ -1955,7 +1955,7 @@ fn disjoint_reads(
 /// have the same row count. Test the delta first, even for static-root plans.
 fn required_inputs(program: &Program) -> Vec<BTreeMap<(bool, usize), &Ident>> {
     let context = &program.context;
-    let mut inputs = vec![BTreeMap::new(); program.storage.incremental.variants.len()];
+    let mut inputs = vec![BTreeMap::new(); program.storage.seminaive.variants.len()];
     for read in &program.storage.reads {
         // DL-ViewGuard: a guard read has no host to test for emptiness.
         if storage::guard_read(&read.kind).is_some() {
@@ -2215,11 +2215,11 @@ fn phase(
                 let variant = rule.variant;
                 let packing = local("packing", rule.head);
                 let word = &device.relations[rule.head].word;
-                let source_rule = program.storage.incremental.variants[variant].rule;
-                let delta = program.storage.incremental.variants[variant]
+                let source_rule = program.storage.seminaive.variants[variant].rule;
+                let delta = program.storage.seminaive.variants[variant]
                     .delta
                     .map_or_else(|| "seed".to_owned(), |position| position.to_string());
-                let rule_name = program.storage.incremental.strata.source.labels[source_rule]
+                let rule_name = program.storage.seminaive.strata.source.labels[source_rule]
                     .as_ref()
                     .map(ToString::to_string)
                     .unwrap_or_else(|| format!("{}/{}", head_name, program.holes[hole].cq.name));

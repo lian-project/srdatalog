@@ -196,7 +196,7 @@ impl syn::parse::Parse for Arguments {
     }
 }
 /// `routes = [3 => pipeline { ... }, ...];` replaces the queue of each named
-/// Incremental variant. Omitted variants, key and view holes use `cq`.
+/// Seminaive variant. Omitted variants, key and view holes use `cq`.
 pub fn compile_with(source: &storage::Program, args: TokenStream) -> syn::Result<Program> {
     compile_using(source, args, &demands::plan_prefix)
 }
@@ -373,19 +373,19 @@ fn scan_source(query: &round::cq::Query, context: &RoundContext) -> Option<Input
 /// its reordered reads need not bind the head at the written query's level.
 fn known_admission(
     query: &round::cq::Query,
-    advice: Option<incremental::Known>,
+    advice: Option<seminaive::Known>,
     device: bool,
     planned: bool,
     fanout: &[Fanout],
 ) -> syn::Result<Option<usize>> {
     let (last, reads) = round::head_level(query);
     match advice {
-        Some(incremental::Known::At(_)) if device => Err(syn::Error::new_spanned(
+        Some(seminaive::Known::At(_)) if device => Err(syn::Error::new_spanned(
             query,
             "GPU Datalog admission is at admit only (ADM-InPlan GPU follow-up)",
         )),
         _ if device => Ok(None),
-        Some(incremental::Known::At(level)) => {
+        Some(seminaive::Known::At(level)) => {
             ensure(
                 level >= last.max(1) && level <= reads,
                 query,
@@ -396,7 +396,7 @@ fn known_admission(
             )?;
             Ok(Some(level))
         }
-        Some(incremental::Known::Admit) => Ok(None),
+        Some(seminaive::Known::Admit) => Ok(None),
         None => Ok((planned && round::fanout_follows(fanout, last)).then_some(last.max(1))),
     }
 }
@@ -568,7 +568,7 @@ fn view_hole(
         .map(|(name, position)| (name, variables[position].clone()))
         .collect();
     let predicates = definition.predicates.iter().map(|predicate| {
-        storage::incremental::strata::source::views::rename(predicate, &names)
+        storage::seminaive::strata::source::views::rename(predicate, &names)
             .expect("checked view predicates name view columns")
             .cq_tokens()
     });
@@ -651,12 +651,12 @@ fn build(source: &storage::Program, args: Arguments) -> syn::Result<Program> {
     )?;
     terminals.check()?;
     let interface = cq.check(&terminals)?;
-    let variants = &source.incremental.variants;
+    let variants = &source.seminaive.variants;
     for (&index, route) in &routes {
         if index >= variants.len() {
             return Err(syn::Error::new_spanned(
                 &route.pipeline,
-                format!("route names unknown Incremental variant {index}"),
+                format!("route names unknown Seminaive variant {index}"),
             ));
         }
         ensure(
@@ -668,7 +668,7 @@ fn build(source: &storage::Program, args: Arguments) -> syn::Result<Program> {
     let mut fresh = Fresh::new(source);
     let mut context = RoundContext {
         relations: source
-            .incremental
+            .seminaive
             .strata
             .source
             .declarations
@@ -722,7 +722,7 @@ fn build(source: &storage::Program, args: Arguments) -> syn::Result<Program> {
             .collect(),
         strata: Vec::new(),
         outputs: source
-            .incremental
+            .seminaive
             .strata
             .source
             .outputs
@@ -741,10 +741,10 @@ fn build(source: &storage::Program, args: Arguments) -> syn::Result<Program> {
                 }
             })
             .collect(),
-        observer: source.incremental.strata.source.observer.clone(),
+        observer: source.seminaive.strata.source.observer.clone(),
         observer_name: fresh.id("observer"),
         round_name: fresh.id("round"),
-        views: source.incremental.strata.source.views.clone(),
+        views: source.seminaive.strata.source.views.clone(),
         view_loads: Vec::new(),
     };
     let mut holes = Vec::new();
@@ -832,7 +832,7 @@ fn build(source: &storage::Program, args: Arguments) -> syn::Result<Program> {
                     // Completed relations are scanned through their canonical layout.
                     let canonical = &context.layouts[source.providers[relation].canonical_layout()];
                     let source_name = &canonical.name;
-                    let variables: Vec<_> = source.incremental.strata.source.declarations[relation]
+                    let variables: Vec<_> = source.seminaive.strata.source.declarations[relation]
                         .columns
                         .iter()
                         .map(|_| fresh.id("column"))
@@ -840,7 +840,7 @@ fn build(source: &storage::Program, args: Arguments) -> syn::Result<Program> {
                     let (selected, output_columns): (Vec<_>, Vec<_>) = if key.columns.is_empty() {
                         if unit_type_id.is_none() {
                             let mut declarations =
-                                source.incremental.strata.source.declarations.clone();
+                                source.seminaive.strata.source.declarations.clone();
                             declarations.push(syn::parse_quote!(relation __cq_unit_key(unit: ());));
                             cq_syntax::intern_logical_types(&mut declarations)?;
                             unit_type_id = declarations.last().unwrap().columns[0].logical_type_id;
@@ -862,7 +862,7 @@ fn build(source: &storage::Program, args: Arguments) -> syn::Result<Program> {
                                 .iter()
                                 .map(|&i| {
                                     let variable = &variables[i];
-                                    let column = &source.incremental.strata.source.declarations
+                                    let column = &source.seminaive.strata.source.declarations
                                         [relation]
                                         .columns[i];
                                     let (ty, domain) = (&column.ty, &column.domain);
@@ -920,11 +920,11 @@ fn build(source: &storage::Program, args: Arguments) -> syn::Result<Program> {
                 .map(|scan| scan_input(&mut query, &context, scan));
             let name = fresh.id("hole");
             query.head.relation = name.clone();
-            let mut output = source.incremental.strata.source.declarations[head].clone();
+            let mut output = source.seminaive.strata.source.declarations[head].clone();
             output.name = name.clone();
             // Formal rule DL-Fanout over the variant's source relations and
             // the program's recorded EDB keys.
-            let strata_source = &source.incremental.strata.source;
+            let strata_source = &source.seminaive.strata.source;
             let fanout = round::fanout(&without_positions(&variant.query, &guarded), &|relation| {
                 strata_source.keys(relation)
             });
@@ -945,7 +945,7 @@ fn build(source: &storage::Program, args: Arguments) -> syn::Result<Program> {
                 // Formal rule ADM-InPlan: name computed head terms by ordinary
                 // bindings, then append the committed anti-join `!C(x̄)` over the
                 // head's canonical layout; only explicit advice pins its level.
-                let declaration = &source.incremental.strata.source.declarations[head];
+                let declaration = &source.seminaive.strata.source.declarations[head];
                 for (position, argument) in query.head.args.iter_mut().enumerate() {
                     if cq_syntax::rust::variable(argument).is_none() {
                         let variable = fresh.id("known");
@@ -995,13 +995,13 @@ fn build(source: &storage::Program, args: Arguments) -> syn::Result<Program> {
                     })
                     .collect(),
                 smallest: variant.smallest.clone(),
-                known: if matches!(variant.known, Some(incremental::Known::At(_))) {
+                known: if matches!(variant.known, Some(seminaive::Known::At(_))) {
                     level
                 } else {
                     None
                 },
                 delta: variant.delta,
-                driver: source.incremental.driver,
+                driver: source.seminaive.driver,
                 permutation: variant.order.clone(),
                 shared_demand: shared_demand.as_ref().map(|demands| demands[stratum_index].clone()),
                 origins: round::origins::project(source, &context, &program, scan.as_ref(), &iterated),
@@ -1042,7 +1042,7 @@ fn build(source: &storage::Program, args: Arguments) -> syn::Result<Program> {
     }
     // DL-FilterView: each filtered view's full rows load from its base's
     // canonical layout wherever that state is loaded outside a transaction.
-    for definition in &source.incremental.strata.source.views {
+    for definition in &source.seminaive.strata.source.views {
         if !source.filtered_view(&definition.name) {
             continue;
         }

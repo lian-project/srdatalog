@@ -18,7 +18,7 @@
 //! maintained with its base, and no canonical layout. A zero-column view gets
 //! no layout at all: its occurrences are guard reads (DL-ViewGuard).
 use cq_datalog_support::{columns, ensure, equalities, filters};
-use cq_lang_datalog_incremental as incremental;
+use cq_lang_datalog_seminaive as seminaive;
 use cq_lang_datalog_storage::{
     BodyItem, Demand, Hasher, Layout, Negative, Policy, Program, Provider, Providers, Read,
     VIEW_OF_BASE, ViewLayout, default_key_set, guard_kind, leads, provider, read_columns, walk,
@@ -28,7 +28,7 @@ use proc_macro2::TokenStream;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Storage with the demands of the default Fork arguments.
-pub fn compile(source: &incremental::Program) -> syn::Result<Program> {
+pub fn compile(source: &seminaive::Program) -> syn::Result<Program> {
     compile_with(source, TokenStream::new())
 }
 /// `args` is the Fork argument packet (`cq = ..; lower = ..; plan = ..;
@@ -38,18 +38,18 @@ pub fn compile(source: &incremental::Program) -> syn::Result<Program> {
 /// from the written-order layouts with these arguments. The plan does not
 /// depend on the layouts' column orders, so binding them is a fixed point;
 /// CK-DL-LookupDemand rechecks the final holes.
-pub fn compile_with(source: &incremental::Program, args: TokenStream) -> syn::Result<Program> {
+pub fn compile_with(source: &seminaive::Program, args: TokenStream) -> syn::Result<Program> {
     compile_using(source, args, &cq_datalog_fork::demands::plan_prefix)
 }
 
 /// Use the same lookup analysis here and in `cq_datalog_fork::compile_using`.
 /// A layout-dependent plan must still pass the final coverage check.
 pub fn compile_using(
-    source: &incremental::Program,
+    source: &seminaive::Program,
     args: TokenStream,
     analyze: &cq_datalog_fork::demands::Analysis<'_>,
 ) -> syn::Result<Program> {
-    let analysis = incremental::contract::check(source)?;
+    let analysis = seminaive::contract::check(source)?;
     let written = storage(source, &analysis, &BTreeMap::new())?;
     let mut demands: BTreeMap<_, Vec<Vec<usize>>> = BTreeMap::new();
     for demand in cq_datalog_fork::lookups_using(&written, args, analyze)? {
@@ -63,20 +63,20 @@ pub fn compile_using(
     Ok(target)
 }
 /// Formal rule CK-DL-Storage: independent data-refinement correspondence.
-/// Target admission checks its embedded Incremental source; equality admits the input too.
-pub fn check(source: &incremental::Program, target: &Program) -> syn::Result<()> {
+/// Target admission checks its embedded Seminaive source; equality admits the input too.
+pub fn check(source: &seminaive::Program, target: &Program) -> syn::Result<()> {
     cq_lang_datalog_storage::contract::check(target)?;
     ensure(
-        source == &target.incremental,
+        source == &target.seminaive,
         target,
-        "storage changed its incremental source",
+        "storage changed its seminaive source",
     )
 }
 /// The default Storage program whose reads serve `demands`, keyed by
 /// (variant, emitted position).
 fn storage(
-    source: &incremental::Program,
-    analysis: &incremental::Analysis,
+    source: &seminaive::Program,
+    analysis: &seminaive::Analysis,
     demands: &BTreeMap<(usize, usize), Vec<Vec<usize>>>,
 ) -> syn::Result<Program> {
     let occurrences = bind(source, demands)?;
@@ -104,7 +104,7 @@ fn storage(
     recorded.sort();
     recorded.dedup();
     Ok(Program {
-        incremental: source.clone(),
+        seminaive: source.clone(),
         device: None,
         // Base tokens; `hash_set` also types the recorded negation key sets.
         tokens: vec![
@@ -222,7 +222,7 @@ struct Occurrence<'a> {
 /// atom repeating a variable keeps its own order: normalization probes the
 /// first copy in that order, so only its own order is a fixed point.
 fn bind<'a>(
-    source: &'a incremental::Program,
+    source: &'a seminaive::Program,
     demands: &BTreeMap<(usize, usize), Vec<Vec<usize>>>,
 ) -> syn::Result<Vec<Occurrence<'a>>> {
     let mut ordered: Vec<_> = source.variants.iter().enumerate().collect();
@@ -270,7 +270,7 @@ fn bind<'a>(
                 ensure(
                     !(position == 0
                         && variant.factor
-                        && incremental::factored_root(variant).is_some()),
+                        && seminaive::factored_root(variant).is_some()),
                     atom,
                     "DL-DemandLayout: a factored delta root keeps its J ++ P order, which does not lead with its lookups",
                 )?;
@@ -333,8 +333,8 @@ fn bind<'a>(
 /// per relation. Layouts are created in (rule, delta) occurrence order, one per
 /// distinct lifetime, relation, order and key.
 fn choose_layouts(
-    source: &incremental::Program,
-    analysis: &incremental::Analysis,
+    source: &seminaive::Program,
+    analysis: &seminaive::Analysis,
     occurrences: &[Occurrence<'_>],
 ) -> (Vec<Layout>, Vec<Layout>, Vec<Option<usize>>, Vec<Read>) {
     let mut layouts: Vec<Layout> = Vec::new();
@@ -431,7 +431,7 @@ fn choose_layouts(
 }
 /// The default `hash_set` Fx negation key sets, one per distinct projection
 /// of each component, in variant order.
-fn negations(source: &incremental::Program, analysis: &incremental::Analysis) -> Vec<Negative> {
+fn negations(source: &seminaive::Program, analysis: &seminaive::Analysis) -> Vec<Negative> {
     let mut negations: Vec<Negative> = Vec::new();
     for variant in &source.variants {
         let head = analysis.positions[&symbol_name(&variant.query.head.relation)];

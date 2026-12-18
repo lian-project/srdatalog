@@ -33,7 +33,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 REV = '692de8242d09c40bbb79fba6e75790e33d9d7190'
 GPU_PIPELINE = '''
-    incremental = ::cq_datalog::passes::incremental(driver(delta_first););
+    seminaive = ::cq_datalog::passes::seminaive(driver(delta_first););
     storage_rewrites = [::cq_datalog_canonical::canonical(ordered), ::cq_gpu_datalog::device_storage];
     cq = pipeline {
         physical = [::cq_gpu_sequence::capture_constants];
@@ -48,7 +48,7 @@ GPU_PIPELINE = '''
     round = [::cq_gpu_datalog::bind_round(binding = 5, head_cursor)];
     print = ::cq_gpu_datalog::print_rounds(share());
 '''
-CPU_PIPELINE = 'incremental = ::cq_datalog::passes::incremental(driver(delta_first););'
+CPU_PIPELINE = 'seminaive = ::cq_datalog::passes::seminaive(driver(delta_first););'
 
 
 def ident(name):

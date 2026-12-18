@@ -48,7 +48,7 @@ pub struct PlanningContext<'a, 'm> {
     pub proposals: &'a Proposals<'m>,
     pub recorded: &'a round::Program,
     pub planned: &'a round::Program,
-    pub orders: &'a [cq_datalog_incremental::RulePlan],
+    pub orders: &'a [cq_datalog_seminaive::RulePlan],
     inputs: Inputs<'a>,
     // One identity per solution, not per export: two constraint sets can
     // produce different orders and physical obligations for the same input.
@@ -62,7 +62,7 @@ pub struct LoweringContext<'a> {
     target: Target,
     recorded: &'a round::Program,
     planned: &'a round::Program,
-    orders: &'a [cq_datalog_incremental::RulePlan],
+    orders: &'a [cq_datalog_seminaive::RulePlan],
     solution: &'a Rc<()>,
 }
 
@@ -71,11 +71,11 @@ impl<'a> LoweringContext<'a> {
     pub fn target(&self) -> Target { self.target }
     pub fn recorded(&self) -> &'a round::Program { self.recorded }
     pub fn planned(&self) -> &'a round::Program { self.planned }
-    pub fn orders(&self) -> &'a [cq_datalog_incremental::RulePlan] { self.orders }
+    pub fn orders(&self) -> &'a [cq_datalog_seminaive::RulePlan] { self.orders }
 }
 
 /// A composition crate may replace the entire program or individual queues.
-/// Routes are complete CQ programs indexed by Incremental variant, never by
+/// Routes are complete CQ programs indexed by Seminaive variant, never by
 /// the changing position of a rule among key and view holes.
 #[derive(Default)]
 pub struct CodegenPlan {
@@ -268,7 +268,7 @@ pub fn plan_constrained(
 ) -> Result<PhysicalPlan> {
     let (report, (assembly, variants)) = with_solution(
         input, evidence, profile, space, tuning, |env| {
-            Ok((compose(env)?, env.planned.storage.incremental.variants.len()))
+            Ok((compose(env)?, env.planned.storage.seminaive.variants.len()))
         },
     )?;
     schedule::Request::check(tuning, &assembly)?;

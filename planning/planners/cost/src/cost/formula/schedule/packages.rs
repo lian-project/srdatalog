@@ -96,7 +96,7 @@ impl fmt::Display for ExpansionPolicy {
         match self {
             Self::Private => f.write_str("private"),
             Self::Shared => f.write_str("shared"),
-            Self::Frontier(n) => write!(f, "frontier({n})"),
+            Self::ResumePasses(n) => write!(f, "resume_passes({n})"),
         }
     }
 }
@@ -185,7 +185,7 @@ variant!(ChunksPerWorker, ParallelPlan, chunks_per_worker, "chunks", usize, inte
 variant!(SequentialThreshold, ParallelPlan, sequential_threshold, "inline_below", usize, integer);
 variant!(ExpansionPool, DeviceRules, expansion_pool, "pool", ExpansionPolicy, Names::evaluate,
     |_origin, value| {
-        if matches!(value, ExpansionPolicy::Frontier(0 | 1)) {
+        if matches!(value, ExpansionPolicy::ResumePasses(0 | 1)) {
             return Err(super::error("a frontier needs at least two passes"));
         }
     });
@@ -302,8 +302,8 @@ pub fn device() -> Result<Library> {
     })?;
     lib.constant("shared", ExpansionPolicy::Shared)?;
     lib.constant("private", ExpansionPolicy::Private)?;
-    lib.constructor("frontier", |_, args| {
-        Ok(ExpansionPolicy::Frontier(syn::parse2::<LitInt>(args)?.base10_parse()?))
+    lib.constructor("resume_passes", |_, args| {
+        Ok(ExpansionPolicy::ResumePasses(syn::parse2::<LitInt>(args)?.base10_parse()?))
     })?;
     lib.rule_property::<ExpansionPool>(None)?;
     lib.rule_property::<SplitLevels>(None)?;

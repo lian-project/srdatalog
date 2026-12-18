@@ -11,7 +11,7 @@ strata {
     component [Reach];
     component [Result];
 }
-incremental {
+seminaive {
     scheme seminaive_covering;
     delta Reach = ReachChanges;
     delta Result = ResultChanges;

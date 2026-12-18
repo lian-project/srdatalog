@@ -1,7 +1,7 @@
 use cq_cost::cost::shared_filters::{Decision, Pair, Profile, Run, advise};
 use cq_cost_model::record::{Configuration, Target, sha256};
 use cq_datalog_configuration::passes::stratify;
-use cq_lang_datalog_round::incremental::strata::source;
+use cq_lang_datalog_round::seminaive::strata::source;
 use quote::quote;
 use std::collections::BTreeSet;
 

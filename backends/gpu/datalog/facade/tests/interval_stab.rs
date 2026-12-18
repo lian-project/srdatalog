@@ -7,7 +7,7 @@ fn overlapping_half_open_witnesses_obey_the_residual() {
         .into_iter().chain((0..80).map(|s| (s, s + s % 4, s + 4))).collect();
     let (hits, witnessed) = cq_datalog::datalog! {
         pipeline {
-            incremental = ::cq_datalog::passes::incremental(driver(delta_first););
+            seminaive = ::cq_datalog::passes::seminaive(driver(delta_first););
             storage_rewrites = [::cq_gpu_datalog::device_storage];
             cq = pipeline {
                 physical = [::cq_gpu_sequence::capture_constants];

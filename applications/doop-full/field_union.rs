@@ -5,7 +5,7 @@ use cuda_device::{
     atomic::{AtomicOrdering::Relaxed, DeviceAtomicU64},
     device, thread, warp,
 };
-use gpu_relational_runtime::radix_run::device::{interval, run};
+use gpu_relational_runtime::radix_directory_run::device::{interval, run};
 use gpu_relational_runtime::{
     Buffer, CandidateArena, CandidateBatch, Packing, RadixLayout, RadixLayoutView, Word,
 };

@@ -32,10 +32,10 @@ fn cq() -> PlannerInput {
 fn compile_round(source: &str) -> round::Program {
     let source = syn::parse_str(source).unwrap();
     let strata = cq_datalog_stratify::compile(&source).unwrap();
-    let incremental = cq_datalog_incremental::compile_with_driver(
-        &strata, cq_datalog_incremental::DriverPolicy::DeltaFirst,
+    let seminaive = cq_datalog_seminaive::compile_with_driver(
+        &strata, cq_datalog_seminaive::DriverPolicy::DeltaFirst,
     ).unwrap();
-    let storage = cq_datalog_storage::compile(&incremental).unwrap();
+    let storage = cq_datalog_storage::compile(&seminaive).unwrap();
     cq_datalog_fork::compile(&storage).unwrap()
 }
 fn hole_plans(program: &round::Program) -> Vec<(cq_lang_cq::Program, cq_lang_vo::Program)> {
@@ -415,8 +415,8 @@ fn consumed_targets_are_recorded_without_inventing_a_backend() {
 fn parallel_record_export_preserves_real_partitioned_occurrences() {
     let source = syn::parse_str(DL).unwrap();
     let strata = cq_datalog_stratify::compile(&source).unwrap();
-    let incremental = cq_datalog_incremental::compile(&strata).unwrap();
-    let storage = cq_datalog_storage::compile(&incremental).unwrap();
+    let seminaive = cq_datalog_seminaive::compile(&strata).unwrap();
+    let storage = cq_datalog_storage::compile(&seminaive).unwrap();
     let storage = cq_datalog_partition::compile_storage(&storage).unwrap();
     let original = cq_datalog_fork::compile(&storage).unwrap();
     let partitioned = cq_datalog_partition::compile_sharded(&original).unwrap();
@@ -517,13 +517,13 @@ fn hoisted_predicate_views_export_their_view_holes_and_loads() {
         R(*x,*y) :- E(x,y), where x > 0;
         R(*x,*z) :- R(x,y), R(y,w), E(w,z), where x != 3, where z != 3;
     "#;
-    let record = export::compile_datalog_with_driver(source, config(), cq_datalog_incremental::DriverPolicy::DeltaFirst).unwrap();
+    let record = export::compile_datalog_with_driver(source, config(), cq_datalog_seminaive::DriverPolicy::DeltaFirst).unwrap();
     let CheckedIr::Datalog { round, source_form } = &record.checked_ir else { panic!("a Datalog record") };
     assert_eq!(*source_form, SourceForm::Authored);
     let round: round::Program = syn::parse_str(round).unwrap();
-    assert_eq!(round.storage.incremental.strata.source.views.len(), 2, "the production route specializes");
+    assert_eq!(round.storage.seminaive.strata.source.views.len(), 2, "the production route specializes");
     // The same Round re-entered with its recorded source is the same program.
-    let recorded = round.storage.incremental.strata.source.to_token_stream().to_string();
+    let recorded = round.storage.seminaive.strata.source.to_token_stream().to_string();
     let plans: Vec<_> = record.holes.iter().map(recorded_plan).collect();
     let reentered = export::export_datalog(&recorded, &round, &plans, config()).unwrap();
     assert!(matches!(reentered.checked_ir, CheckedIr::Datalog { source_form: SourceForm::Recorded, .. }));

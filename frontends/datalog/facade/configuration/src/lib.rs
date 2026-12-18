@@ -21,7 +21,7 @@ pub struct DatalogConfiguration {
     pub stratify: Option<Invocation>,
     /// DL-Specialize, right after `stratify` (Strata → Strata).
     pub specialize: Option<Invocation>,
-    pub incremental: Option<Invocation>,
+    pub seminaive: Option<Invocation>,
     pub storage: Option<Invocation>,
     pub storage_rewrites: Option<Vec<Invocation>>,
     pub fork: Option<Invocation>,
@@ -51,7 +51,7 @@ pub struct DatalogConfiguration {
          phase!([surface]);
          phase!(stratify);
          phase!(specialize);
-         phase!(incremental);
+         phase!(seminaive);
          phase!(storage);
          phase!([storage_rewrites]);
          phase!(cq);
@@ -82,7 +82,7 @@ impl Parse for DatalogConfiguration {
             match name.to_string().as_str() {
                 "stratify" => config.stratify = Some(body.parse()?),
                 "specialize" => config.specialize = Some(body.parse()?),
-                "incremental" => config.incremental = Some(body.parse()?),
+                "seminaive" => config.seminaive = Some(body.parse()?),
                 "storage" => config.storage = Some(body.parse()?),
                 "fork" => config.fork = Some(body.parse()?),
                 "print" => config.print = Some(body.parse()?),
@@ -122,7 +122,7 @@ impl DatalogConfiguration {
             surface = [::cq_datalog::passes::surface_if_let];
             stratify = ::cq_datalog::passes::stratify;
             specialize = ::cq_datalog::passes::specialize;
-            incremental = ::cq_datalog::passes::incremental;
+            seminaive = ::cq_datalog::passes::seminaive;
             storage = ::cq_datalog::passes::storage;
             fork = ::cq_datalog::passes::fork;
             print = ::cq_datalog::passes::print_rounds;
@@ -136,12 +136,12 @@ impl DatalogConfiguration {
 
     /// The `datalog!` entry: invariant hoisting, by the entry packet
     /// `arguments { hoist_invariants; }` or the `hoist-invariants` feature,
-    /// adds `hoist_invariants;` to the incremental arguments; the phases
+    /// adds `hoist_invariants;` to the seminaive arguments; the phases
     /// then resolve against [`Self::defaults`].
     pub fn resolve_entry(mut self, hoist_invariants: bool) -> syn::Result<Pipeline> {
         if hoist_invariants || cfg!(feature = "hoist-invariants") {
-            self.incremental
-                .get_or_insert_with(|| syn::parse_quote!(::cq_datalog::passes::incremental))
+            self.seminaive
+                .get_or_insert_with(|| syn::parse_quote!(::cq_datalog::passes::seminaive))
                 .arguments
                 .extend(quote!(hoist_invariants;));
         }
@@ -178,8 +178,8 @@ impl DatalogConfiguration {
         passes.push(self.stratify.or(defaults.stratify).ok_or_else(missing)?);
         passes.push(self.specialize.or(defaults.specialize).ok_or_else(missing)?);
         passes.push(
-            self.incremental
-                .or(defaults.incremental)
+            self.seminaive
+                .or(defaults.seminaive)
                 .ok_or_else(missing)?,
         );
         passes.push(storage);
@@ -210,7 +210,7 @@ impl DatalogConfiguration {
 /// any other path is an error naming it: a custom queue's Round is consumed,
 /// not reproduced here.
 pub fn compile_round(pipeline: &Pipeline, program: TokenStream) -> syn::Result<cq_lang_datalog_round::Program> {
-    use cq_lang_datalog_incremental as incremental;
+    use cq_lang_datalog_seminaive as seminaive;
     use cq_lang_datalog_source as source;
     use cq_lang_datalog_storage as storage;
     use cq_lang_datalog_strata as strata;
@@ -218,8 +218,8 @@ pub fn compile_round(pipeline: &Pipeline, program: TokenStream) -> syn::Result<c
     let name = |invocation: &Invocation| invocation.path.to_token_stream().to_string();
     let phase = |invocation: &Option<Invocation>| invocation.as_ref().map(name);
     let surface: Vec<String> = defaults.surface.iter().flatten().map(name).collect();
-    let [stratify, specialize, incremental, storage, fork, print] = [
-        &defaults.stratify, &defaults.specialize, &defaults.incremental,
+    let [stratify, specialize, seminaive, storage, fork, print] = [
+        &defaults.stratify, &defaults.specialize, &defaults.seminaive,
         &defaults.storage, &defaults.fork, &defaults.print,
     ].map(phase);
     let mut tokens = program;
@@ -232,10 +232,10 @@ pub fn compile_round(pipeline: &Pipeline, program: TokenStream) -> syn::Result<c
             step::<source::Program, strata::Program>(tokens, arguments, passes::stratify)?
         } else if path == specialize {
             rewrite::<strata::Program>(tokens, arguments, passes::specialize)?
-        } else if path == incremental {
-            step::<strata::Program, incremental::Program>(tokens, arguments, passes::incremental)?
+        } else if path == seminaive {
+            step::<strata::Program, seminaive::Program>(tokens, arguments, passes::seminaive)?
         } else if path == storage {
-            step::<incremental::Program, storage::Program>(tokens, arguments, cq_datalog_storage::compile_with)?
+            step::<seminaive::Program, storage::Program>(tokens, arguments, cq_datalog_storage::compile_with)?
         } else if path == fork {
             step::<storage::Program, cq_lang_datalog_round::Program>(tokens, arguments, cq_datalog_fork::compile_with)?
         } else if path == print {

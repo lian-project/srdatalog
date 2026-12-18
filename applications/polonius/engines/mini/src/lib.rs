@@ -2,18 +2,18 @@
 // `record` only adds the plan dump (POLONIUS_PLAN_DUMP); the Round is unchanged.
 // Program variants are described in `polonius_shared::mini_engine`.
 
-/// Every instantiation: `name: program variant, driver label, incremental arguments, plan tag`.
+/// Every instantiation: `name: program variant, driver label, seminaive arguments, plan tag`.
 /// `written` is the default pipeline (each semi-naive variant reads its delta
-/// where the rule writes it); `delta-first` is `incremental(driver(delta_first))`,
+/// where the rule writes it); `delta-first` is `seminaive(driver(delta_first))`,
 /// the GPU benchmarks' advice; `planned-<dataset>` is `delta-first` plus the
 /// `plan(...)` directives cq-cost emitted from a completed-run calibration on
 /// that dataset (`design-notes/polonius/minilinq/calibration/<variant>-delta-first-<dataset>/
 /// calibration/calibration.orders.dl`), pasted verbatim.
 macro_rules! instantiate {
-    ($($name:ident: $variant:ident, $driver:literal, ($($incremental:tt)*), $tag:ident;)+) => {
+    ($($name:ident: $variant:ident, $driver:literal, ($($seminaive:tt)*), $tag:ident;)+) => {
         $(
             polonius_shared::polonius_engine!($name => cpu, $variant, pipeline {
-                incremental = ::cq_datalog::passes::incremental($($incremental)*);
+                seminaive = ::cq_datalog::passes::seminaive($($seminaive)*);
                 round = [::polonius_plans::record($tag)];
             });
         )+

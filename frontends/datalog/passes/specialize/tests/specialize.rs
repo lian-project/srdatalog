@@ -109,30 +109,30 @@ fn views_roundtrip_erase_and_take_their_base_component() {
 #[test]
 fn views_get_deltas_iff_their_base_does_and_no_variants() {
     let (before, after) = specialized();
-    let incremental = cq_datalog_incremental::compile(&after).unwrap();
-    let reparsed: cq_lang_datalog_incremental::Program =
-        syn::parse2(incremental.to_token_stream()).unwrap();
-    cq_lang_datalog_incremental::contract::check(&reparsed).unwrap();
-    let deltas: Vec<_> = incremental.deltas.iter().map(|delta| delta.relation.to_string()).collect();
+    let seminaive = cq_datalog_seminaive::compile(&after).unwrap();
+    let reparsed: cq_lang_datalog_seminaive::Program =
+        syn::parse2(seminaive.to_token_stream()).unwrap();
+    cq_lang_datalog_seminaive::contract::check(&reparsed).unwrap();
+    let deltas: Vec<_> = seminaive.deltas.iter().map(|delta| delta.relation.to_string()).collect();
     assert_eq!(deltas, ["R", "T", "__cq_view_R_0"]);
-    let original = cq_datalog_incremental::compile(&before).unwrap();
-    let shape = |program: &cq_lang_datalog_incremental::Program| {
+    let original = cq_datalog_seminaive::compile(&before).unwrap();
+    let shape = |program: &cq_lang_datalog_seminaive::Program| {
         program.variants.iter().map(|variant| (variant.rule, variant.delta)).collect::<Vec<_>>()
     };
-    assert_eq!(shape(&incremental), shape(&original));
-    let analysis = cq_lang_datalog_incremental::contract::check(&reparsed).unwrap();
+    assert_eq!(shape(&seminaive), shape(&original));
+    let analysis = cq_lang_datalog_seminaive::contract::check(&reparsed).unwrap();
     // T's rule over the R view is a seed: T's component follows R's.
     assert!(analysis.changing_positions[5].is_empty());
     // A missing view delta, or one for an EDB view, is rejected.
-    let mut missing = incremental.clone();
+    let mut missing = seminaive.clone();
     missing.deltas.retain(|delta| delta.relation != "__cq_view_R_0");
-    assert!(cq_lang_datalog_incremental::contract::check(&missing).is_err());
-    let mut extra = incremental;
-    extra.deltas.push(cq_lang_datalog_incremental::Delta {
+    assert!(cq_lang_datalog_seminaive::contract::check(&missing).is_err());
+    let mut extra = seminaive;
+    extra.deltas.push(cq_lang_datalog_seminaive::Delta {
         relation: syn::parse_quote!(__cq_view_E_0),
         name: syn::parse_quote!(__cq_datalog_delta_99),
     });
-    assert!(cq_lang_datalog_incremental::contract::check(&extra).is_err());
+    assert!(cq_lang_datalog_seminaive::contract::check(&extra).is_err());
 }
 
 #[test]
@@ -148,13 +148,13 @@ fn recursive_view_occurrence_is_changing_and_reads_its_delta() {
     let before = stratify::compile(&source).unwrap();
     let after = specialize::compile(&before).unwrap();
     assert_eq!(contract::check(&after).unwrap().changing_positions[1], [0]);
-    let incremental = cq_datalog_incremental::compile(&after).unwrap();
-    let delta = incremental
+    let seminaive = cq_datalog_seminaive::compile(&after).unwrap();
+    let delta = seminaive
         .deltas
         .iter()
         .find(|delta| delta.relation == "__cq_view_R_0")
         .unwrap();
-    let variant = incremental.variants.iter().find(|variant| variant.rule == 1).unwrap();
+    let variant = seminaive.variants.iter().find(|variant| variant.rule == 1).unwrap();
     assert_eq!(variant.delta, Some(0));
     let BodyItem::Positive { atom } = &variant.query.body[0] else { panic!() };
     assert_eq!(atom.relation, delta.name);
@@ -199,7 +199,7 @@ fn specialization_follows_invariant_hoisting() {
     let parsed: Program = syn::parse2(after.to_token_stream()).unwrap();
     specialize::check(&hoisted, &parsed).unwrap();
     cq_lang_datalog_strata::check_rewrite(&hoisted, &parsed).unwrap();
-    cq_datalog_incremental::compile(&parsed).unwrap();
+    cq_datalog_seminaive::compile(&parsed).unwrap();
     // Hoisting refuses to run on specialized strata.
     assert!(invariants::compile(&after).is_err());
 }
@@ -359,7 +359,7 @@ fn selected_targets_discharge_only_their_own_predicates_in_source_coordinates() 
     let parsed = syn::parse2(after.to_token_stream()).unwrap();
     check_selected(&before, &parsed, &selection).unwrap();
     assert_eq!(cq_lang_datalog_strata::views::erase(&parsed).unwrap(), before);
-    cq_datalog_incremental::compile(&parsed).unwrap();
+    cq_datalog_seminaive::compile(&parsed).unwrap();
     let mut forged = after;
     forged.source.rules[1].body.pop();
     // Even an exact erasure can hide an uncovered predicate.
@@ -540,7 +540,7 @@ fn recursive_rules_hoist_their_local_predicates_into_shared_views() {
     assert_eq!(cq_lang_datalog_strata::views::erase(&parsed).unwrap(), before);
     specialize::check(&before, &parsed).unwrap();
     cq_lang_datalog_strata::check_rewrite(&before, &parsed).unwrap();
-    cq_datalog_incremental::compile(&parsed).unwrap();
+    cq_datalog_seminaive::compile(&parsed).unwrap();
 }
 
 #[test]

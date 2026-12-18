@@ -35,7 +35,7 @@ macro_rules! engine {
     };
     (@emit [$($factor:tt)*] [$($legacy:tt)*] [$($hooks:tt)*]) => {
         doop_shared::doop_engine!(run, pipeline {
-            incremental = ::cq_datalog::passes::incremental(
+            seminaive = ::cq_datalog::passes::seminaive(
                 driver(delta_first);
                 $($factor)*
                 plan(VPT_Cast, delta(reachable), order(reachable, assigncast, varpointsto, heapallocation_type, supertypeof));
@@ -79,7 +79,7 @@ macro_rules! engine {
             terminals = [::cq_gpu_sequence::translate_arena => batch];
             round = [::cq_gpu_datalog::bind_round(binding = 5, head_cursor $($legacy)*)];
             // VPT_LoadField@3 (#132) leaves the polled expansion pool for
-            // bulk-synchronous frontier passes (R10WideTail). Only #128 and
+            // bulk-synchronous resume passes (R10WideTail). Only #128 and
             // #132 offer work in pass 1, so they run three passes; no rule
             // offers in pass 2 and an empty pass costs ~2.7 us per launch,
             // so the rest run two (R10Shape-data/trace, `cq_frontier`).
@@ -93,7 +93,7 @@ macro_rules! engine {
             // version runs shorter or the same without one
             // (design-notes/explore/cutset, F4 and F6).
             print = ::cq_gpu_datalog::print_rounds(
-                frontier("VPT_Cast@0", "VPT_Cast@4", "AIPT_Store@2", "AIPT_Store@3",
+                resume_passes("VPT_Cast@0", "VPT_Cast@4", "AIPT_Store@2", "AIPT_Store@3",
                          "VPT_LoadArray@2" => 3, "VPT_LoadField@2", "VPT_LoadField@3" => 3),
                 split("VPT_AssignLocal@2", "VPT_LoadField@3"),
                 share("IFPT_Store@2", "IFPT_Store@3", "VPT_Assign@0", "VPT_Assign@1", "VPT_LoadArray@3") $($hooks)*

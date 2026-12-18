@@ -18,7 +18,7 @@ syn.workspace = true
 [dev-dependencies]
 cq-stage.workspace = true
 cq-datalog-stratify.workspace = true
-cq-datalog-incremental.workspace = true
+cq-datalog-seminaive.workspace = true
 cq-datalog-storage.workspace = true
 cq-datalog-fork.workspace = true
 cq-datalog-testkit = { path = "../../testkit" }

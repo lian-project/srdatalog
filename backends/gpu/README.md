@@ -47,7 +47,7 @@ Datalog pipeline (`CK-DL-DeviceStorage`, `P-DL-Gpu`):
 
 ```rust
 pipeline {
-    incremental = ::cq_datalog::passes::incremental(driver(delta_first););
+    seminaive = ::cq_datalog::passes::seminaive(driver(delta_first););
     storage_rewrites = [::cq_gpu_datalog::device_storage];
     cq = pipeline {
         physical = [::cq_gpu_sequence::capture_constants];
@@ -95,7 +95,7 @@ For guarded linear propagation `R(k,x) :- R(k,y), E(y,x), !Stop(k,x)`
 over input edges, `print_rounds` can switch from sparse rounds to a per-key
 closure without a program annotation. The cost planner records this as
 `adaptive` on the step variant and replays `recursion(adaptive, 1, 3)` for
-the selected variant indices. A factor, split or frontier schedule keeps
+the selected variant indices. A factor, split or resume-pass schedule keeps
 its own rounds. Graph ranges with no crossing edges can reuse bitmap bits
 for keys local to different ranges. Unsupported packing, shallow propagation
 and over-budget matrices fall back to rounds.
@@ -107,8 +107,8 @@ whole-graph closure where legal. In a binary with closure candidates,
 and `partition` requests immediate partitioned sweep. Leave it unset to
 measure the compiled policy. Keep the expansion sharing settings identical.
 
-`print_rounds(frontier("rule@delta", ...))` selects bounded, two-launch
-expansion for those generated rule versions (`GPU-FrontierResume`), instead
+`print_rounds(resume_passes("rule@delta", ...))` selects bounded, two-launch
+expansion for those generated rule versions (`GPU-ResumePasses`), instead
 of asking idle blocks to poll for work. The first launch saves unfinished
 ranges and their live parent values in at most 256 slots; when full, the
 producer finishes inline. The second launch partitions the saved batches
@@ -300,7 +300,7 @@ injective `code(&IStr) -> u32` mapping and its `decode(u32) -> IStr` inverse.
 Use the same type spelling as the relation declaration; the compiler does not
 resolve Rust aliases. Upload/download performs the conversion on the host.
 The declared codec map is a printable Storage field, independent of opaque
-provider types; `DeviceRadixRun<W, u64, ()>` has no logical-schema metadata.
+provider types; `RadixDirectoryRun<W, u64, ()>` has no logical-schema metadata.
 Closed guard, binding and selection expressions are host captures, evaluated
 once per invocation on demand for a nonempty dispatch input. Invocation-local
 `OnceCell` values retain captures across retries and dispatches; symbols use
@@ -371,14 +371,14 @@ GPU_DATALOG_PROBE_NODES=2048 GPU_DATALOG_PROBE_CASES=tc_left,tc_right,same_gener
 ### Radix-backed Datalog runtime
 
 `gpu-relational-runtime` provides `Packing`/`Column` encodings and ordinary
-`DeviceRadixRun<W, u64, ()>` full-key sets on the resident-column `Pool`.
+`RadixDirectoryRun<W, u64, ()>` full-key sets on the resident-column `Pool`.
 Every Datalog layout publishes a typed
 `RadixLayout<(all physical row columns), (), W, u64, ()>` view, including
 EDB, canonical, secondary, delta and frozen negative layouts. The recorded
 `radix_relation` provider uses `NativeAbi::RadixRelation`; the logical
 key/payload split is a prefix boundary, not a split into radix item columns.
 [`datalog/src/storage.rs`](datalog/src/storage.rs) records and independently
-checks the contract; [MiniLinq's radix-run](https://github.com/Lian-Project/mini-linq/blob/HEAD/backends/gpu/relational-runtime/src/radix_run.rs)
+checks the contract; [MiniLinq's radix-directory run](https://github.com/Lian-Project/mini-linq/blob/HEAD/backends/gpu/relational-runtime/src/radix_directory_run.rs)
 and [layout](https://github.com/Lian-Project/mini-linq/blob/HEAD/backends/gpu/relational-runtime/src/layout.rs) modules implement it.
 The narrowest word is u64, u128, or `[u64; L]` for larger schemas.
 Array lanes are most-significant first; native u128 keeps
@@ -410,7 +410,7 @@ Each `DeviceState` records `offset: u64`, `offset_layout: implicit_unit`,
 `sort: native_keys_or_lanes`, certified `admitted_order`, `read: key_prefix`,
 ratio, `radix_bits`, merge-tile rows, block threads and permutation threads.
 `radix_bits` defaults to zero (no directory) but legal
-configured values are accepted. `RadixRunParams` consumes explicit settings:
+configured values are accepted. `RadixDirectoryRunParams` consumes explicit settings:
 ratio is at least two, merge tiles contain at least one row, and compiled
 run/permutation kernels require 256 threads. Unsupported geometry is rejected
 rather than adjusted. The checker validates token/ABI, complete ordered
@@ -517,7 +517,7 @@ from 0.39 to 2.66 s across the four runs. Logs and the locked runner:
 `/data/design-notes/ddisasm-port/setup/`.
 
 **Loop-invariant selections (coqidetop address SCC).** `ddisasm-gpu` selects
-`incremental(driver(delta_first); hoist_invariants;)`. The shared
+`seminaive(driver(delta_first); hoist_invariants;)`. The shared
 `stratify::invariants` pass moves each filtered frozen atom of a recursive
 rule into a helper relation in an earlier stratum, with a checked DL-Source
 certificate. A filter is a closed selection constant such as `meta.load`, or a
@@ -622,18 +622,18 @@ including shared-lock wait). The SRD xalan executable also completed
 not an external exact-tuple comparison. These are correctness/build gates,
 not controlled performance measurements.
 
-The benchmark selects the target-independent incremental advice
-`incremental = ::cq_datalog::passes::incremental(driver(delta_first););`.
+The benchmark selects the target-independent seminaive advice
+`seminaive = ::cq_datalog::passes::seminaive(driver(delta_first););`.
 For each recursive variant whose changing occurrence lies in the first
 uninterrupted positive prefix, the planner leads with that delta and then
 prefers connected positive reads, breaking ties by source position. It records
 the complete source-occurrence permutation before selecting storage layouts.
-The independent Incremental checker checks bijection, prefix barriers, delta
+The independent Seminaive checker checks bijection, prefix barriers, delta
 substitution and exact inverse-permutation erasure; Storage checks keys in
 recorded execution order. Rust and negative clauses are never crossed. Seeds
 and variants with a delta beyond such a barrier retain written order. This is
 explicit program advice, not a GPU-specific Datalog compiler or printer rule;
-the default incremental policy remains written order.
+the default seminaive policy remains written order.
 
 DOOP also explicitly selects the checked GPU refinement
 `::cq_gpu_sequence::output(reserve_previous)` advice after GPU decomposition.
@@ -898,7 +898,7 @@ and `print_rounds`, like `doop-gpu`.
 Each rule keeps its SRDatalog name as a label. Join orders come from the
 planner's connected default; SRDatalog's `with_plan` orders are not emitted
 unless `translate.py --plans` is used, which turns every `with_plan` into
-`plan(Label, [delta(R@k),] order(...))` incremental advice (see the
+`plan(Label, [delta(R@k),] order(...))` seminaive advice (see the
 `cq-datalog` facade docs; a `var_order` becomes a connected atom order, delta
 first). Translated as atom-at-a-time orders they measured slower on the delta
 versions (batik 9.1 s -> 21.3 s fixpoint). `block_group` and the other kernel

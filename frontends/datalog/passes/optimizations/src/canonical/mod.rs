@@ -1,7 +1,7 @@
 use cq_datalog_support::ensure;
 use cq_lang_datalog_storage as storage;
 use cq_syntax::symbol_name;
-use storage::{incremental, provider};
+use storage::{seminaive, provider};
 use syn::ext::IdentExt;
 
 /// The index kind whose full layouts are complete rows in column order.
@@ -34,7 +34,7 @@ fn read(program: &storage::Program, index: usize) -> bool {
 /// read layout of the relation already in the canonical order. A view has no
 /// canonical layout.
 fn selectable(program: &storage::Program, relation: usize) -> syn::Result<bool> {
-    let declaration = &program.incremental.strata.source.declarations[relation];
+    let declaration = &program.seminaive.strata.source.declarations[relation];
     let Some(canonical) = program.providers[relation].canonical else {
         return Ok(false);
     };
@@ -57,10 +57,10 @@ fn selectable(program: &storage::Program, relation: usize) -> syn::Result<bool> 
 /// own component ranks first; ties take the earliest layout.
 fn choose(
     program: &storage::Program,
-    analysis: &incremental::Analysis,
+    analysis: &seminaive::Analysis,
     relation: usize,
 ) -> Option<usize> {
-    let name = &program.incremental.strata.source.declarations[relation].name;
+    let name = &program.seminaive.strata.source.declarations[relation].name;
     let own = analysis.component[relation];
     program
         .layouts
@@ -73,8 +73,8 @@ fn choose(
                 .iter()
                 .filter(|read| read.kind == "full" && read.index == index)
                 .map(|read| {
-                    let rule = program.incremental.variants[read.variant].rule;
-                    let head = &program.incremental.strata.source.rules[rule].head.relation;
+                    let rule = program.seminaive.variants[read.variant].rule;
+                    let head = &program.seminaive.strata.source.rules[rule].head.relation;
                     let component = analysis
                         .positions
                         .get(&symbol_name(head))
@@ -93,7 +93,7 @@ fn reorder(
     relation: usize,
     columns: &[usize],
 ) -> syn::Result<storage::Layout> {
-    let declaration = &program.incremental.strata.source.declarations[relation];
+    let declaration = &program.seminaive.strata.source.declarations[relation];
     let mut layout = program.layouts[program.providers[relation].canonical_layout()].clone();
     let (key, payload) = storage::layout_schema(declaration, columns, layout.key);
     let token = provider::lookup(&program.tokens, &layout.provider.token)?;
@@ -103,7 +103,7 @@ fn reorder(
 }
 
 pub(crate) fn storage(source: &storage::Program, _: Ordered) -> syn::Result<storage::Program> {
-    let analysis = incremental::contract::check(&source.incremental)?;
+    let analysis = seminaive::contract::check(&source.seminaive)?;
     let mut target = source.clone();
     for relation in 0..source.providers.len() {
         if !selectable(source, relation)? {

@@ -336,7 +336,7 @@ fn solved_join_refinements_compete_and_replay_with_their_parent() {
         let hole = &env.report.holes[0];
         let Origin::Rule { variant, .. } = hole.origin else { panic!("expected a rule") };
         let order = &hole.candidates[hole.selected].plan.order;
-        assert_eq!(*order, env.planned.storage.incremental.variants[variant].order);
+        assert_eq!(*order, env.planned.storage.seminaive.variants[variant].order);
         let pin = |order| Program::leaf(Statement::global::<JoinOrder>(variant, order));
         Ok(vec![
             ("keep".into(), pin(order.clone())),
@@ -359,7 +359,7 @@ fn solved_join_refinements_compete_and_replay_with_their_parent() {
             &library, library.strategy(text).unwrap(), pins, mode,
             |env| {
                 // Only a re-solved child may reach the compiler.
-                assert_eq!(env.planned.storage.incremental.variants[0].order, env.constraints().join_orders[&0]);
+                assert_eq!(env.planned.storage.seminaive.variants[0].order, env.constraints().join_orders[&0]);
                 compile(env)
             },
             |_| Ok(true),

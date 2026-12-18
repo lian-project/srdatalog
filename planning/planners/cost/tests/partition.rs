@@ -82,7 +82,7 @@ fn device_round(source: &str, program: cq_datalog_configuration::DatalogConfigur
     let mut args = || passes.next().unwrap().arguments;
     let strata = passes::stratify(&syn::parse_str(source)?, args())?;
     let strata = passes::specialize(&strata, args())?;
-    let inc = passes::incremental(&strata, args())?;
+    let inc = passes::seminaive(&strata, args())?;
     let storage = cq_datalog_storage::compile_with(&inc, args())?;
     let storage = cq_datalog_optimizations::canonical(&storage, args())?;
     let device = cq_gpu_datalog_core::storage::compile_with(&storage, args())?;
@@ -111,7 +111,7 @@ fn gpu_fixture(
     let source = source_text(planned_source(p, &evidence));
     let plain = source_text(p.source());
     let mut seed: DatalogConfiguration = syn::parse_quote!(pipeline {
-        incremental = ::cq_datalog::passes::incremental(driver(delta_first););
+        seminaive = ::cq_datalog::passes::seminaive(driver(delta_first););
         storage_rewrites = [::cq_datalog_canonical::canonical(ordered), ::cq_gpu_datalog::device_storage(ratio(8))];
         cq = pipeline {
             physical = [::cq_gpu_sequence::capture_constants];
@@ -515,7 +515,7 @@ fn gpu_formula_replays_per_variant_ownership_and_seed_history() {
     // without importing any of the stock schedule words.
     {
         use formula::schedule::{Library, Statement, packages::JoinOrder};
-        use cq_datalog_incremental::OrderAtom;
+        use cq_datalog_seminaive::OrderAtom;
         let mut lab = Library::default();
         lab.define("changing", |_, args| {
             let atom = syn::parse2::<OrderAtom>(args)?;
@@ -588,7 +588,7 @@ fn gpu_formula_replays_per_variant_ownership_and_seed_history() {
     use formula::schedule::packages::{DistributeRoots, ExpansionPool, SplitLevels};
     let mut pins = PlanConstraints::default();
     let step = |o: &Origin| matches!(o, Origin::Rule { seed: false, .. });
-    pins.restrict(&input, step, RuleConstraints::one::<ExpansionPool>(ExpansionPolicy::Frontier(3))).unwrap();
+    pins.restrict(&input, step, RuleConstraints::one::<ExpansionPool>(ExpansionPolicy::ResumePasses(3))).unwrap();
     pins.restrict(&input, step, RuleConstraints::one::<SplitLevels>(true)).unwrap();
     assert!(pins.restrict(&input, |_| true, RuleConstraints::one::<ExpansionPool>(ExpansionPolicy::Shared)).is_err());
     assert!(!pins.variants.contains_key(&0));
@@ -608,7 +608,7 @@ fn gpu_formula_replays_per_variant_ownership_and_seed_history() {
     library.install("stacked", entry).unwrap();
     library.install("emit", exit).unwrap();
     let chain = "fn(q) { a <- stacked::enter(q); b <- emit::leave(a); return b; }";
-    let program = format!("size_ratio(R, 4); recursive {{ expansion_pool(frontier(3)); split_levels(true); {chain} stacked::budget(2,4); stacked::budget(1,2); }}");
+    let program = format!("size_ratio(R, 4); recursive {{ expansion_pool(resume_passes(3)); split_levels(true); {chain} stacked::budget(2,4); stacked::budget(1,2); }}");
     let manual = library.compile(&input, &program).unwrap();
     let scheduled = manual.plan(&input, &evidence, None, Default::default()).unwrap();
     assert_eq!(chosen.pipeline, scheduled.pipeline);
@@ -620,7 +620,7 @@ fn gpu_formula_replays_per_variant_ownership_and_seed_history() {
         for &variant in &plan.order {
             let rule = &plan.scheduling[&variant];
             match rule.expansion_pool {
-                ExpansionPolicy::Frontier(n) => expansion.frontiers.push((variant, n)),
+                ExpansionPolicy::ResumePasses(n) => expansion.resume_passes.push((variant, n)),
                 ExpansionPolicy::Shared => expansion.shares.push(variant),
                 ExpansionPolicy::Private => (),
             }
@@ -665,7 +665,7 @@ fn gpu_formula_replays_per_variant_ownership_and_seed_history() {
     let named = "fn(q) { entered <- stacked::enter(q); out <- emit::leave(entered); return out; }";
     let mut custom = formula::schedule::Library::default();
     custom.constructor("resume", |_, args| {
-        Ok(ExpansionPolicy::Frontier(syn::parse2::<syn::LitInt>(args)?.base10_parse()?))
+        Ok(ExpansionPolicy::ResumePasses(syn::parse2::<syn::LitInt>(args)?.base10_parse()?))
     }).unwrap();
     library.install("lab", custom).unwrap();
     let reordered = format!("size_ratio(R,4); recursive {{ stacked::budget(1,2); expansion_pool(lab::resume(3)); stacked::budget(2,4); {named} split_levels(true); }}");
@@ -673,27 +673,27 @@ fn gpu_formula_replays_per_variant_ownership_and_seed_history() {
         .plan(&input, &evidence, None, Default::default()).unwrap();
     assert_eq!(direct.pipeline, scheduled.pipeline);
     for invalid in [
-        "recursive { expansion_pool(frontier(3)); expansion_pool(private); }",
-        "recursive { expansion_pool(frontier(1)); }",
+        "recursive { expansion_pool(resume_passes(3)); expansion_pool(private); }",
+        "recursive { expansion_pool(resume_passes(1)); }",
         "recursive { expansion_pool(lab::resume(0)); }",
         "recursive { expansion_pool(sweep); }",
-        "recursive { expansion_pool(frontier(3,4)); }",
+        "recursive { expansion_pool(resume_passes(3,4)); }",
     ] {
         assert!(library.compile(&input, invalid).is_err(), "{invalid}");
     }
     let saved = formula::native::schedule(&input, &scheduled).unwrap();
-    assert!(saved.contains("expansion_pool(frontier(3));"));
+    assert!(saved.contains("expansion_pool(resume_passes(3));"));
     let restored = library.compile(&input, &saved).unwrap()
         .plan(&input, &evidence, None, Default::default()).unwrap();
-    assert_eq!(restored.scheduling[&1].expansion_pool, ExpansionPolicy::Frontier(3));
-    assert_eq!(chosen.scheduling[&1].expansion_pool, ExpansionPolicy::Frontier(3));
+    assert_eq!(restored.scheduling[&1].expansion_pool, ExpansionPolicy::ResumePasses(3));
+    assert_eq!(chosen.scheduling[&1].expansion_pool, ExpansionPolicy::ResumePasses(3));
     assert!(chosen.scheduling[&1].split_levels && chosen.scheduling[&1].distribute_roots);
     let replay = device_round(&plain, syn::parse_str(&chosen.pipeline).unwrap()).unwrap();
     assert_eq!(replay.storage.device.unwrap().relations[p.index("R")].ratio, Some(4));
     assert_eq!(replay.holes[1].binding, Some(7));
     pins.variants.get_mut(&1).unwrap().insert::<DistributeRoots>(false).unwrap();
     assert!(tuned(&pins).is_err());
-    pins.variants.insert(1, RuleConstraints::one::<ExpansionPool>(ExpansionPolicy::Frontier(1)));
+    pins.variants.insert(1, RuleConstraints::one::<ExpansionPool>(ExpansionPolicy::ResumePasses(1)));
     assert!(tuned(&pins).is_err());
     pins.variants.clear();
     pins.ratios.insert("E".into(), 8);

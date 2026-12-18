@@ -203,8 +203,8 @@ fn parallel_case(edges: &[(i32,i32)], seeds: &[(i32,)]) -> Case {
     let mut source: cq_datalog::source::Program = syn::parse_str(&case.plans.source).unwrap();
     source.declared_evidence.as_mut().unwrap().document = std::sync::Arc::new(case.evidence.clone());
     let strata = cq_datalog_stratify::compile(&source).unwrap();
-    let incremental = cq_datalog_incremental::compile(&strata).unwrap();
-    let storage = cq_datalog_storage::compile(&incremental).unwrap();
+    let seminaive = cq_datalog_seminaive::compile(&strata).unwrap();
+    let storage = cq_datalog_storage::compile(&seminaive).unwrap();
     let storage = cq_datalog_partition::compile_storage_with(&storage, quote::quote!(layouts(sharded))).unwrap();
     let round = cq_datalog_fork::compile(&storage).unwrap();
     let parallel = cq_datalog_partition::compile_sharded_with(&round, quote::quote!(threshold=0, grain=1)).unwrap();

@@ -12,9 +12,10 @@ use std::collections::BTreeMap;
 pub enum ExecutionModel { Pull, Push }
 
 /// The producer has exactly one expansion protocol, not three independent flags.
+/// `ResumePasses(n)`: n launches of one dispatch, each resuming the expansions the previous one saved.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub enum ExpansionPolicy { Private, Shared, Frontier(u32) }
+pub enum ExpansionPolicy { Private, Shared, ResumePasses(u32) }
 
 use super::schedule::{RuleConstraints, packages::QueryExecution};
 
@@ -28,7 +29,7 @@ fn matching<'a>(input: &'a PlannerInput, mut includes: impl FnMut(&Origin) -> bo
 
 impl CodegenPlan {
     /// Transform a family of full queues. No key or view hole is an
-    /// Incremental variant. Queue transformations compose in program order.
+    /// Seminaive variant. Queue transformations compose in program order.
     pub fn on_rules(
         &mut self,
         env: &PlanningContext<'_, '_>,
@@ -59,7 +60,7 @@ pub struct PlanConstraints {
     pub host_rates: Option<HostRates>,
     #[serde(default)]
     pub variants: BTreeMap<usize, RuleConstraints>,
-    /// First reads of reorderable positive atoms, keyed by Incremental version.
+    /// First reads of reorderable positive atoms, keyed by Seminaive version.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub join_orders: BTreeMap<usize, Vec<usize>>,
     /// Equality with the complete input valuation, including partial reads.
@@ -123,7 +124,7 @@ impl PlanConstraints {
 }
 
 impl ExecutionModel {
-    /// Read the incumbent by Round hole, not by Incremental variant.
+    /// Read the incumbent by Round hole, not by Seminaive variant.
     pub fn recorded(program: &round::Program, at: usize) -> Result<Self> {
         match program.holes.get(at).ok_or_else(|| error("missing serial rule"))?.interface {
             round::HoleInterface::Push => Ok(Self::Push),
