@@ -47,7 +47,7 @@ mod tests {
             Reach(*x,*y) :- Edge(x,y);
             Reach(*x,*z) :- Reach(x,y), Edge(y,z);
             strata { component [Reach]; }
-            incremental { scheme seminaive_covering;
+            seminaive { scheme seminaive_covering;
                 driver DeltaFirst;
                 delta Reach = ReachChanges;
                 variant 0 seed { Reach(*x,*y) :- Edge(x,y); }

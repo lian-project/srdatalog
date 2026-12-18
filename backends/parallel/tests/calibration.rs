@@ -1,5 +1,5 @@
 #![cfg(feature = "planner-calibration")]
-//! PS-After under a relational schedule: there are no synchronous rounds,
+//! PS-After under an asynchronous schedule: there are no synchronous rounds,
 //! and a row still has an age, on the clock of the program's publications.
 use cq_storage::statistics::collection::{with_observer, Age, Observer, RelationRows, ScalarValue};
 use std::collections::BTreeMap;
@@ -21,7 +21,7 @@ impl Observer for Ages {
 
 /// Two mutually recursive relations over one chain: a row of either is
 /// derived from a delta row of the other.
-fn alternate(relational: bool, edges: &[(i32, i32)], seeds: &[(i32,)]) -> (Vec<(i32,)>, Vec<(i32,)>) {
+fn alternate(asynchronous: bool, edges: &[(i32, i32)], seeds: &[(i32,)]) -> (Vec<(i32,)>, Vec<(i32,)>) {
     macro_rules! run {
         ($($schedule:tt)*) => { cq_datalog::datalog! {
             pipeline {
@@ -41,18 +41,18 @@ fn alternate(relational: bool, edges: &[(i32, i32)], seeds: &[(i32,)]) -> (Vec<(
             Even(*y) :- Odd(x), Edge(x, y);
         } };
     }
-    let (even, odd) = if relational { run!(cq_datalog_schedule::schedule(relational),) } else { run!() };
+    let (even, odd) = if asynchronous { run!(cq_datalog_schedule::schedule(asynchronous),) } else { run!() };
     (even.into_iter().collect(), odd.into_iter().collect())
 }
 
 #[test]
-fn a_relational_schedule_gives_every_row_an_age_on_the_publication_clock() {
+fn an_asynchronous_schedule_gives_every_row_an_age_on_the_publication_clock() {
     let edges: Vec<(i32, i32)> = (0..40).map(|at| (at, at + 1)).collect();
     let seeds = [(0,)];
-    for (relational, threads) in [(false, 2), (true, 1), (true, 2), (true, 4)] {
+    for (asynchronous, threads) in [(false, 2), (true, 1), (true, 2), (true, 4)] {
         let seen = Arc::new(Ages::default());
         let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
-        let (mut even, mut odd) = pool.install(|| with_observer(seen.clone(), || alternate(relational, &edges, &seeds)));
+        let (mut even, mut odd) = pool.install(|| with_observer(seen.clone(), || alternate(asynchronous, &edges, &seeds)));
         even.sort_unstable();
         odd.sort_unstable();
         assert_eq!(even, (0..=40).step_by(2).map(|at| (at,)).collect::<Vec<_>>());
@@ -74,8 +74,8 @@ fn a_relational_schedule_gives_every_row_an_age_on_the_publication_clock() {
         // was not yet there to be met.
         for at in 0..40 {
             let (from, to) = (age[&at], age[&(at + 1)]);
-            assert!(from.published < to.published, "relational {relational}, {threads} threads: {at} {from:?} then {to:?}");
-            assert!(to.published > from.horizon, "relational {relational}, {threads} threads: {at} {from:?} met {to:?}");
+            assert!(from.published < to.published, "asynchronous {asynchronous}, {threads} threads: {at} {from:?} then {to:?}");
+            assert!(to.published > from.horizon, "asynchronous {asynchronous}, {threads} threads: {at} {from:?} met {to:?}");
         }
         // A row k is met by the rows published up to its horizon: none of
         // the rows derived after it, all of those before.

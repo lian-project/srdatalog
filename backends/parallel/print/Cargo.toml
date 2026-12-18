@@ -23,7 +23,7 @@ syn = { version = "2", features = ["full"] }
 cq-datalog-fork = { path = "../../../frontends/datalog/passes/fork" }
 cq-datalog-storage = { path = "../../../frontends/datalog/passes/storage" }
 cq-datalog-stratify = { path = "../../../frontends/datalog/passes/stratify" }
-cq-datalog-incremental = { path = "../../../frontends/datalog/passes/incremental" }
+cq-datalog-seminaive = { path = "../../../frontends/datalog/passes/seminaive" }
 cq-stage.workspace = true
 cq-planners-plan.workspace = true
 cq-index-policy.workspace = true

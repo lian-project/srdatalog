@@ -25,14 +25,14 @@ oracle_shared::oracle_programs!(
 );
 
 oracle_shared::oracle_programs!(
-    relational,
+    asynchronous,
     mini,
     ascent::ascent,
     oracle_shared::oracle_input,
     pipeline {
         fork = cq_datalog::passes::fork(timing = none;);
         storage_rewrites = [cq_datalog_parallel::shard_storage];
-        round = [cq_datalog_schedule::schedule(relational), cq_datalog_parallel::partition(threshold = 0, grain = 2)];
+        round = [cq_datalog_schedule::schedule(asynchronous), cq_datalog_parallel::partition(threshold = 0, grain = 2)];
         print = cq_datalog_parallel::print_rounds;
     }
 );
@@ -69,7 +69,7 @@ macro_rules! cases {
             oracle_shared::harness::Evaluate, oracle_shared::harness::Evaluate)] = &[
             $((stringify!($name), pushed::$name::mini,
                 oracle_mini_par::$name::mini, oracle_ascent::$name::oracle,
-                by_head::$name::mini, relational::$name::mini,
+                by_head::$name::mini, asynchronous::$name::mini,
                 sharded_layouts::$name::mini, runs::$name::mini)),*
         ];
     };
@@ -98,7 +98,7 @@ fn all_oracle_programs_match_pull_and_ascent_in_local_pools() {
             .build()
             .unwrap()
             .install(|| {
-                for &(name, push, pull, ascent, scheduled, relational, sharded_layouts, runs) in
+                for &(name, push, pull, ascent, scheduled, asynchronous, sharded_layouts, runs) in
                     CASES
                 {
                     let compare = |data: &oracle_shared::Data| {
@@ -106,7 +106,7 @@ fn all_oracle_programs_match_pull_and_ascent_in_local_pools() {
                         assert_eq!(pull(data).0, expected, "{name} pull/{threads}");
                         assert_eq!(push(data).0, expected, "{name} push/{threads}");
                         assert_eq!(scheduled(data).0, expected, "{name} by_head/{threads}");
-                        assert_eq!(relational(data).0, expected, "{name} relational/{threads}");
+                        assert_eq!(asynchronous(data).0, expected, "{name} asynchronous/{threads}");
                         assert_eq!(
                             sharded_layouts(data).0,
                             expected,

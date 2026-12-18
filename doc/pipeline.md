@@ -40,7 +40,7 @@ rule(Extend) {
 
 A **rule** is one source clause. A recursive rule can have several **versions** in semi-naive evaluation. In each version, one body atom reads the **delta** (new rows). A **join order** is the order in which positive atoms are first read. These are different decisions: a delta input need not be read first.
 
-An atom is named by its source relation. If a relation occurs more than once, `Path@1` names the occurrence at zero-based body clause 1. This is the same syntax as incremental advice. Physical index and generated view names are not part of this interface.
+An atom is named by its source relation. If a relation occurs more than once, `Path@1` names the occurrence at zero-based body clause 1. This is the same syntax as seminaive advice. Physical index and generated view names are not part of this interface.
 
 ### Stock schedule vocabulary
 
@@ -53,7 +53,7 @@ first-order `fn` graphs and `return`. Packages parse their own arguments.
 rule delta seed recursive original valuation join_order
 execution_model execution_costs pull push
 grain_size sequential_threshold chunks_per_worker
-size_ratio recursion sweep rounds shared private expansion_pool frontier_passes
+size_ratio recursion sweep rounds shared private expansion_pool resume_passes
 split_levels factor_root distribute_roots reserve_previous_output
 ```
 
@@ -69,7 +69,7 @@ split_levels factor_root distribute_roots reserve_previous_output
 | `execution_model(push);`, `execution_model(pull);` | Serial CPU: produce rows for a consumer, or let an iterator request rows. |
 | `grain_size(8);`, `sequential_threshold(32);`, `chunks_per_worker(3);` | Parallel CPU: minimum partition size, cutoff below which a scan is sequential, and desired chunks per worker. |
 | `size_ratio(Path, 4);` | GPU: size ratio for merging sorted runs of one relation. |
-| `expansion_pool(private);`, `expansion_pool(shared);`, `frontier_passes(3);` | GPU: use private or shared expansion buffers, or resume the frontier over several passes. |
+| `expansion_pool(private);`, `expansion_pool(shared);`, `resume_passes(3);` | GPU: use private or shared expansion buffers, or resume unfinished expansions over several passes. |
 | `factor_root(true);`, `split_levels(true);` | GPU: factor a common root, or split expansion work across the grid. |
 | `distribute_roots(true);`, `reserve_previous_output(true);` | GPU: distribute root work, or reserve output space using the previous round's size. |
 | `recursion(rounds);`, `recursion(sweep);` | GPU: use ordinary rounds or request a sweep where legal. |
@@ -77,6 +77,14 @@ split_levels factor_root distribute_roots reserve_previous_output
 Scopes intersect. At the root, a rule constraint applies to every version. `size_ratio` and `recursion` are global. Equal constraints agree; conflicting constraints, ambiguous occurrences and empty selections fail. A proposal satisfying the constraint can be used directly. Otherwise the planner reuses a matching input valuation or constructs a checked whole-atom valuation from the requested permutation. It prices shared indexes again and submits the result to production compilation. Missing, repeated, ineligible or unimplementable occurrences reject. A shortlist is not the definition of legality. See the [formal semantics](formal/CONFORMANCE.md#15-implementation-constraints-and-finite-search).
 
 Terminology follows [Soufflé rule scheduling](https://souffle-lang.github.io/handtuning), [database execution models](https://15445.courses.cs.cmu.edu/fall2025/notes/13-queryexecution1.pdf) and [compiler passes and analyses](https://mlir.llvm.org/docs/PassManagement). The syntax is SRDatalog's, not a parser for those systems.
+
+| Name | Read it as |
+| --- | --- |
+| `seminaive` pass, `DL-Seminaive` | Semi-naive evaluation: one delta-rule version per changing body occurrence (Bancilhon 1986). It is not incremental view maintenance; the engine is insert-only. |
+| `schedule(asynchronous)` | Asynchronous (chaotic) fixpoint iteration: a relation's new rows are released to their readers without a global step barrier (Cousot and Cousot 1977). `synchronous` progress is the barrier-per-step alternative. |
+| `schedule(whole)`, `schedule(by_head)`, `schedule(per_hole)` | Wave grouping only: one wave per nonempty phase, per head relation, or per rule version. Grouping is independent of progress. |
+| `resume_passes(n)` | Multi-pass work list on the GPU: `n` launches of one dispatch, each resuming the expansions the previous launch saved. |
+| canonical layout, `canonical(ordered)` | The primary index of a relation: the one layout that stores it and owns duplicate elimination on admission. `canonical(ordered)` gives that index the column order of a read layout so one ordered index serves both; it does not sort rows. |
 
 ### Named choices and replay
 
@@ -410,7 +418,7 @@ in a provider, validate each offered implementation and price it. Use
 The [policy API](../planning/schedule/src/policy.rs) interprets two
 different orders. `Alternatives::new` starts a nonempty family. `extend`
 appends competitors. `bind` evaluates a continuation for each candidate
-in order, so e.g. choosing a frontier changes the legal root placements.
+in order, so e.g. choosing resume passes changes the legal root placements.
 `pin(Some(x))` replaces the family with one candidate; the provider must
 still establish legality. `try_select` keeps the incumbent unless both
 quotes are known and the new one is strictly lower. A failed check is
@@ -898,7 +906,7 @@ fn(tokens) {
     src <- surface_if_let(tokens);
     s <- stratify(src);
     v <- specialize(s);
-    i <- incremental[driver(delta_first);](v);
+    i <- seminaive[driver(delta_first);](v);
     storage_plan <- storage(i);
     rounds <- fork(storage_plan);
     local <- rule::physical[L1003_reg_def_use_def_used, delta(r_reg_def_use_def_used),
@@ -1044,7 +1052,7 @@ elapsed time; in a real workload a cheaper probe may justify another index.
 ```text
 fn(q) {
     s <- stratify(q);
-    i <- incremental(s);
+    i <- seminaive(s);
     l <- storage[routes = [
         0 => pipeline { plan = app::forward; },
         1 => pipeline { plan = app::backward; }
@@ -1085,7 +1093,7 @@ and updates on fresh rows.
 fn(src) {
     s <- stratify(src);
     v <- views::select[filters](s);
-    i <- incremental(v);
+    i <- seminaive(v);
     l <- storage(i);
     r <- fork(l);
     return r;
@@ -1139,7 +1147,7 @@ fn(tokens) {
     src <- surface_if_let(tokens);
     strata <- stratify(src);
     views <- specialize(strata);
-    versions <- incremental[driver(delta_first);](views);
+    versions <- seminaive[driver(delta_first);](views);
     layouts <- storage(versions);
     keyed <- hasher[keyed](layouts);
     r <- fork(keyed);
@@ -1159,7 +1167,7 @@ With `--source` the default result is **Round IR**. `--emit rust` expects a grap
 
 | Compiler package | What can be scheduled | Where the checks live |
 | --- | --- | --- |
-| [Datalog](../planning/planners/datalog/src/datalog.rs) | Surface `if let`, stratification including shared filters, invariant hoisting, specialization, incremental drivers, per-version orders, smallest inputs, admission, factored roots, fan-back, invariant bridges, Storage and Fork | The pass parses `[...]` using the production grammar. Storage and Fork must agree on routes. |
+| [Datalog](../planning/planners/datalog/src/datalog.rs) | Surface `if let`, stratification including shared filters, invariant hoisting, specialization, seminaive drivers, per-version orders, smallest inputs, admission, factored roots, fan-back, invariant bridges, Storage and Fork | The pass parses `[...]` using the production grammar. Storage and Fork must agree on routes. |
 | [Execution](../planning/planners/datalog/src/execution.rs) | Canonical layout, hash provider, sharded storage, waves, progress, scan policy, partition, device storage and binding | These are the same checked functions used by the macros. Partition returns a sharded program, not Round. Choose that endpoint in Rust. |
 | [Rule focus](../planning/planners/datalog/src/focus.rs) | Open one host rule version, run a [MiniLinq subgraph](#scheduling-minilinq-inside-a-rule), reassemble the checked Round | The child must preserve Physical and its consumer obligations. |
 | [Filtered views](../planning/planners/datalog/src/views.rs) | Materialize individual occurrences or keep their filters inline | The specialization pass re-derives the requested substitutions, residual predicates and exact source erasure. |
@@ -1211,7 +1219,7 @@ fn(tokens) {
     src <- surface_if_let(tokens);
     s <- stratify(src);
     v <- views::select[filters](s);
-    i <- incremental[driver(delta_first);](v);
+    i <- seminaive[driver(delta_first);](v);
     l <- storage(i);
     r <- fork(l);
     return r;
@@ -1304,7 +1312,7 @@ fn(tokens) {
     src <- surface_if_let(tokens);
     s <- stratify(src);
     v <- specialize(s);
-    i <- incremental[driver(delta_first);](v);
+    i <- seminaive[driver(delta_first);](v);
     l <- storage(i);
     shards <- shard_storage[layouts(sharded)](l);
     r <- fork(shards);
@@ -1322,7 +1330,7 @@ fn(tokens) {
     src <- surface_if_let(tokens);
     s <- stratify(src);
     v <- specialize(s);
-    i <- incremental[driver(delta_first);](v);
+    i <- seminaive[driver(delta_first);](v);
     l <- storage(i);
     ordered <- canonical[ordered](l);
     device <- device_storage[ratio(8)](ordered);
@@ -1482,7 +1490,7 @@ fn main() {
     let edges = [(1_i32, 2_i32), (2, 3), (3, 4)];
     let paths: BTreeSet<_> = cq_datalog::datalog! {
         pipeline {
-            incremental = ::cq_datalog::passes::incremental(
+            seminaive = ::cq_datalog::passes::seminaive(
                 plan(Extend, order(Path@0, Path@1));
                 plan(Extend, delta(Path@1), order(Path@1, Path@0));
             );
@@ -1498,7 +1506,7 @@ fn main() {
 }
 ```
 
-Replace the entire block with `pipeline {}` for defaults. For this rule, `incremental = ::cq_datalog::passes::incremental(driver(delta_first););` is the shorter way to prioritize the changing occurrence in both variants. Neither choice removes a variant.
+Replace the entire block with `pipeline {}` for defaults. For this rule, `seminaive = ::cq_datalog::passes::seminaive(driver(delta_first););` is the shorter way to prioritize the changing occurrence in both variants. Neither choice removes a variant.
 
 ## Syntax and resolution
 
@@ -1516,7 +1524,7 @@ Call       ::= RustPath ('(' Tokens ')')?
 Terminal   ::= RustPath '=>' ('pull' | 'push' | 'batch')
 ```
 
-Use paths **without** `!`. Each pass parses its own argument tokens. In `incremental(driver(delta_first););` the inner `;` ends a driver directive and the outer `;` ends the phase assignment. Unknown and repeated fields are errors. Field order does not schedule passes; **the phase order below is fixed**. Within each list the written order matters. An assignment replaces its default, not appends to it. For example `surface = [];` disables the default `if let` expansion.
+Use paths **without** `!`. Each pass parses its own argument tokens. In `seminaive(driver(delta_first););` the inner `;` ends a driver directive and the outer `;` ends the phase assignment. Unknown and repeated fields are errors. Field order does not schedule passes; **the phase order below is fixed**. Within each list the written order matters. An assignment replaces its default, not appends to it. For example `surface = [];` disables the default `if let` expansion.
 
 ### Outer pipeline: the recursive program
 
@@ -1527,7 +1535,7 @@ These are the [Datalog phases](../frontends/datalog/facade/configuration/src/lib
 | `surface[]` | `[surface_if_let]` | Expand source syntax before checking the rules. |
 | `stratify` | `stratify` | Group dependencies and check that negation reads completed relations. Generated formulas also check the source hash here. |
 | `specialize` | `specialize` | Turn constant and repeated-variable restrictions into filtered views. |
-| `incremental` | `incremental` | Construct seed and delta variants, apply driver and rule advice. |
+| `seminaive` | `seminaive` | Construct seed and delta variants, apply driver and rule advice. |
 | `storage` | `storage` | Bind full and delta layouts, lookup demands and canonical admission owners. |
 | `storage_rewrites[]` | `[]` | Refine storage, e.g. keyed hashing, sharding or device storage. |
 | `fork` | `fork` | Create one embedded conjunctive query (CQ) and continuation per evaluation site, called a *hole*. Record dependencies and schedule. |
@@ -1569,7 +1577,7 @@ For the example above, the same right-delta computation has several different ad
 | `Extend` or `1` in `plan(...)` | Source rule, by label or zero-based rule ordinal. |
 | `Path@1` | The positive atom at zero-based body clause 1, before reordering. Use `@` to disambiguate repeated relations. |
 | `delta(Path@1)` | Restrict advice to the version driven by that occurrence. A version-specific plan replaces the rule-wide plan for that version. |
-| `2` in `routes` or `.tuning.variants["2"]` | Incremental variant: `0` is `Init`, `1` is left-delta, `2` is right-delta. These numbers belong to this compilation. |
+| `2` in `routes` or `.tuning.variants["2"]` | Seminaive variant: `0` is `Init`, `1` is left-delta, `2` is right-delta. These numbers belong to this compilation. |
 | `step 1` in a component's schedule policy | Second step in that component, excluding seeds. Not a global variant number. |
 
 Do not use a report's hole position as a variant ID. Frozen negation keys and view maintenance also have holes. Inspect the actual mapping and generated program with:
@@ -1581,7 +1589,7 @@ jq -r '.pipeline' formulas/reach.json
 
 ### Rule and read controls
 
-These directives go **inside** `::cq_datalog::passes::incremental(...)`. The [parser](../frontends/datalog/passes/incremental/src/advice.rs) also reads the `plan(...)` statements emitted by `cq-cost advise`.
+These directives go **inside** `::cq_datalog::passes::seminaive(...)`. The [parser](../frontends/datalog/passes/seminaive/src/advice.rs) also reads the `plan(...)` statements emitted by `cq-cost advise`.
 
 - `driver(written_order);` is the default upstream permutation. `driver(delta_first);` prioritizes the delta. This does not disable the nested CQ planner.
 - `plan(Extend, order(Path@1, Path@0));` prioritizes the listed occurrences. Unnamed positive atoms retain written priority. The compiler still checks bindings, dependencies and legality.
@@ -1633,7 +1641,7 @@ pipeline {
 ```
 
 - `shard_storage` shards canonical admission layouts. `layouts(sharded)` includes keyed derived layouts; `layouts(runs)` selects sorted runs instead. For keyed hashing, place `::cq_datalog_hasher::hasher(keyed)` before sharding. Sorted runs do not accept that hasher.
-- Put `::cq_datalog_schedule::schedule(by_head)` before `scan_policy` to group evaluations by head. Alternatives include `whole`, `per_hole` and explicit `strata(0 { seed [0] step [0] [1] })`. The latter describes component 0 with one seed and two steps. Use `relational` only with a supporting backend; it replaces the global step barrier with consistent per-relation reads. See [schedule syntax](../frontends/datalog/passes/optimizations/src/schedule/mod.rs).
+- Put `::cq_datalog_schedule::schedule(by_head)` before `scan_policy` to group evaluations by head. Alternatives include `whole`, `per_hole` and explicit `strata(0 { seed [0] step [0] [1] })`. The latter describes component 0 with one seed and two steps. Use `asynchronous` only with a supporting backend; it replaces the global step barrier with consistent per-relation reads. See [schedule syntax](../frontends/datalog/passes/optimizations/src/schedule/mod.rs).
 - `scan_policy` changes a partitionable root scan, not admission or wave membership. `grain` is the minimum chunk size; `inline_below` avoids chunking short scans. With length `n`, pool width `w` and budget `b`, the chunk size is `max(grain, floor(n / (b * w)))`. `per_worker` is a target, not a hard task limit. [Parallel details](../backends/parallel/src/lib.rs).
 - GPU execution requires matched device storage, CQ bindings, decomposition, grading, a batch terminal, Round binding and a device printer. Changing only `print` is insufficient. See the [whole GPU pipeline](../backends/gpu/README.md#whole-program-gpu-datalog) and [device planner](../planning/planners/cost/src/cost/formula/device.rs).
 
@@ -1678,7 +1686,7 @@ For [manual tuning](../README.md#tune-one-decision-and-compare), edit `--save-sc
 | `variants["2"].delivery` | Serial CPU: `"pull"` or `"push"`. |
 | `host_rates` | Serial CPU: `pull` and `push` each have nonnegative integer `startup` and `per_work` costs in comparable units. |
 | `variants["2"].grain`, `.inline_below`, `.chunks` | Parallel CPU: positive grain, inline cutoff and per-worker budget for a variant that owns a scan. |
-| `variants["2"].pool` | GPU: `"private"`, `"shared"` or `{"frontier":3}`. A frontier needs at least two passes and spread roots. |
+| `variants["2"].pool` | GPU: `"private"`, `"shared"` or `{"resume_passes":3}`. `resume_passes` needs at least two passes and spread roots. |
 | `variants["2"].factor`, `.split`, `.spread`, `.reserve_previous` | GPU booleans: factor an eligible root, split edge expansions, distribute roots, reserve from the preceding publication. A seed has no previous publication. |
 | `ratios` | GPU: maintenance ratios by independent derived relation, e.g. `{"Path":4}`. Minimum `2`. |
 | `sweep` | GPU: `false` keeps rounds; `true` requests a sweep where legal. Omission leaves strategy selection to the planner. |
@@ -1708,6 +1716,6 @@ There are three separate evaluations. A cost is not a query result, and executin
 
 1. **Selection.** In the [typed route API](https://github.com/lian-project/mini-linq/blob/d15b7f76d9809c448a9367f0784f6d5693520349/compiler/cq-stage/src/route.rs), `Route<A,B,O>` describes a path from language `A` to `B` preserving observation `O` (what the caller can distinguish). `id` is empty. `then` requires a matching intermediate language and the same observation. `Choice::or` takes the challenger only if both prices are known and the challenger is strictly cheaper. A tie or unknown keeps the first. For independent routes `Choice::then` adds prices; missing prices or overflow give an unknown price. Shared index builds must be priced jointly. This is not a global runtime optimality guarantee.
 2. **Compilation.** Resolve the named fields against defaults to obtain an ordered queue. For a pass `f` with arguments `a`, compilation of `f(a); rest` on program `x` first checks and transforms `x` to `y`, then compiles `rest` on `y`. Rejection stops that path. A rewrite additionally checks correspondence in the same language. A terminal emits Rust instead of continuing. Fork records nested queues, so the outer printer can expand each hole under its own context. See [ST-Entry and ST-Next](https://github.com/lian-project/mini-linq/blob/d15b7f76d9809c448a9367f0784f6d5693520349/doc/formal/composition.tex).
-3. **Execution.** In synchronous rounds, all evaluations read the committed snapshot. For each head, the next delta is the **set** of produced rows minus rows already committed. Publication adds the delta to the committed set. Waves may change overlap, not what a reader sees. Stop when all deltas are empty. For example, finding `(1,4)` through both `(1,2)` and `(1,3)` still admits it once. This permits duplicates before set admission, not at a consumer that counts them. See [DL-WaveCommute and the relational progress rules](formal/datalog.tex).
+3. **Execution.** In synchronous rounds, all evaluations read the committed snapshot. For each head, the next delta is the **set** of produced rows minus rows already committed. Publication adds the delta to the committed set. Waves may change overlap, not what a reader sees. Stop when all deltas are empty. For example, finding `(1,4)` through both `(1,2)` and `(1,3)` still admits it once. This permits duplicates before set admission, not at a consumer that counts them. See [DL-WaveCommute and the asynchronous progress rules](formal/datalog.tex).
 
 **Trust boundary.** The named syntax is not a statically typed language of arbitrary optimizers. A pass path is a Rust macro name and its arguments are opaque until that pass reads them. Typed routes check declared endpoints, not the truth of a macro's semantic claims. Preservation by composition assumes each accepted pass preserves the required observation, providers obey their contracts and embedded Rust is pure and total. Compilation can reject a route, and unbounded recursive value generation can diverge. Neither a successful parse nor a low estimated cost proves otherwise.

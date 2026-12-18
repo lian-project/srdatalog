@@ -1,7 +1,7 @@
 //! The bodies of the default Datalog passes. The `cq_datalog::passes` proc
 //! macros and [`crate::compile_round`] both call these, so each pass has one
 //! body whether it runs through macro expansion or in process.
-use cq_lang_datalog_incremental as incremental;
+use cq_lang_datalog_seminaive as seminaive;
 use cq_lang_datalog_source as source;
 use cq_lang_datalog_strata as strata;
 use proc_macro2::TokenStream;
@@ -44,19 +44,19 @@ pub fn invariant_arguments(input: ParseStream<'_>) -> syn::Result<bool> {
     Ok(enabled)
 }
 
-pub struct IncrementalArguments {
+pub struct SeminaiveArguments {
     pub hoist: bool,
     /// `factor_roots;` or `factor_roots(fan_back);` applies to all eligible variants.
     pub factor: bool,
     pub fan_back: bool,
     /// Nonempty for `factor_roots(3, 5);` or `factor_roots(fan_back, 3, 5);`.
-    /// Indices are zero-based positions in the compiled Incremental variant list.
+    /// Indices are zero-based positions in the compiled Seminaive variant list.
     pub factor_variants: std::collections::BTreeMap<usize, proc_macro2::Span>,
-    pub driver: cq_datalog_incremental::DriverPolicy,
-    pub plans: Vec<cq_datalog_incremental::RulePlan>,
+    pub driver: cq_datalog_seminaive::DriverPolicy,
+    pub plans: Vec<cq_datalog_seminaive::RulePlan>,
 }
 
-pub fn incremental_arguments(input: ParseStream<'_>) -> syn::Result<IncrementalArguments> {
+pub fn seminaive_arguments(input: ParseStream<'_>) -> syn::Result<SeminaiveArguments> {
     let mut hoist = false;
     let mut factor = false;
     let mut fan_back = false;
@@ -108,8 +108,8 @@ pub fn incremental_arguments(input: ParseStream<'_>) -> syn::Result<IncrementalA
             syn::parenthesized!(argument in input);
             let name: syn::Ident = argument.parse()?;
             let policy = match name.to_string().as_str() {
-                "written_order" => cq_datalog_incremental::DriverPolicy::WrittenOrder,
-                "delta_first" => cq_datalog_incremental::DriverPolicy::DeltaFirst,
+                "written_order" => cq_datalog_seminaive::DriverPolicy::WrittenOrder,
+                "delta_first" => cq_datalog_seminaive::DriverPolicy::DeltaFirst,
                 _ => {
                     return Err(syn::Error::new_spanned(
                         name,
@@ -127,7 +127,7 @@ pub fn incremental_arguments(input: ParseStream<'_>) -> syn::Result<IncrementalA
             input.parse::<kw::plan>()?;
             let argument;
             syn::parenthesized!(argument in input);
-            plans.push(argument.parse::<cq_datalog_incremental::RulePlan>()?);
+            plans.push(argument.parse::<cq_datalog_seminaive::RulePlan>()?);
         } else {
             return Err(
                 input.error("expected hoist_invariants;, factor_roots; or factor_roots(..);, driver(delta_first); or plan(..);")
@@ -135,7 +135,7 @@ pub fn incremental_arguments(input: ParseStream<'_>) -> syn::Result<IncrementalA
         }
         input.parse::<Token![;]>()?;
     }
-    Ok(IncrementalArguments {
+    Ok(SeminaiveArguments {
         hoist,
         factor,
         fan_back,
@@ -145,11 +145,11 @@ pub fn incremental_arguments(input: ParseStream<'_>) -> syn::Result<IncrementalA
     })
 }
 
-/// The `driver(..); plan(..);…` incremental packet that [`incremental_arguments`] reads back.
-pub fn incremental_packet(driver: cq_datalog_incremental::DriverPolicy, plans: &[cq_datalog_incremental::RulePlan]) -> TokenStream {
+/// The `driver(..); plan(..);…` seminaive packet that [`seminaive_arguments`] reads back.
+pub fn seminaive_packet(driver: cq_datalog_seminaive::DriverPolicy, plans: &[cq_datalog_seminaive::RulePlan]) -> TokenStream {
     let driver = match driver {
-        cq_datalog_incremental::DriverPolicy::WrittenOrder => quote::quote!(written_order),
-        cq_datalog_incremental::DriverPolicy::DeltaFirst => quote::quote!(delta_first),
+        cq_datalog_seminaive::DriverPolicy::WrittenOrder => quote::quote!(written_order),
+        cq_datalog_seminaive::DriverPolicy::DeltaFirst => quote::quote!(delta_first),
     };
     quote::quote!(driver(#driver); #(plan(#plans);)*)
 }
@@ -428,7 +428,7 @@ pub fn replay_specialization(recorded: &strata::Program) -> syn::Result<(source:
     use quote::quote;
     let before = strata::views::erase(recorded)?;
     if !before.source.invariants.is_empty() {
-        // Incremental hoists AFTER the specialize packet. It either rebuilds
+        // Seminaive hoists AFTER the specialize packet. It either rebuilds
         // the stock views in helper coordinates, or hoists an inline program
         // unchanged. A post-hoist selection cannot be sent in old coordinates.
         let authored = strata::invariants::erase(&before)?;
@@ -488,25 +488,25 @@ pub fn hoist_invariants(source: &strata::Program) -> syn::Result<strata::Program
 }
 
 /// Strata → explicit covering variants and delta declarations.
-pub fn incremental(source: &strata::Program, arguments: TokenStream) -> syn::Result<incremental::Program> {
+pub fn seminaive(source: &strata::Program, arguments: TokenStream) -> syn::Result<seminaive::Program> {
     use syn::parse::Parser;
-    let arguments = incremental_arguments.parse2(arguments)?;
+    let arguments = seminaive_arguments.parse2(arguments)?;
     let hoist = arguments.hoist || cfg!(feature = "hoist-invariants");
     let mut program = if hoist && source.source.invariants.is_empty() {
         let source = hoist_invariants(source)?;
-        cq_datalog_incremental::compile_with_advice(&source, arguments.driver, &arguments.plans)?
+        cq_datalog_seminaive::compile_with_advice(&source, arguments.driver, &arguments.plans)?
     } else {
-        cq_datalog_incremental::compile_with_advice(source, arguments.driver, &arguments.plans)?
+        cq_datalog_seminaive::compile_with_advice(source, arguments.driver, &arguments.plans)?
     };
     if arguments.factor {
         if arguments.factor_variants.is_empty() {
-            incremental::factor_roots(&mut program, arguments.fan_back);
+            seminaive::factor_roots(&mut program, arguments.fan_back);
         } else {
             for (index, span) in arguments.factor_variants {
                 let variant = program.variants.get_mut(index).ok_or_else(|| {
                     syn::Error::new(span, format!("unknown factor_roots variant {index}"))
                 })?;
-                if !incremental::factor_root(variant, &program.strata, arguments.fan_back) {
+                if !seminaive::factor_root(variant, &program.strata, arguments.fan_back) {
                     return Err(syn::Error::new(
                         span,
                         format!("ineligible factor_roots variant {index}"),
@@ -525,7 +525,7 @@ pub fn incremental(source: &strata::Program, arguments: TokenStream) -> syn::Res
                         .map_or_else(String::new, ToString::to_string);
                     let _ = writeln!(
                         file,
-                        "incremental\trule={}{label}\tdelta={:?}\tfanback={}\torder={:?}\t{}",
+                        "seminaive\trule={}{label}\tdelta={:?}\tfanback={}\torder={:?}\t{}",
                         variant.rule,
                         variant.delta,
                         variant.fanback,
@@ -660,7 +660,7 @@ mod tests {
     }
 
     #[test]
-    fn factor_roots_selects_incremental_variants_and_scopes_fan_back() {
+    fn factor_roots_selects_seminaive_variants_and_scopes_fan_back() {
         let source: source::Program = syn::parse_quote! {
             struct Dispatch;
             relation Seed(h:i32,v:i32) = (seed);
@@ -675,8 +675,8 @@ mod tests {
         };
         let strata = cq_datalog_stratify::compile(&source).unwrap();
         let flags = |arguments| {
-            let program = incremental(&strata, arguments).unwrap();
-            cq_datalog_incremental::check(&program.strata, &program).unwrap();
+            let program = seminaive(&strata, arguments).unwrap();
+            cq_datalog_seminaive::check(&program.strata, &program).unwrap();
             program.variants.iter().map(|v| (v.factor, v.fanback)).collect::<Vec<_>>()
         };
         let plain = (false, false);
@@ -695,11 +695,11 @@ mod tests {
             (quote!(factor_roots(0);), "ineligible"),
             (quote!(factor_roots(1, 2);), "ineligible"),
         ] {
-            let error = incremental(&strata, arguments).unwrap_err();
+            let error = seminaive(&strata, arguments).unwrap_err();
             assert!(error.to_string().contains(reason), "{error}");
         }
         for arguments in [quote!(factor_roots();), quote!(factor_roots(fan_back,);), quote!(factor_roots(1, fan_back);)] {
-            assert!(incremental(&strata, arguments).is_err());
+            assert!(seminaive(&strata, arguments).is_err());
         }
     }
 }

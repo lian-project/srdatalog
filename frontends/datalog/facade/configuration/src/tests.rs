@@ -17,7 +17,7 @@ fn defaults_include_surface_and_every_checked_stage() {
             "surface_if_let",
             "stratify",
             "specialize",
-            "incremental",
+            "seminaive",
             "storage",
             "fork",
             "print_rounds"
@@ -49,7 +49,7 @@ fn named_phases_preserve_order_and_opaque_arguments() {
     let config: DatalogConfiguration = syn::parse_quote! { pipeline {
         surface = [sugar(opaque(tokens)), sugar_two];
         stratify = components(one);
-        incremental = variants(two);
+        seminaive = variants(two);
         storage = stores(three);
         storage_rewrites = [rewrite_a(four), rewrite_b];
         fork = holes(five;);

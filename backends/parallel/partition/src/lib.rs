@@ -15,7 +15,7 @@ mod sharded;
 pub use sharded::*;
 
 /// A task's minimum chunk size and inline cutoff. The public address is
-/// Incremental's variant, not a hole number (Fork can add key/view holes).
+/// Seminaive's variant, not a hole number (Fork can add key/view holes).
 pub struct ScanPolicy {
     pub variant: usize,
     pub grain: usize,

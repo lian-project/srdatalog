@@ -29,7 +29,7 @@ fn rename(tokens: TokenStream, names: &BTreeMap<String, TokenStream>) -> TokenSt
         .collect()
 }
 
-/// Formal rule P-DL-Relational:
+/// Formal rule P-DL-Asynchronous:
 /// Ordered reader cuts and exclusive publication realize tiled member batches.
 pub(super) fn step_loop(
     program: &cq_datalog_partition::ShardedProgram,
@@ -38,7 +38,7 @@ pub(super) fn step_loop(
     stratum: &Stratum,
     default: TokenStream,
 ) -> syn::Result<TokenStream> {
-    if program.round.schedule.progress != round::schedule::RELATIONAL || stratum.steps.is_empty() {
+    if program.round.schedule.progress != round::schedule::ASYNCHRONOUS || stratum.steps.is_empty() {
         return Ok(default);
     }
     let context = &program.round.context;
@@ -164,7 +164,7 @@ pub(super) fn step_loop(
             }
             let lock = &locks[m];
             let guard = format_ident!("__cq_rel_guard_{m}", span = Span::mixed_site());
-            bindings.push(quote!(let #guard = #lock.try_read().expect("P-DL-Relational: scheduler isolation");));
+            bindings.push(quote!(let #guard = #lock.try_read().expect("P-DL-Asynchronous: scheduler isolation");));
             for (k, host) in hosts[m].iter().enumerate() {
                 let field = syn::Index::from(k);
                 let ro = format_ident!("__cq_rel_ro_{}", host, span = Span::mixed_site());
@@ -196,7 +196,7 @@ pub(super) fn step_loop(
             let __cq_rel_chunks = #candidates;
             let __cq_rel_produced = __cq_rel_chunks.iter().any(|chunk| !chunk.is_empty());
             if __cq_rel_produced { #admit.lock().unwrap().extend(__cq_rel_chunks); }
-            ::cq_datalog_parallel_runtime::relational::Completion::Hole {
+            ::cq_datalog_parallel_runtime::asynchronous::Completion::Hole {
                 produced: if __cq_rel_produced { ::std::vec![#head] } else { ::std::vec::Vec::new() },
             }
         }));
@@ -255,7 +255,7 @@ pub(super) fn step_loop(
             });
         quote!(#m => {
             // Commits exclude every reader, so the write guard is uncontended.
-            let mut __cq_rel_write_guard = #lock.try_write().expect("P-DL-Relational: scheduler isolation");
+            let mut __cq_rel_write_guard = #lock.try_write().expect("P-DL-Asynchronous: scheduler isolation");
             // Reborrow the tuple once so Rust can split its disjoint fields.
             let __cq_rel_write = &mut *__cq_rel_write_guard;
             #[allow(unused_mut, unused_variables)]
@@ -267,18 +267,18 @@ pub(super) fn step_loop(
                 #(#views)*
                 #publication
             }
-            ::cq_datalog_parallel_runtime::relational::Completion::Commit { fresh }
+            ::cq_datalog_parallel_runtime::asynchronous::Completion::Commit { fresh }
         })
     });
     let action = quote!(match action {
-        ::cq_datalog_parallel_runtime::relational::Action::Hole { hole, .. } => match hole { #(#hole_arms,)* _ => unreachable!("checked hole index") },
-        ::cq_datalog_parallel_runtime::relational::Action::Commit { member } => match member { #(#commit_arms,)* _ => unreachable!("checked member index") },
+        ::cq_datalog_parallel_runtime::asynchronous::Action::Hole { hole, .. } => match hole { #(#hole_arms,)* _ => unreachable!("checked hole index") },
+        ::cq_datalog_parallel_runtime::asynchronous::Action::Commit { member } => match member { #(#commit_arms,)* _ => unreachable!("checked member index") },
     });
     Ok(quote!(if ::rayon::current_num_threads() > 1 {
         let __cq_rel_initial = [#(#initial,)*];
         #(#declarations)*
-        let mut __cq_rel_scheduler = ::cq_datalog_parallel_runtime::relational::RelationalScheduler::new(::std::vec![#(#hole_reads,)*], &__cq_rel_initial);
-        ::cq_datalog_parallel_runtime::relational::drive(&mut __cq_rel_scheduler, &|action| #action);
+        let mut __cq_rel_scheduler = ::cq_datalog_parallel_runtime::asynchronous::AsynchronousScheduler::new(::std::vec![#(#hole_reads,)*], &__cq_rel_initial);
+        ::cq_datalog_parallel_runtime::asynchronous::drive(&mut __cq_rel_scheduler, &|action| #action);
     } else { #default }))
 }
 

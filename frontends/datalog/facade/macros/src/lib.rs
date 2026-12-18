@@ -254,22 +254,22 @@ pub fn specialize(input: TokenStream) -> TokenStream {
     specialize_tokens(input.into()).into()
 }
 
-fn incremental_tokens(input: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
-    cq_stage::pass::<cq_lang_datalog_strata::Program, cq_lang_datalog_incremental::Program>(input, passes::incremental)
+fn seminaive_tokens(input: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
+    cq_stage::pass::<cq_lang_datalog_strata::Program, cq_lang_datalog_seminaive::Program>(input, passes::seminaive)
 }
 /// Strata → explicit covering variants and delta declarations.
 #[proc_macro]
-pub fn incremental(input: TokenStream) -> TokenStream {
-    incremental_tokens(input.into()).into()
+pub fn seminaive(input: TokenStream) -> TokenStream {
+    seminaive_tokens(input.into()).into()
 }
 
 fn storage_tokens(input: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
-    cq_stage::pass::<cq_lang_datalog_incremental::Program, cq_lang_datalog_storage::Program>(
+    cq_stage::pass::<cq_lang_datalog_seminaive::Program, cq_lang_datalog_storage::Program>(
         input,
         cq_datalog_storage::compile_with,
     )
 }
-/// Incremental → explicit storage and read bindings, serving the lookups of
+/// Seminaive → explicit storage and read bindings, serving the lookups of
 /// the holes Fork plans with the same `cq`/`lower`/`plan`/`terminals` arguments.
 #[proc_macro]
 pub fn storage(input: TokenStream) -> TokenStream {

@@ -16,7 +16,7 @@ cq-schedule = { path = "../../schedule" }
 cq-schedule-graph = { path = "../../schedule-graph" }
 cq-cost-model.workspace = true
 cq-datalog-configuration.workspace = true
-cq-datalog-incremental.workspace = true
+cq-datalog-seminaive.workspace = true
 cq-datalog-print-rounds.workspace = true
 cq-index-policy.workspace = true
 cq-physical-lowering.workspace = true

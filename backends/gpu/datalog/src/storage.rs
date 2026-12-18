@@ -203,7 +203,7 @@ impl Symbols {
     /// Resolve authored, unnumbered advice against the declaration table once.
     fn intern(&mut self, program: &Program) -> syn::Result<()> {
         if self.0.iter().any(|symbol| symbol.logical_type_id.is_none()) {
-            let mut declarations = program.incremental.strata.source.declarations.clone();
+            let mut declarations = program.seminaive.strata.source.declarations.clone();
             let mut advice: cq_syntax::RelationDecl = syn::parse_quote!(relation __cq_symbols(););
             for symbol in &self.0 {
                 let ty = &symbol.logical;
@@ -233,7 +233,7 @@ impl Symbols {
             }
             let ty = &symbol.logical;
             if !program
-                .incremental
+                .seminaive
                 .strata
                 .source
                 .declarations
@@ -418,7 +418,7 @@ fn default_layout(types: &[&Type], key: usize) -> (Provider, Hasher, LayoutProto
 fn empty_view(provider: &Type, ratio: usize, radix_bits: u32, merge_tile_rows: u32, block_threads: u32) -> Expr {
     syn::parse_quote!(<#provider>::empty(
         __cq_gpu_pool.clone(), <#provider>::derive_packing()?,
-        ::gpu_relational_runtime::RadixRunParams {
+        ::gpu_relational_runtime::RadixDirectoryRunParams {
             ratio: #ratio, radix_bits: #radix_bits,
             merge_tile_rows: #merge_tile_rows, block_threads: #block_threads
         }, __cq_gpu_active_bits)?)
@@ -437,14 +437,14 @@ fn device_state(provider: Type, input: InputSchema, ratio: usize) -> syn::Result
         .collect::<Vec<_>>();
     let word = word_type(types.iter().copied())?;
     let active_bits = active_bits(&types);
-    let state: Type = syn::parse_quote!(::gpu_relational_runtime::DeviceRadixRun<#word, u64, ()>);
+    let state: Type = syn::parse_quote!(::gpu_relational_runtime::RadixDirectoryRun<#word, u64, ()>);
     let radix_bits = 16u32;
     let (merge_tile_rows, block_threads, permutation_threads) = (32u32, 256u32, 256u32);
     Ok(DeviceState {
         token: Ident::new(RADIX_RELATION, proc_macro2::Span::call_site()),
         input,
         packing: syn::parse_quote!(<#provider>::derive_packing()?),
-        state_init: syn::parse_quote!(<#state>::new_set(__cq_gpu_pool.clone(), ::gpu_relational_runtime::RadixRunParams {
+        state_init: syn::parse_quote!(<#state>::new_set(__cq_gpu_pool.clone(), ::gpu_relational_runtime::RadixDirectoryRunParams {
             ratio: #ratio, radix_bits: #radix_bits, merge_tile_rows: #merge_tile_rows, block_threads: #block_threads
         }, #active_bits)?),
         init: syn::parse_quote!(<#provider>::publish(&__cq_gpu_state, __cq_gpu_packing.clone())?),
@@ -543,7 +543,7 @@ fn subtree_base(layouts: &[storage::Layout], base: &Ident, order: &[usize], fixe
 /// Whether `relation` is a view with a repeat or a predicate, realized as a
 /// filtered view (DL-FilterView) maintained from its base's rows.
 pub(crate) fn filtered_view(program: &Program, relation: usize) -> bool {
-    let source = &program.incremental.strata.source;
+    let source = &program.seminaive.strata.source;
     source.declarations.get(relation)
         .and_then(|declaration| source.view(&declaration.name))
         .is_some_and(|view| !view.repeats().is_empty() || !view.predicates.is_empty())
@@ -564,7 +564,7 @@ pub(crate) fn relation_state(program: &Program, relation: usize) -> syn::Result<
 /// rows ordered by the fixed prefix, then the view columns in view order.
 /// `None` for a non-view, a view with a repeat or predicate, or an unread view delta.
 pub(crate) fn direct_base(program: &Program, relation: usize) -> Option<usize> {
-    let source = &program.incremental.strata.source;
+    let source = &program.seminaive.strata.source;
     let view = source.view(&source.declarations.get(relation)?.name)?;
     if !view.repeats().is_empty() || !view.predicates.is_empty() || !direct_read(program, relation) {
         return None;
@@ -583,7 +583,7 @@ pub(crate) fn direct_base(program: &Program, relation: usize) -> Option<usize> {
 /// P-first R delta layout in view column order, appended when absent. Views
 /// with a repeat or a predicate keep their filtered realization (`base: None`).
 fn subtree_views(target: &mut Program, analysis: &storage::Analysis) {
-    let source = target.incremental.strata.source.clone();
+    let source = target.seminaive.strata.source.clone();
     for view in &source.views {
         if !view.repeats().is_empty() || !view.predicates.is_empty() {
             continue;
@@ -640,7 +640,7 @@ fn append(layouts: &mut Vec<storage::Layout>, relation: &Ident, columns: Vec<usi
 fn realize(source: &Program, advice: Advice) -> syn::Result<Program> {
     let Advice { symbols, ratio, ratios } = advice;
     let analysis = storage::contract::check(source)?;
-    let declarations = &source.incremental.strata.source.declarations;
+    let declarations = &source.seminaive.strata.source.declarations;
     let mut relations = declarations.iter().map(|declaration| {
         device_relation(symbols.input(
             &declaration.columns.iter().collect::<Vec<_>>(),
@@ -658,7 +658,7 @@ fn realize(source: &Program, advice: Advice) -> syn::Result<Program> {
     }
     // Only filtered views own a sorter and layouts. A subtree, including its
     // direct delta, shares the base's physical runs and cannot tune them.
-    for view in &source.incremental.strata.source.views {
+    for view in &source.seminaive.strata.source.views {
         if view.repeats().is_empty() && view.predicates.is_empty() {
             let index = analysis.positions[&cq_syntax::symbol_name(&view.name)];
             let base = analysis.positions[&cq_syntax::symbol_name(&view.base)];
@@ -817,7 +817,7 @@ fn realize(source: &Program, advice: Advice) -> syn::Result<Program> {
 /// returns to the generic filtered record.
 fn restore(target: &Program, lengths: Option<(usize, usize)>) -> syn::Result<Program> {
     let analysis = storage::contract::check(target)?;
-    let declarations = &target.incremental.strata.source.declarations;
+    let declarations = &target.seminaive.strata.source.declarations;
     let mut source = target.clone();
     source.device = None;
     source.tokens.retain(|token| token.token != RADIX_RELATION);
@@ -905,7 +905,7 @@ pub fn check_device(program: &Program) -> syn::Result<()> {
         .ok_or_else(|| syn::Error::new_spanned(program, "missing device storage records"))?;
     let analysis = storage::contract::check(program)?;
     let symbols = Symbols::from_program(program)?;
-    let declarations = &program.incremental.strata.source.declarations;
+    let declarations = &program.seminaive.strata.source.declarations;
     ensure(
         advice.relations.len() == declarations.len()
             && advice.layouts.len() == program.layouts.len()
@@ -974,14 +974,14 @@ pub fn check_device(program: &Program) -> syn::Result<()> {
             program,
             "inconsistent relation storage ABI or initializer",
         )?;
-        if let Some(view) = program.incremental.strata.source.view(&declaration.name) {
+        if let Some(view) = program.seminaive.strata.source.view(&declaration.name) {
             // DL-ViewGuard (device choice): a zero-column view of an input is a
             // host flag computed once at load. One of a derived relation would
             // change every round, which needs a device count; there is none.
             let base = cq_syntax::symbol_name(&view.base);
             ensure(
                 !view.columns().is_empty()
-                    || program.incremental.strata.source.declarations.iter().any(|declaration| {
+                    || program.seminaive.strata.source.declarations.iter().any(|declaration| {
                         cq_syntax::symbol_name(&declaration.name) == base && declaration.value.is_some()
                     }),
                 &view.name,
@@ -1244,10 +1244,10 @@ fn check_state(record: &DeviceState, advice_ratio: usize, program: &Program) -> 
     ensure(
         *provider == layout_type(&types)
             && *word == word_type(types.iter().copied())?
-            && *state == syn::parse_quote!(::gpu_relational_runtime::DeviceRadixRun<#word, u64, ()>)
+            && *state == syn::parse_quote!(::gpu_relational_runtime::RadixDirectoryRun<#word, u64, ()>)
             && record.packing == syn::parse_quote!(<#provider>::derive_packing()?)
             && record.state_init
-                == syn::parse_quote!(<#state>::new_set(__cq_gpu_pool.clone(), ::gpu_relational_runtime::RadixRunParams {
+                == syn::parse_quote!(<#state>::new_set(__cq_gpu_pool.clone(), ::gpu_relational_runtime::RadixDirectoryRunParams {
             ratio: #ratio, radix_bits: #radix_bits, merge_tile_rows: #merge_tile_rows, block_threads: #block_threads
         }, #active_bits)?) && record.init
             == syn::parse_quote!(<#provider>::publish(&__cq_gpu_state, __cq_gpu_packing.clone())?),
@@ -1378,7 +1378,7 @@ mod sharing_tests {
             relation E(x:i32,y:i32) = (input);
             output E;
             strata {}
-            incremental { scheme seminaive_covering; }
+            seminaive { scheme seminaive_covering; }
         }).unwrap();
         let canonical = source.providers[0].canonical.expect("WF-DL-Storage: a non-view relation has a canonical layout");
         let mut prefix = source.layouts[canonical].clone();
@@ -1414,8 +1414,8 @@ mod sharing_tests {
         assert!(invalid.check(&target).is_err());
     }
 
-    fn view_of(program: &Program, layout: &storage::Layout) -> Option<storage::incremental::strata::source::View> {
-        program.incremental.strata.source.view(&layout.relation).cloned()
+    fn view_of(program: &Program, layout: &storage::Layout) -> Option<storage::seminaive::strata::source::View> {
+        program.seminaive.strata.source.view(&layout.relation).cloned()
     }
 
     #[test]
@@ -1444,8 +1444,8 @@ mod sharing_tests {
         let reused = target.layouts.iter().find(|l| view_of(&target, l).is_some_and(|v| v.base == "E")).unwrap();
         assert!(subtree(reused).unwrap() < host.layouts.len());
         assert_eq!(target.delta_layouts.len(), host.delta_layouts.len() + 1);
-        let r = target.incremental.strata.source.declarations.iter()
-            .position(|d| target.incremental.strata.source.view(&d.name).is_some_and(|v| v.base == "R"))
+        let r = target.seminaive.strata.source.declarations.iter()
+            .position(|d| target.seminaive.strata.source.view(&d.name).is_some_and(|v| v.base == "R"))
             .unwrap();
         let base = direct_base(&target, r).unwrap();
         assert_eq!(base, host.delta_layouts.len());
@@ -1477,7 +1477,7 @@ mod sharing_tests {
         // relation-order records; a subtree claim for it is rejected.
         let repeat = crate::print_tests::view_storage(true).unwrap();
         let target = compile_with(&repeat, quote!(symbols(Tok => TokCodec))).unwrap();
-        let source = &target.incremental.strata.source;
+        let source = &target.seminaive.strata.source;
         let filtered: Vec<usize> = (0..source.declarations.len()).filter(|&r| filtered_view(&target, r)).collect();
         assert_eq!(filtered.len(), 2);
         let device = target.device.as_ref().unwrap();
@@ -1578,7 +1578,7 @@ mod tests {
             relation E(a: String [7], b: String [8]) = (input);
             output E;
             strata {}
-            incremental { scheme seminaive_covering; }
+            seminaive { scheme seminaive_covering; }
         })
         .unwrap();
         let target = compile_with(
@@ -1618,30 +1618,30 @@ mod tests {
 
     #[test]
     fn symbol_storage_preserves_logic_and_checks_codec_metadata() {
-        let mut incremental = source().incremental;
-        for declaration in &mut incremental.strata.source.declarations {
+        let mut seminaive = source().seminaive;
+        for declaration in &mut seminaive.strata.source.declarations {
             for column in &mut declaration.columns {
                 column.ty = syn::parse_quote!(String);
             }
         }
-        let source = cq_datalog_storage::compile(&incremental).unwrap();
+        let source = cq_datalog_storage::compile(&seminaive).unwrap();
         let target = compile_with(&source, quote!(symbols(String => TextCodec))).unwrap();
         assert!(compile_with(&source, quote!(symbols(String => A, String => B))).is_err());
-        assert_eq!(source.incremental, target.incremental);
+        assert_eq!(source.seminaive, target.seminaive);
         let ty: Type = syn::parse_quote!(::gpu_relational_runtime::Symbol<String, TextCodec>);
         let word = word_type([&ty, &ty]).unwrap();
         let device = target.device.as_ref().unwrap();
         assert_eq!(
             device.layouts[target.providers[0].canonical.expect("WF-DL-Storage: a non-view relation has a canonical layout")].state,
             syn::parse_quote!(
-                ::gpu_relational_runtime::DeviceRadixRun<#word, u64, ()>
+                ::gpu_relational_runtime::RadixDirectoryRun<#word, u64, ()>
             )
         );
         assert_eq!(device.relations[0].word, word);
         assert_eq!(
             Symbols::from_program(&target)
                 .unwrap()
-                .codec(source.incremental.strata.source.declarations[0].columns[0].logical_type_id),
+                .codec(source.seminaive.strata.source.declarations[0].columns[0].logical_type_id),
             Some(&syn::parse_quote!(TextCodec))
         );
         assert_eq!(
@@ -1741,16 +1741,16 @@ mod tests {
             output R;
             R(*a,*b,*c,*d,*e) :- E(a,b,c,d,e);
             strata { component [R]; }
-            incremental { scheme seminaive_covering;
+            seminaive { scheme seminaive_covering;
                 delta R = Changes;
                 variant 0 seed { R(*a,*b,*c,*d,*e) :- E(a,b,c,d,e); }
             }
         })
         .unwrap();
         let target = compile_with(&source, quote!(symbols(String => TextCodec))).unwrap();
-        assert_eq!(source.incremental, target.incremental);
+        assert_eq!(source.seminaive, target.seminaive);
         let schema = Symbols::from_program(&target).unwrap();
-        let types = source.incremental.strata.source.declarations[0]
+        let types = source.seminaive.strata.source.declarations[0]
             .columns
             .iter()
             .map(|column| schema.device_type(column))
@@ -1772,7 +1772,7 @@ mod tests {
             Reach(*x,*z) :- Reach(x,y), Reach(y,z);
             Result(*x,*y) :- Reach(x,y), !Blocked(x,_);
             strata { component [Reach]; component [Result]; }
-            incremental { scheme seminaive_covering;
+            seminaive { scheme seminaive_covering;
                 delta Reach = ReachChanges;
                 delta Result = ResultChanges;
                 variant 0 seed { Reach(*x,*y) :- Edge(x,y); }
@@ -1860,7 +1860,7 @@ mod tests {
         let target = compile(&source).unwrap();
         check(&source, &target).unwrap();
         storage::contract::check(&target).unwrap();
-        assert_eq!(target.incremental, source.incremental);
+        assert_eq!(target.seminaive, source.seminaive);
         assert_eq!(target.reads, source.reads);
         assert_eq!(target.negations.len(), source.negations.len());
         for (before, after) in source.negations.iter().zip(&target.negations) {
@@ -1884,7 +1884,7 @@ mod tests {
         let device = target.device.as_ref().unwrap();
         assert_eq!(
             device.layouts[idb.canonical.expect("WF-DL-Storage: a non-view relation has a canonical layout")].state,
-            syn::parse_quote!(::gpu_relational_runtime::DeviceRadixRun<#word, u64, ()>)
+            syn::parse_quote!(::gpu_relational_runtime::RadixDirectoryRun<#word, u64, ()>)
         );
         assert_eq!(device.layouts.len(), target.layouts.len());
         assert_eq!(device.delta_layouts.len(), target.delta_layouts.len());
@@ -1981,7 +1981,7 @@ mod tests {
     #[test]
     fn subtree_ratios_follow_base_while_filtered_sorters_own_theirs() {
         let host = crate::print_tests::view_storage(true).unwrap();
-        let source = &host.incremental.strata.source;
+        let source = &host.seminaive.strata.source;
         let view = |base: &str| source.views.iter().find(|view| view.base == base).unwrap();
         let index = |name: &Ident| source.declarations.iter().position(|d| d.name == *name).unwrap();
         let alias = &view("R").name;
@@ -2022,7 +2022,7 @@ mod tests {
         struct RunParams(std::collections::BTreeSet<usize>);
         impl<'ast> syn::visit::Visit<'ast> for RunParams {
             fn visit_expr_struct(&mut self, expr: &'ast syn::ExprStruct) {
-                if expr.path.segments.last().unwrap().ident == "RadixRunParams" {
+                if expr.path.segments.last().unwrap().ident == "RadixDirectoryRunParams" {
                     let ratio = expr.fields.iter().find(|field| {
                         matches!(&field.member, syn::Member::Named(name) if name == "ratio")
                     }).unwrap();
@@ -2071,7 +2071,7 @@ mod tests {
         let active_bits = &record.active_bits;
         record.state_init = syn::parse_quote!(<#state>::new_set(
             __cq_gpu_pool.clone(),
-            ::gpu_relational_runtime::RadixRunParams {
+            ::gpu_relational_runtime::RadixDirectoryRunParams {
                 ratio: #ratio, radix_bits: #radix_bits,
                 merge_tile_rows: #merge_tile_rows, block_threads: #block_threads
             }, #active_bits
@@ -2277,7 +2277,7 @@ mod tests {
         let mut wrong_width = target.clone();
         let canonical = wrong_width.providers[0].canonical.expect("WF-DL-Storage: a non-view relation has a canonical layout");
         wrong_width.device.as_mut().unwrap().layouts[canonical].state =
-            syn::parse_quote!(::gpu_relational_runtime::DeviceRadixRun<u128, u64, ()>);
+            syn::parse_quote!(::gpu_relational_runtime::RadixDirectoryRun<u128, u64, ()>);
         assert!(check(&source, &wrong_width).is_err());
         let records: &[fn(&mut DeviceStorage)] = &[
             |d| d.providers.clear(),
@@ -2342,7 +2342,7 @@ mod tests {
         let source = source();
         let target = compile(&source).unwrap();
         let mutations: &[fn(&mut Program)] = &[
-            |p| p.incremental.strata.source.name = syn::parse_quote!(Other),
+            |p| p.seminaive.strata.source.name = syn::parse_quote!(Other),
             |p| p.reads.reverse(),
             |p| p.reads[0].columns.reverse(),
             |p| p.layouts[0].columns.reverse(),
@@ -2377,7 +2377,7 @@ mod tests {
                 output R;
                 R(*x,*y,*z) :- E(x,y,z);
                 strata { component [R]; }
-                incremental { scheme seminaive_covering;
+                seminaive { scheme seminaive_covering;
                     delta R = Changes;
                     variant 0 seed { R(*x,*y,*z) :- E(x,y,z); }
                 }
@@ -2390,20 +2390,20 @@ mod tests {
 
     #[test]
     fn wide_relations_use_recorded_widths_without_changing_scalar_layout_types() {
-        let mut incremental = source().incremental;
-        for declaration in &mut incremental.strata.source.declarations {
+        let mut seminaive = source().seminaive;
+        for declaration in &mut seminaive.strata.source.declarations {
             for column in &mut declaration.columns {
                 column.ty = syn::parse_quote!(i64);
             }
         }
-        let source = cq_datalog_storage::compile(&incremental).unwrap();
+        let source = cq_datalog_storage::compile(&seminaive).unwrap();
         let target = compile(&source).unwrap();
         let ty: Type = syn::parse_quote!(i64);
         let word = word_type([&ty, &ty]).unwrap();
         let device = target.device.as_ref().unwrap();
         assert_eq!(
             device.layouts[target.providers[0].canonical.expect("WF-DL-Storage: a non-view relation has a canonical layout")].state,
-            syn::parse_quote!(::gpu_relational_runtime::DeviceRadixRun<#word, u64, ()>)
+            syn::parse_quote!(::gpu_relational_runtime::RadixDirectoryRun<#word, u64, ()>)
         );
         assert_eq!(device.layouts[target.providers[2].canonical.expect("WF-DL-Storage: a non-view relation has a canonical layout")].word, word);
         let layout = layout_type(&[&ty, &ty]);

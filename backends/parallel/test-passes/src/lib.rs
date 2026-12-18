@@ -139,7 +139,7 @@ pub fn trace_publication(input: proc_macro::TokenStream) -> proc_macro::TokenStr
             let mut ordinal = 0usize;
             for layout in &mut target.layouts {
                 let declaration = target
-                    .incremental
+                    .seminaive
                     .strata
                     .source
                     .declarations

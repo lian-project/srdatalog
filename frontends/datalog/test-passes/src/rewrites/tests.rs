@@ -112,8 +112,8 @@ fn storage_alternative_fixture_and_binding_mutations() {
         R(x,y) :- E(x,y);
     };
     let strata = cq_datalog_stratify::compile(&source).unwrap();
-    let incremental = cq_datalog_incremental::compile(&strata).unwrap();
-    let source = cq_datalog_storage::compile(&incremental).unwrap();
+    let seminaive = cq_datalog_seminaive::compile(&strata).unwrap();
+    let source = cq_datalog_storage::compile(&seminaive).unwrap();
     // Authored expected alternative: default scan uses payload order [0,1];
     // the plugin adds the other complete zero-key permutation and rebinds it.
     let mut expected = source.clone();
@@ -131,8 +131,8 @@ fn storage_alternative_fixture_and_binding_mutations() {
     assert_eq!(source.layouts.len(), 2);
     expected.reads[0].index = 2;
     expected.reads[0].columns = vec![1, 0];
-    // Storage's alpha map evaluates the embedded Incremental program.
-    let reference = crate::reference_incremental::emit(&source.incremental).unwrap();
+    // Storage's alpha map evaluates the embedded Seminaive program.
+    let reference = crate::reference_seminaive::emit(&source.seminaive).unwrap();
     let result = PassCase {
         source,
         expected_next: Some(expected),
@@ -161,7 +161,7 @@ fn storage_alternative_fixture_and_binding_mutations() {
             }),
             Box::new(|p: &storage::Program| {
                 let mut p = p.clone();
-                p.incremental.strata.source.name = syn::parse_quote!(Changed);
+                p.seminaive.strata.source.name = syn::parse_quote!(Changed);
                 p
             }),
         ],
@@ -171,7 +171,7 @@ fn storage_alternative_fixture_and_binding_mutations() {
     .unwrap();
     crate::reference_tests::check(
         reference,
-        crate::reference_incremental::emit(&result.incremental).unwrap(),
+        crate::reference_seminaive::emit(&result.seminaive).unwrap(),
         quote!(let rows: [(i32, i32); 4] = [(0, 1), (1, 2), (0, 1), (-3, 4)];),
     );
     // Independent protocol check: cq_stage invokes the rewrite contract and
@@ -194,8 +194,8 @@ fn concrete_choices_are_nontrivial_checked_rewrites() {
         B(x,y) :- A(x,y);
     };
     let strata = cq_datalog_stratify::compile(&source).unwrap();
-    let incremental = cq_datalog_incremental::compile(&strata).unwrap();
-    let storage = cq_datalog_storage::compile(&incremental).unwrap();
+    let seminaive = cq_datalog_seminaive::compile(&strata).unwrap();
+    let storage = cq_datalog_storage::compile(&seminaive).unwrap();
     let ordered = ordered_storage(&storage).unwrap();
     assert_ne!(storage.layouts[0].provider, ordered.layouts[0].provider);
     storage::check_rewrite(&storage, &ordered).unwrap();
@@ -229,8 +229,8 @@ fn pipeline_fixture() -> cq_lang_datalog_round::Program {
         R(*x,*z) :- R(x,y), E(y,z);
     };
     let strata = cq_datalog_stratify::compile(&source).unwrap();
-    let incremental = cq_datalog_incremental::compile(&strata).unwrap();
-    let storage = cq_datalog_storage::compile(&incremental).unwrap();
+    let seminaive = cq_datalog_seminaive::compile(&strata).unwrap();
+    let storage = cq_datalog_storage::compile(&seminaive).unwrap();
     cq_datalog_fork::compile(&storage).unwrap()
 }
 
@@ -286,8 +286,8 @@ fn independent_hole_choices_reject_identical_missing_and_key_holes() {
         R(*x) :- E(x), !B(x);
     };
     let strata = cq_datalog_stratify::compile(&source).unwrap();
-    let incremental = cq_datalog_incremental::compile(&strata).unwrap();
-    let storage = cq_datalog_storage::compile(&incremental).unwrap();
+    let seminaive = cq_datalog_seminaive::compile(&strata).unwrap();
+    let storage = cq_datalog_storage::compile(&seminaive).unwrap();
     let round = cq_datalog_fork::compile(&storage).unwrap();
     let component = &round.context.strata[0];
     let key = component.keys[0].hole;

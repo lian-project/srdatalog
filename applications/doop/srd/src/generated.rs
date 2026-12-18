@@ -493,13 +493,13 @@ impl SrdResults {
         Ok(())
     }
 }
-/// `incremental(ADVICE)` runs SRDatalog's authored per-version join orders
+/// `seminaive(ADVICE)` runs SRDatalog's authored per-version join orders
 /// after ADVICE (for example `driver(delta_first);`); `pipeline` alone does not.
 #[macro_export]
 macro_rules! srd_doop_engine {
-    ($name:ident, incremental($($advice:tt)*), pipeline { $($pipeline:tt)* }) => {
+    ($name:ident, seminaive($($advice:tt)*), pipeline { $($pipeline:tt)* }) => {
         $crate::srd_doop_engine!($name, pipeline {
-            incremental = ::cq_datalog::passes::incremental($($advice)*
+            seminaive = ::cq_datalog::passes::seminaive($($advice)*
             );
             $($pipeline)*
         });

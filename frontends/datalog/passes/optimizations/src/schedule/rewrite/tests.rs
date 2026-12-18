@@ -14,8 +14,8 @@ fn fixture() -> round::Program {
         B(*x) :- A(x);
     };
     let strata = cq_datalog_stratify::compile(&source).unwrap();
-    let incremental = cq_datalog_incremental::compile(&strata).unwrap();
-    let storage = cq_datalog_storage::compile(&incremental).unwrap();
+    let seminaive = cq_datalog_seminaive::compile(&strata).unwrap();
+    let storage = cq_datalog_storage::compile(&seminaive).unwrap();
     cq_datalog_fork::compile(&storage).unwrap()
 }
 
@@ -37,8 +37,8 @@ fn advice_pass_cases_and_round_text_roundtrip() {
         quote!(policy(0 { seed 0 inline_below 8 step 1 grain 128 inline_below 0 })),
         quote!(policy(0 { step 1 grain 128 }), grain(2), inline_below(0), per_hole),
         quote!(strata(0 { seed [0] step [0] [1 2] }), grain(8)),
-        quote!(relational),
-        quote!(relational, by_head, grain(2)),
+        quote!(asynchronous),
+        quote!(asynchronous, by_head, grain(2)),
         quote!(synchronous, per_hole),
     ] {
         let target = cq_datalog_testkit::PassCase {
@@ -62,11 +62,11 @@ fn advice_pass_cases_and_round_text_roundtrip() {
 #[test]
 fn progress_advice_is_kept_and_checked() {
     let source = fixture();
-    let relational = compile_with(&source, quote!(relational)).unwrap();
-    assert_eq!(relational.schedule.progress, "relational");
+    let asynchronous = compile_with(&source, quote!(asynchronous)).unwrap();
+    assert_eq!(asynchronous.schedule.progress, "asynchronous");
     // Later wave advice keeps the recorded progress unless it is restated.
-    let regrouped = compile_with(&relational, quote!(by_head)).unwrap();
-    assert_eq!(regrouped.schedule.progress, "relational");
+    let regrouped = compile_with(&asynchronous, quote!(by_head)).unwrap();
+    assert_eq!(regrouped.schedule.progress, "asynchronous");
     assert_eq!(
         compile_with(&regrouped, quote!(synchronous))
             .unwrap()
@@ -74,13 +74,13 @@ fn progress_advice_is_kept_and_checked() {
             .progress,
         "synchronous"
     );
-    assert!(compile_with(&source, quote!(relational, synchronous)).is_err());
-    // WF-DL-Progress: relational has no global phases to time.
-    let mut timed = relational.clone();
+    assert!(compile_with(&source, quote!(asynchronous, synchronous)).is_err());
+    // WF-DL-Progress: asynchronous has no global phases to time.
+    let mut timed = asynchronous.clone();
     timed.policy.timing = syn::parse_quote!(phases);
     assert!(round::contract::check(&timed).is_err());
-    let mut unknown = relational;
-    unknown.schedule.progress = syn::parse_quote!(asynchronous);
+    let mut unknown = asynchronous;
+    unknown.schedule.progress = syn::parse_quote!(unknown_progress);
     assert!(round::contract::check(&unknown).is_err());
 }
 

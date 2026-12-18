@@ -69,7 +69,7 @@ fn program(evidence: &DatasetEvidence) -> record::PlannerInput {
 #[test]
 fn invariant_bridges_strengthen_both_recursive_probes_only_when_requested() {
     use cq_datalog_configuration::passes;
-    use cq_datalog_incremental::DriverPolicy;
+    use cq_datalog_seminaive::DriverPolicy;
     let program = syn::parse_quote! {
         struct Transfer;
         relation Seed(c:i32,k:i32,x:i32,p:i32) = (seed);
@@ -84,8 +84,8 @@ fn invariant_bridges_strengthen_both_recursive_probes_only_when_requested() {
     };
     let strata = cq_datalog_stratify::compile(&program).unwrap();
     let advice = cost::invariant_bridges::advise(&strata).unwrap();
-    let packet = passes::incremental_packet(DriverPolicy::DeltaFirst, &advice);
-    let planned = passes::incremental(&strata, packet).unwrap();
+    let packet = passes::seminaive_packet(DriverPolicy::DeltaFirst, &advice);
+    let planned = passes::seminaive(&strata, packet).unwrap();
     let versions: Vec<_> = planned.variants.iter().filter(|v| v.rule == 2).collect();
     // Tag is fixed and connected too, but it cannot refine the other key.
     assert_eq!(versions[0].order, [0, 3, 1, 2]);
@@ -121,10 +121,10 @@ fn formula_cli_replays_without_a_program_attachment_and_fails_closed_on_stale_so
     let formula = std::fs::read_to_string(files.0.join("route")).unwrap();
     let config: cq_datalog_configuration::DatalogConfiguration = syn::parse_str(&formula).unwrap();
     let queue = config.resolve_entry(false).unwrap();
-    let mut source: cq_lang_datalog_round::incremental::source::Program = syn::parse_str(&input.source).unwrap();
+    let mut source: cq_lang_datalog_round::seminaive::source::Program = syn::parse_str(&input.source).unwrap();
     source.declared_evidence = None;
     let replay = cq_datalog_configuration::compile_round(&queue, source.to_token_stream()).unwrap();
-    assert_eq!(replay.storage.incremental.variants[0].order, [1, 0]);
+    assert_eq!(replay.storage.seminaive.variants[0].order, [1, 0]);
     let stale = source.to_token_stream().to_string().replace("Seed", "Different");
     let error = cq_datalog_configuration::compile_round(&queue, stale.parse().unwrap()).err().unwrap();
     assert!(error.to_string().contains("source hash mismatch"));
@@ -192,7 +192,7 @@ fn schedule_restrictions_compose_and_checked_search_replays() {
     let recipe: cq_datalog_configuration::DatalogConfiguration = syn::parse_str(&chosen.pipeline).unwrap();
     let round = cq_datalog_configuration::compile_round(&recipe.resolve_entry(false).unwrap(), input.source.parse().unwrap()).unwrap();
     assert_eq!(round.holes[0].interface, cq_lang_datalog_round::HoleInterface::Push);
-    assert_eq!(round.storage.incremental.variants[0].order, [0, 1]);
+    assert_eq!(round.storage.seminaive.variants[0].order, [0, 1]);
     let other = export::compile_datalog(&input.source.replace("Seed", "Other"), config()).unwrap();
     assert!(policy.plan(&other, &facts, None, Default::default()).is_err());
 }
@@ -439,11 +439,11 @@ fn unnamed_rules_can_reorder_and_delivery_is_independent_of_an_order_pin() {
     };
     let result = replay(&free.pipeline);
     assert_eq!(result.holes[0].interface, cq_lang_datalog_round::HoleInterface::Push);
-    assert_eq!(result.storage.incremental.variants[0].order, [1, 0]);
+    assert_eq!(result.storage.seminaive.variants[0].order, [1, 0]);
     t.valuations.insert(0, input.holes[0].vo_hash.clone());
     let pinned = compile(&t);
     assert_eq!(pinned.serial[&0].execution_model, ExecutionModel::Push);
-    assert_eq!(replay(&pinned.pipeline).storage.incremental.variants[0].order, [0, 1]);
+    assert_eq!(replay(&pinned.pipeline).storage.seminaive.variants[0].order, [0, 1]);
     assert!(t.restrict(&input, |_| false, RuleConstraints::default()).is_err());
 }
 
@@ -498,7 +498,7 @@ fn static_choice_is_checked_before_storage_and_records_its_degree_citations() {
     assert_eq!(parsed.0.len(), 1); assert_eq!(parsed.0[0].rule, syn::parse_quote!(Seed));
     assert_eq!(syn::parse2::<AdviceList>(parsed.to_token_stream()).unwrap().0, parsed.0);
     let advised = compile_datalog_advice(&input, &parsed.0).unwrap();
-    let source = &advised.storage.incremental.strata.source;
+    let source = &advised.storage.seminaive.strata.source;
     assert!(advised.context.layouts.iter().any(|layout| source.declarations[layout.relation].name == "R"
         && layout.columns[..layout.key] == [1]), "provider demand must follow the advised root, before Storage");
     // The exact source join has twenty distinct (x,7) answers in either order;
@@ -585,7 +585,7 @@ fn command_emits_a_single_static_plan_and_complete_report() {
 #[test]
 fn filtered_negative_key_scans_keep_their_canonical_provider_demand() {
     let files = Fixture::new(); let evidence = evidence(&files); let input = program(&evidence);
-    let mut source: cq_lang_datalog_round::incremental::source::Program = syn::parse_str(&input.source).unwrap();
+    let mut source: cq_lang_datalog_round::seminaive::source::Program = syn::parse_str(&input.source).unwrap();
     source.rules[0] = syn::parse_quote!(Out(*x,*y) :- R(x,y), !S(0,_););
     let input = export::compile_datalog(&source.to_token_stream().to_string(), config()).unwrap();
     let report = cost::analyze(&input, &evidence, "cpu").unwrap();
@@ -604,7 +604,7 @@ fn advice_and_formula_replay_the_recorded_filter_placement() {
     use cq_datalog_configuration::{DatalogConfiguration, compile_round};
     let files = Fixture::new();
     let facts = evidence(&files);
-    let mut source: cq_lang_datalog_round::incremental::source::Program =
+    let mut source: cq_lang_datalog_round::seminaive::source::Program =
         syn::parse_str(&program(&facts).source).unwrap();
     source.rules[0] = syn::parse_quote!(Out(*x,*z) :- R(x,0_i64), S(x,z), where x > 1_i64;);
     let source = source.to_token_stream();
@@ -622,7 +622,7 @@ fn advice_and_formula_replay_the_recorded_filter_placement() {
         let plan = cost::formula::plan(&input, &facts, None, Default::default()).unwrap();
         let recipe: DatalogConfiguration = syn::parse_str(&plan.pipeline).unwrap();
         let replay = compile_round(&recipe.resolve_entry(false).unwrap(), source.clone()).unwrap();
-        assert_eq!(replay.storage.incremental.strata, original.storage.incremental.strata);
+        assert_eq!(replay.storage.seminaive.strata, original.storage.seminaive.strata);
         assert_eq!(replay.holes.len(), original.holes.len());
     }
 }
@@ -678,7 +678,7 @@ fn view_loads_keep_their_fixed_canonical_scan() {
 #[test]
 fn persistent_input_indexes_are_charged_once_across_strata() {
     let files = Fixture::new(); let evidence = evidence(&files); let input = program(&evidence);
-    let mut source: cq_lang_datalog_round::incremental::source::Program = syn::parse_str(&input.source).unwrap();
+    let mut source: cq_lang_datalog_round::seminaive::source::Program = syn::parse_str(&input.source).unwrap();
     let mut output = source.declarations[2].clone(); output.name = syn::parse_quote!(Out2);
     source.declarations.push(output);
     source.outputs.push(syn::parse_quote!(Out2));
@@ -707,7 +707,7 @@ fn changed_variants_pin_and_check_the_recorded_admit_owner() {
     assert_eq!(constraint.hint, model::AdmissionHint::Admit {});
     cost::advice::check_admission_constraints(&input, &report).unwrap();
     let plans: AdviceList = syn::parse_str(&report.advice).unwrap();
-    assert_eq!(plans.0[0].known, Some(cq_datalog_incremental::Known::Admit));
+    assert_eq!(plans.0[0].known, Some(cq_datalog_seminaive::Known::Admit));
     cost::advice::check_datalog_advice(&input, &report, &plans.0).unwrap();
     for mutation in 0..7 {
         let mut changed = report.clone();
@@ -733,7 +733,7 @@ fn automatic_inplan_owner_is_held_fixed_when_the_new_order_would_choose_admit() 
     let files = Fixture::new();
     std::fs::write(files.0.join("R.csv"), (0..200).map(|x| format!("{x},{}\n", x % 10)).collect::<String>()).unwrap();
     let evidence = evidence(&files); let input = program(&evidence);
-    let mut source: cq_lang_datalog_round::incremental::source::Program = syn::parse_str(&input.source).unwrap();
+    let mut source: cq_lang_datalog_round::seminaive::source::Program = syn::parse_str(&input.source).unwrap();
     source.declarations[2].columns.pop();
     source.rules[0] = syn::parse_quote!(Out(*x) :- R(x,y), S(y,z););
     let input = export::compile_datalog(&source.to_token_stream().to_string(), config()).unwrap();
@@ -758,7 +758,7 @@ fn joined_restricted_views_are_charged_a_scan_and_a_build_per_invocation() {
     let files = Fixture::new();
     let evidence = evidence(&files);
     let original = program(&evidence);
-    let mut source: cq_lang_datalog_round::incremental::source::Program = syn::parse_str(&original.source).unwrap();
+    let mut source: cq_lang_datalog_round::seminaive::source::Program = syn::parse_str(&original.source).unwrap();
     source.rules[0] = syn::parse_quote!(Out(*x,*z) :- R(x,y), S(y,z), where y >= 0;);
     let input = export::compile_datalog(&source.to_token_stream().to_string(), config()).unwrap();
     let report = cost::analyze(&input, &evidence, "cpu").unwrap();
@@ -848,7 +848,7 @@ fn a_selective_lookup_is_advised_before_the_expansion_it_guards() {
     // expansion of S share the one index Storage provisions.
     let parsed: AdviceList = syn::parse_str(&report.advice).unwrap();
     let advised = cost::advice::check_datalog_advice(&input, &report, &parsed.0).unwrap();
-    let declarations = &advised.storage.incremental.strata.source.declarations;
+    let declarations = &advised.storage.seminaive.strata.source.declarations;
     assert_eq!(advised.context.layouts.iter().filter(|layout| declarations[layout.relation].name == "S").count(), 1);
     assert_eq!(report.space, model::Space::default());
 }
@@ -1302,7 +1302,7 @@ fn a_schedule_the_search_does_not_generate_is_priced_and_replaced() {
     assert!(selected.estimate.is_some());
     let advice: AdviceList = syn::parse_str(&manual.report.advice).unwrap();
     let round = cost::advice::check_datalog_advice(&input, &manual.report, &advice.0).unwrap();
-    assert_eq!(round.storage.incremental.variants[0].order, requested);
+    assert_eq!(round.storage.seminaive.variants[0].order, requested);
     let printed = cost::formula::native::schedule(&input, &manual).unwrap();
     assert_eq!(run(&printed).pipeline, manual.pipeline);
 }

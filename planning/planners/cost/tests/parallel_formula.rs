@@ -86,7 +86,7 @@ fn fixture(
         B = "B" full [x="x"];
     }));
     let strata = cq_datalog_stratify::compile(&syn::parse_str(&attached).unwrap()).unwrap();
-    let inc = cq_datalog_incremental::compile(&strata).unwrap();
+    let inc = cq_datalog_seminaive::compile(&strata).unwrap();
     let storage = cq_datalog_storage::compile(&inc).unwrap();
     let storage = partition::compile_storage_with(&storage, layouts).unwrap();
     let round = cq_datalog_fork::compile(&storage).unwrap();
@@ -109,7 +109,7 @@ fn replay(source: &str, pipeline: &str) -> partition::ShardedProgram {
     let mut next = || queue.next().unwrap();
     let strata = passes::stratify(&syn::parse_str(source).unwrap(), next().arguments).unwrap();
     let strata = passes::specialize(&strata, next().arguments).unwrap();
-    let inc = passes::incremental(&strata, next().arguments).unwrap();
+    let inc = passes::seminaive(&strata, next().arguments).unwrap();
     let mut storage = cq_datalog_storage::compile_with(&inc, next().arguments).unwrap();
     let mut rewrite = next();
     if rewrite.path == syn::parse_quote!(::cq_datalog_hasher::hasher) {
@@ -164,12 +164,12 @@ fn joint_parallel_preserves_keyed_waves_timing_and_scan_advice() {
     let (plain, input, evidence) = input(None);
     let record::CheckedIr::Datalog { round, .. } = &input.checked_ir else { unreachable!() };
     let original: round::Program = syn::parse_str(round).unwrap();
-    let native = cq_datalog_storage::compile(&original.storage.incremental).unwrap();
+    let native = cq_datalog_storage::compile(&original.storage.seminaive).unwrap();
     let keyed = cq_datalog_optimizations::hasher(&native, quote!(keyed)).unwrap();
     let storage = partition::compile_storage_with(&keyed, quote!(layouts(sharded))).unwrap();
     for (timing, progress, threshold, grain) in [
         (quote!(phases), quote!(synchronous), 64usize, 64usize),
-        (quote!(none), quote!(relational), 0, 2),
+        (quote!(none), quote!(asynchronous), 0, 2),
     ] {
         let fork = cq_datalog_fork::compile_with(&storage, quote!(timing = #timing;)).unwrap();
         let waves = cq_datalog_optimizations::schedule(&fork, quote!(#progress, per_hole, grain(11))).unwrap();

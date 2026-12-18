@@ -12,8 +12,8 @@ use quote::{ToTokens, quote};
 fn lower_storage(tokens: TokenStream) -> storage::Program {
     let source = syn::parse2(tokens).unwrap();
     let strata = cq_datalog_stratify::compile(&source).unwrap();
-    let incremental = cq_datalog_incremental::compile(&strata).unwrap();
-    cq_datalog_storage::compile(&incremental).unwrap()
+    let seminaive = cq_datalog_seminaive::compile(&strata).unwrap();
+    cq_datalog_storage::compile(&seminaive).unwrap()
 }
 
 fn authored_storage() -> storage::Program {
@@ -294,7 +294,7 @@ fn default_shards_only_idb_canonical_layouts() {
 /// spelling of the layout's recorded schema (sharded keeps the hasher).
 fn converted(source: &storage::Program, layout: &storage::Layout, runs: bool) -> storage::Provider {
     let declaration = source
-        .incremental
+        .seminaive
         .strata
         .source
         .declarations
@@ -316,7 +316,7 @@ fn converted(source: &storage::Program, layout: &storage::Layout, runs: bool) ->
 fn eligible(source: &storage::Program, layout: &storage::Layout) -> bool {
     layout.key > 0
         && source
-            .incremental
+            .seminaive
             .strata
             .source
             .declarations
@@ -632,7 +632,7 @@ fn run_layout_checker_rejects_ineligible_records_and_nondefault_hashers() {
             selected.hasher = storage::Hasher::Keyed;
             selected.provider = {
                 let declaration = source
-                    .incremental
+                    .seminaive
                     .strata
                     .source
                     .declarations
@@ -747,7 +747,7 @@ fn sharding_preserves_recorded_hashers_and_checks_their_correspondence() {
         let mut keyed = program.clone();
         for layout in keyed.layouts.iter_mut().chain(&mut keyed.delta_layouts) {
             let declaration = program
-                .incremental
+                .seminaive
                 .strata
                 .source
                 .declarations

@@ -119,9 +119,9 @@ syntax_text!(
     cq_lang_structures::provider::InputSchema,
     cq_stage::Pipeline,
     cq_stage::Context,
-    crate::incremental::strata::source::View,
-    crate::incremental::Program,
-    crate::incremental::DriverPolicy
+    crate::seminaive::strata::source::View,
+    crate::seminaive::Program,
+    crate::seminaive::DriverPolicy
 );
 
 #[macro_export]

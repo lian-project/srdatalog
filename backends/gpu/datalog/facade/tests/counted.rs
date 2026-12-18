@@ -36,7 +36,7 @@ macro_rules! evaluate_with { ($name:ident, $($binding:tt)*) => {
 fn $name(start: &Vec<(u32,)>, edge: &Vec<(u32, u32, u32)>) -> Answer {
     let (reach, kind, odd, both) = cq_datalog::datalog! {
         pipeline {
-            incremental = ::cq_datalog::passes::incremental(driver(delta_first););
+            seminaive = ::cq_datalog::passes::seminaive(driver(delta_first););
             storage_rewrites = [::cq_datalog_canonical::canonical(ordered), ::cq_gpu_datalog::device_storage];
             cq = pipeline {
                 physical = [::cq_gpu_sequence::capture_constants];

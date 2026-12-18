@@ -60,7 +60,7 @@ pub fn alternate_storage(source: &storage::Program) -> syn::Result<storage::Prog
         let read = &mut target.reads[index];
         let old = &source.layouts[read.index];
         let declaration = source
-            .incremental
+            .seminaive
             .strata
             .source
             .declarations
@@ -129,7 +129,7 @@ pub fn ordered_storage(source: &storage::Program) -> syn::Result<storage::Progra
         &[Exact, Membership, Candidates, Ordered],
     );
     for layout in target.layouts.iter_mut().chain(&mut target.delta_layouts) {
-        let declaration = &source.incremental.strata.source.declarations
+        let declaration = &source.seminaive.strata.source.declarations
             [analysis.positions[&symbol_name(&layout.relation)]];
         let types: Vec<_> = layout
             .columns
@@ -171,7 +171,7 @@ pub fn direct_later_delta(source: &storage::Program) -> syn::Result<storage::Pro
             let layout = &source.delta_layouts[read.index];
             let relation = analysis.positions[&symbol_name(&layout.relation)];
             let columns: Vec<usize> =
-                (0..source.incremental.strata.source.declarations[relation].arity()).collect();
+                (0..source.seminaive.strata.source.declarations[relation].arity()).collect();
             let lookups: Vec<&[usize]> = source.lookups(read.variant, read.position).collect();
             if !storage::leads(&columns, &lookups) {
                 continue;

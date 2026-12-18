@@ -4,8 +4,8 @@ use cq_schedule::symbolic::Bindings;
 use quote::ToTokens;
 
 fn fixture() -> Program {
-    let run = datalog::library().unwrap().compile_graph::<round::incremental::source::Program, Program, _>((),
-        "fn(x) { s <- stratify(x); i <- incremental(s); t <- storage(i); r <- fork(t); return r; }").unwrap();
+    let run = datalog::library().unwrap().compile_graph::<round::seminaive::source::Program, Program, _>((),
+        "fn(x) { s <- stratify(x); i <- seminaive(s); t <- storage(i); r <- fork(t); return r; }").unwrap();
     run(syn::parse_quote! {
         struct Mutual;
         relation E(x:i32) = (rows);
@@ -122,8 +122,8 @@ fn search_derives_the_width_domain_from_the_checked_round() {
             .is_err()
     );
 
-    let single = lib.compile_graph::<round::incremental::source::Program, Program, _>((),
-        "fn(x) { s <- stratify(x); i <- incremental(s); t <- storage(i); r <- fork(t); return r; }"
+    let single = lib.compile_graph::<round::seminaive::source::Program, Program, _>((),
+        "fn(x) { s <- stratify(x); i <- seminaive(s); t <- storage(i); r <- fork(t); return r; }"
     ).unwrap()(syn::parse_quote! {
         struct Single;
         relation E(x:i32) = (rows);
@@ -265,9 +265,9 @@ fn width_is_a_result_constraint_and_the_private_port_cannot_escape() {
     assert!(
         compile("fn(r) { p <- waves::order(&r); y <- waves::batch[0](r, p); return y; }").is_err()
     );
-    let relational = compile("fn(r) { x <- schedule[relational](r); p <- waves::order(&x); y <- waves::batch[2](x, p); return y; }").unwrap();
+    let asynchronous = compile("fn(r) { x <- schedule[asynchronous](r); p <- waves::order(&x); y <- waves::batch[2](x, p); return y; }").unwrap();
     assert!(
-        relational(fixture())
+        asynchronous(fixture())
             .unwrap_err()
             .to_string()
             .contains("synchronous")

@@ -221,9 +221,9 @@ pub fn device() -> Result<Library> {
             *names.value::<ExpansionPolicy>(args)?,
         ))
     })?;
-    lib.define("frontier_passes", |_, args| {
+    lib.define("resume_passes", |_, args| {
         Ok(Statement::constrain::<ExpansionPool>(
-            ExpansionPolicy::Frontier(syn::parse2::<LitInt>(args)?.base10_parse()?),
+            ExpansionPolicy::ResumePasses(syn::parse2::<LitInt>(args)?.base10_parse()?),
         ))
     })?;
     lib.define("split_levels", |_, args| {

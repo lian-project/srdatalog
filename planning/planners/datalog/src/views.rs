@@ -3,7 +3,7 @@
 use super::Library;
 use cq_cost_model::record::{ExportError, Result};
 use cq_datalog_specialize::{Filter, Selection, Site, compile_selected, eligible, visit_filters};
-use cq_lang_datalog_round::incremental::strata::{self, Program};
+use cq_lang_datalog_round::seminaive::strata::{self, Program};
 use cq_schedule::{
     contract::Optimization,
     symbolic::{Bindings, Expression, Search},
@@ -89,7 +89,7 @@ pub fn library() -> Result<Library> {
 
 #[cfg(test)]
 mod tests {
-    use cq_lang_datalog_round::{self as round, incremental::source};
+    use cq_lang_datalog_round::{self as round, seminaive::source};
     use cq_schedule::symbolic::Bindings;
 
     #[test]

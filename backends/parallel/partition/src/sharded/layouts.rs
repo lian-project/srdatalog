@@ -90,7 +90,7 @@ impl Slot<'_> {
 }
 
 fn slots(source: &storage::Program) -> impl Iterator<Item = Slot<'_>> {
-    let program = &source.incremental.strata.source;
+    let program = &source.seminaive.strata.source;
     [(false, &source.layouts), (true, &source.delta_layouts)]
         .into_iter()
         .flat_map(|(delta, layouts)| layouts.iter().enumerate().map(move |(i, l)| (delta, i, l)))
@@ -103,7 +103,7 @@ fn slots(source: &storage::Program) -> impl Iterator<Item = Slot<'_>> {
                 .iter()
                 .enumerate()
                 .find(|(_, d)| d.name == layout.relation)?;
-            if !storage::incremental::has_delta(program, declaration) {
+            if !storage::seminaive::has_delta(program, declaration) {
                 return None;
             }
             let canonical = !delta && source.providers[i].canonical == Some(index);

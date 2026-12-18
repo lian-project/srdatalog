@@ -7,8 +7,8 @@ oracle_shared::oracle_programs!(source, mini, ascent::ascent, oracle_shared::ora
     pipeline { print = cq_datalog_test_passes::eval_source_from_round; });
 oracle_shared::oracle_programs!(strata, mini, ascent::ascent, oracle_shared::oracle_input,
     pipeline { print = cq_datalog_test_passes::eval_strata_from_round; });
-oracle_shared::oracle_programs!(incremental, mini, ascent::ascent, oracle_shared::oracle_input,
-    pipeline { print = cq_datalog_test_passes::eval_incremental_from_round; });
+oracle_shared::oracle_programs!(seminaive, mini, ascent::ascent, oracle_shared::oracle_input,
+    pipeline { print = cq_datalog_test_passes::eval_seminaive_from_round; });
 oracle_shared::oracle_programs!(round, mini, ascent::ascent, oracle_shared::oracle_input,
     pipeline { print = cq_datalog_test_passes::eval_round; });
 oracle_shared::oracle_programs!(
@@ -37,7 +37,7 @@ macro_rules! cases {
         const CASES: &[Case] = &[$(Case {
             name: stringify!($name),
             stages: [source::$name::mini, strata::$name::mini,
-                incremental::$name::mini, round::$name::mini, production::$name::mini],
+                seminaive::$name::mini, round::$name::mini, production::$name::mini],
             oracle: oracle::$name::oracle,
         }),*];
     };
@@ -56,7 +56,7 @@ fn all_oracle_programs_refine_each_executable_stage() {
         {
             let data = generate(scenario, 6, seed);
             let expected = (case.oracle)(&data).0;
-            for (stage, evaluate) in ["Source", "Strata", "Incremental", "Round", "production"]
+            for (stage, evaluate) in ["Source", "Strata", "Seminaive", "Round", "production"]
                 .into_iter()
                 .zip(case.stages)
             {

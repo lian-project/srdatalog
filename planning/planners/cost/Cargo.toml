@@ -28,7 +28,7 @@ cq-pipeline.workspace = true
 cq-lang-gpu.workspace = true
 cq-datalog-fork.workspace = true
 cq-datalog-partition = { path = "../../../backends/parallel/partition" }
-cq-datalog-incremental.workspace = true
+cq-datalog-seminaive.workspace = true
 cq-storage = { workspace = true, optional = true }
 cq-load = { workspace = true, optional = true }
 proc-macro2.workspace = true

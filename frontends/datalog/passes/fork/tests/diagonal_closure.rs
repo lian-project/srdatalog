@@ -8,7 +8,7 @@ fn compile(text: &str, specialize: bool) -> Program {
     if specialize {
         strata = cq_datalog_specialize::compile(&strata).unwrap();
     }
-    let inc = cq_datalog_incremental::compile(&strata).unwrap();
+    let inc = cq_datalog_seminaive::compile(&strata).unwrap();
     let storage = cq_datalog_storage::compile(&inc).unwrap();
     cq_datalog_fork::compile(&storage).unwrap()
 }

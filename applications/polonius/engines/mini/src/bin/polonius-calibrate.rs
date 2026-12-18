@@ -126,8 +126,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let run = polonius_mini::select(&variant, &driver).ok_or_else(|| format!("unknown variant/driver {variant}/{driver}"))?;
     let source = polonius_mini::source(&variant, &driver).unwrap();
     let policy_driver = match driver.as_str() {
-        "written" => cq_datalog::incremental::DriverPolicy::WrittenOrder,
-        "delta-first" => cq_datalog::incremental::DriverPolicy::DeltaFirst,
+        "written" => cq_datalog::seminaive::DriverPolicy::WrittenOrder,
+        "delta-first" => cq_datalog::seminaive::DriverPolicy::DeltaFirst,
         other => return Err(format!("calibration compiles records for written or delta-first only, not {other}").into()),
     };
 

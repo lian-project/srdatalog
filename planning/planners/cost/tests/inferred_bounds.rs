@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use cq_cost::cost::inferred::project;
 use cq_cost_model::inferred::{Inferred, InputFacts};
-use cq_lang_datalog_round::incremental::source as dl;
+use cq_lang_datalog_round::seminaive::source as dl;
 use num_bigint::BigInt;
 
 mod support;

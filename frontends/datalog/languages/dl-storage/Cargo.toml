@@ -8,7 +8,7 @@ publish = false
 
 [dependencies]
 cq-datalog-support.workspace = true
-cq-lang-datalog-incremental.workspace = true
+cq-lang-datalog-seminaive.workspace = true
 cq-lang-cq.workspace = true
 cq-lang-structures.workspace = true
 cq-stage.workspace = true

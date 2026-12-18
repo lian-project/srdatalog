@@ -342,7 +342,7 @@ fn authored_connected_rule_order_is_the_hole_plan() {
     cq_storage::counters::reset();
     let advised = program!(pipeline {
         cq = pipeline { plan = renamed_planner; };
-        incremental = cq_datalog::passes::incremental(
+        seminaive = cq_datalog::passes::seminaive(
             plan(HeapAllocHelper, order(Alloc@0, Super, Component, Alloc@1));
         );
     });
@@ -388,7 +388,7 @@ fn in_plan_admission_prunes_known_heads_before_the_trailing_expansion() {
     }
     cq_storage::counters::reset();
     let in_plan = program!(pipeline {
-        incremental = cq_datalog::passes::incremental(plan(Step, order(Reach, Edge, Fan), known(at(level 2))););
+        seminaive = cq_datalog::passes::seminaive(plan(Step, order(Reach, Edge, Fan), known(at(level 2))););
     });
     let in_plan_cost = cq_storage::counters::snapshot();
     cq_storage::counters::reset();
@@ -396,7 +396,7 @@ fn in_plan_admission_prunes_known_heads_before_the_trailing_expansion() {
     let default_cost = cq_storage::counters::snapshot();
     cq_storage::counters::reset();
     let admit = program!(pipeline {
-        incremental = cq_datalog::passes::incremental(plan(Step, known(admit)););
+        seminaive = cq_datalog::passes::seminaive(plan(Step, known(admit)););
     });
     let admit_cost = cq_storage::counters::snapshot();
     assert_eq!(in_plan, admit);

@@ -2,7 +2,7 @@
 
 [Detailed conformance](conformance/datalog.md) compares written premises,
 source checks and invariants. The [paper](compiler.tex) includes the
-[incremental model](incremental.tex) and [compiler contracts](datalog.tex).
+[semi-naive model](seminaive.tex) and [compiler contracts](datalog.tex).
 The [inventory](rules.tsv) maps implementation rules to unique local source
 markers; abstract rules have no implementation claim.
 
@@ -154,7 +154,7 @@ neither arbitrary parallel execution nor hardware memory ordering.
 ### 5. Recursive semantics and legal driver changes
 
 [Iteration](proofs/calculus/Iteration.v) formalizes the inflationary
-[reference semantics](incremental.tex) for one positive component. Facts
+[reference semantics](seminaive.tex) for one positive component. Facts
 can carry relation tags. With seed `S` and monotone `F` satisfying
 `F(∅) = ∅`, the reference starts at `∅` and iterates
 `G(R) = R ∪ S ∪ F(R)`. The owned state starts at `(S,S)`.
@@ -497,7 +497,7 @@ Rust closures or reasons about failure to link a graph.
 [ScheduleExample](proofs/calculus/ScheduleExample.v) models the maximum
 wave width of a particular recursive program. `make -C doc/formal linker`
 also runs the [parsed Rust schedule](../../planning/planners/datalog/examples/support/outcomes.rs)
-from Datalog source through stratification, incrementalization, storage,
+from Datalog source through stratification, semi-naive expansion, storage,
 fork, dependent batching and a width check. It compares exact replay,
 validated replay and selection to Rocq for 25 binding maps, including an invalid prefix,
 a late checked failure, an ineligible result, a tie and non-prefix pins.

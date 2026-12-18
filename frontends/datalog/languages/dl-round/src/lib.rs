@@ -43,7 +43,7 @@ use cq_syntax::{RelationDecl, rust, symbol_name};
 use proc_macro2::TokenStream;
 use quote::{ToTokens, quote};
 use std::collections::BTreeSet;
-pub use storage::incremental;
+pub use storage::seminaive;
 use storage::{record, text::Text};
 use syn::{Expr, Ident};
 mod correspondence;
@@ -351,7 +351,7 @@ pub struct RoundContext {
     pub observer_name: Ident,
     pub round_name: Ident,
     /// The Storage source's DL-Specialize views, copied exactly.
-    pub views: Vec<incremental::strata::source::View>,
+    pub views: Vec<seminaive::strata::source::View>,
     /// DL-FilterView: one hole per filtered view, in view declaration order,
     /// scanning its base's canonical full layout.
     pub view_loads: Vec<ViewHole>,
@@ -364,7 +364,7 @@ impl RoundContext {
             .position(|relation| symbol_name(&relation.declaration.name) == name)
     }
     /// The definition and base relation of a DL-Specialize view relation.
-    pub fn view(&self, relation: usize) -> Option<(&incremental::strata::source::View, usize)> {
+    pub fn view(&self, relation: usize) -> Option<(&seminaive::strata::source::View, usize)> {
         let name = symbol_name(&self.relations.get(relation)?.declaration.name);
         let view = self.views.iter().find(|view| symbol_name(&view.name) == name)?;
         Some((view, self.position(&view.base)?))
@@ -419,10 +419,10 @@ pub struct Planning {
     /// Explicit `Known::At` level pin only; automatic admission follows CQ readiness.
     pub known: Option<usize>,
     /// Ordering inputs handed to the hole's planning invocation as `ordering(...)`
-    /// (DL-PlanningOwner): Incremental delta occurrence (none for a seed), driver,
+    /// (DL-PlanningOwner): Seminaive delta occurrence (none for a seed), driver,
     /// complete source-body permutation and optional stratum index demand.
     pub delta: Option<usize>,
-    pub driver: incremental::DriverPolicy,
+    pub driver: seminaive::DriverPolicy,
     pub permutation: Vec<usize>,
     pub shared_demand: Option<Vec<SharedDemand>>,
     pub origins: Vec<origins::Origin>,
@@ -787,7 +787,7 @@ record!(Hole {
     binding: Option<usize>,
     answer: Vec<AnswerColumn>
 });
-record!(Planning { order: Vec<usize>, authored: bool, steps: Vec<PlanningStep>, smallest: Vec<Vec<usize>>, known: Option<usize>, delta: Option<usize>, driver: incremental::DriverPolicy, permutation: Vec<usize>, shared_demand: Option<Vec<SharedDemand>>, origins: Vec<origins::Origin>, rule: Ident });
+record!(Planning { order: Vec<usize>, authored: bool, steps: Vec<PlanningStep>, smallest: Vec<Vec<usize>>, known: Option<usize>, delta: Option<usize>, driver: seminaive::DriverPolicy, permutation: Vec<usize>, shared_demand: Option<Vec<SharedDemand>>, origins: Vec<origins::Origin>, rule: Ident });
 record!(PlanningStep { occurrence: usize, columns: Option<Vec<Ident>> });
 record!(Execution {
     hole: usize,
@@ -814,7 +814,7 @@ record!(Output {
     relation: usize,
     conversion: Ident
 });
-record!(RoundContext { relations: Vec<Relation>, layouts: Vec<Layout>, delta_layouts: Vec<Layout>, strata: Vec<Stratum>, outputs: Vec<Output>, observer: Option<Expr>, observer_name: Ident, round_name: Ident, views: Vec<incremental::strata::source::View>, view_loads: Vec<ViewHole> });
+record!(RoundContext { relations: Vec<Relation>, layouts: Vec<Layout>, delta_layouts: Vec<Layout>, strata: Vec<Stratum>, outputs: Vec<Output>, observer: Option<Expr>, observer_name: Ident, round_name: Ident, views: Vec<seminaive::strata::source::View>, view_loads: Vec<ViewHole> });
 impl Text for InputSource {
     fn parse_text(input: syn::parse::ParseStream<'_>) -> syn::Result<Self> {
         let kind: Ident = input.parse()?;

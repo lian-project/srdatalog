@@ -1,5 +1,5 @@
 //! Checked Round schedule selection: wave grouping, per-hole scan policies
-//! and synchronous or relational progress. See `cq_datalog_optimizations`.
+//! and synchronous or asynchronous progress. See `cq_datalog_optimizations`.
 
 /// Select a checked evaluation wave partition at the Round boundary.
 #[proc_macro]

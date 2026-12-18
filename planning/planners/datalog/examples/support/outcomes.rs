@@ -1,4 +1,4 @@
-use cq_lang_datalog_round::{Program, incremental::source};
+use cq_lang_datalog_round::{Program, seminaive::source};
 use cq_schedule::{
     policy::{self, Mode, PlanError},
     symbolic::{Bindings, Error},
@@ -48,7 +48,7 @@ pub fn compare() {
     let function = |body: &str| {
         format!(
             "fn(q) {{
-        s <- stratify(q); i <- incremental(s); t <- storage(i); r <- fork(t);
+        s <- stratify(q); i <- seminaive(s); t <- storage(i); r <- fork(t);
         {body} return y;
     }}"
         )

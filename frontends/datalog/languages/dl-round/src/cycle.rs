@@ -91,7 +91,7 @@ impl Certificate {
         {
             return None;
         }
-        let inc = &p.storage.incremental;
+        let inc = &p.storage.seminaive;
         let source = &inc.strata.source;
         let init = &source.rules[inc.variants[seed.variant].rule];
         let input = single(init)?;
@@ -174,7 +174,7 @@ pub fn recognize(p: &Program, index: usize) -> Option<CycleMembers<'_>> {
     if !u32_columns(p, *closure, 2) || ctx.observer.is_some() {
         return None;
     }
-    let inc = &p.storage.incremental;
+    let inc = &p.storage.seminaive;
     let name = symbol_name(&ctx.relations[*closure].declaration.name);
     let consumer = ctx
         .strata

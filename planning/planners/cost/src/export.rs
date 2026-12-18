@@ -321,11 +321,11 @@ pub fn export_datalog(source: &str, program: &round::Program, plans: &[(cq::Prog
         )?,
     }
     require(plans.len() == program.holes.len(), "export requires exactly one checked VO per Round hole")?;
-    let mut parsed: round::incremental::source::Program = syn::parse_str(source)?;
-    let original = &program.storage.incremental.strata.source;
+    let mut parsed: round::seminaive::source::Program = syn::parse_str(source)?;
+    let original = &program.storage.seminaive.strata.source;
     // CK-DL-Specialize: erasing the views (WF-DL-Specialization), then the
     // hoisted invariants (DL-InvariantProjection) recovers the authored source exactly.
-    let mut authored = round::incremental::source::invariants::erase(&round::incremental::source::views::erase(original)?)?;
+    let mut authored = round::seminaive::source::invariants::erase(&round::seminaive::source::views::erase(original)?)?;
     let source_form = if parsed == authored {
         SourceForm::Authored
     } else if &parsed == original {
@@ -342,14 +342,14 @@ pub fn export_datalog(source: &str, program: &round::Program, plans: &[(cq::Prog
     for (stratum, component) in program.context.strata.iter().enumerate() {
         for (seed, rules) in [(true, &component.seeds), (false, &component.steps)] {
             for rule in rules {
-                let variant = &program.storage.incremental.variants[rule.variant];
+                let variant = &program.storage.seminaive.variants[rule.variant];
                 require(origins[rule.hole].is_none(), "a Round hole has multiple owners")?;
                 guards[rule.hole] = rule.guards.len();
                 origins[rule.hole] = Some(Origin::Rule {
                     stratum, seed, variant: rule.variant, source_rule: variant.rule,
                     source_label: original.labels[variant.rule].as_ref().map(symbol_name),
                     head_relation: rule.head, original_delta: variant.delta,
-                    driver: text(&program.storage.incremental.driver), permutation: variant.order.clone(),
+                    driver: text(&program.storage.seminaive.driver), permutation: variant.order.clone(),
                     authored: variant.authored, admission: rule.known.text().to_string(),
                     fanout: rule.fanout.iter().map(|f| f.text().to_string()).collect(),
                 });
@@ -381,7 +381,7 @@ pub fn export_datalog(source: &str, program: &round::Program, plans: &[(cq::Prog
         let mut record = hole(&input.cq, normal, id, plan, origin)?;
         if let Origin::Rule { variant, source_rule, original_delta, .. } = &record.origin {
             let variant_index = *variant;
-            let variant = &program.storage.incremental.variants[variant_index];
+            let variant = &program.storage.seminaive.variants[variant_index];
             // DL-ViewGuard: the hole's CQ body is the variant body without its
             // guard occurrences, recorded as Storage guard reads; map each hole
             // position to the variant position it keeps.
@@ -546,13 +546,13 @@ pub fn compile_cq(source: &str, options: &cq_planning::PlanOptions, configuratio
 pub fn compile_datalog(source: &str, configuration: Configuration) -> Result<PlannerInput> {
     compile_datalog_with(source, configuration, cq_datalog_configuration::DatalogConfiguration::default())
 }
-/// The production route with `incremental(driver(..))`, so the costed
+/// The production route with `seminaive(driver(..))`, so the costed
 /// incumbent is the order the target runs.
-pub fn compile_datalog_with_driver(source: &str, configuration: Configuration, driver: cq_datalog_incremental::DriverPolicy) -> Result<PlannerInput> {
+pub fn compile_datalog_with_driver(source: &str, configuration: Configuration, driver: cq_datalog_seminaive::DriverPolicy) -> Result<PlannerInput> {
     let mut datalog = cq_datalog_configuration::DatalogConfiguration::default();
-    datalog.incremental = Some(cq_stage::Invocation {
-        path: syn::parse_quote!(::cq_datalog::passes::incremental),
-        arguments: cq_datalog_configuration::passes::incremental_packet(driver, &[]),
+    datalog.seminaive = Some(cq_stage::Invocation {
+        path: syn::parse_quote!(::cq_datalog::passes::seminaive),
+        arguments: cq_datalog_configuration::passes::seminaive_packet(driver, &[]),
     });
     compile_datalog_with(source, configuration, datalog)
 }

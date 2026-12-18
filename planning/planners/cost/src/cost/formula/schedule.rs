@@ -322,7 +322,7 @@ impl Schedule {
             profile,
             space,
             |env| {
-                variants = env.planned.storage.incremental.variants.len();
+                variants = env.planned.storage.seminaive.variants.len();
                 compose(env)
             },
             Ok,

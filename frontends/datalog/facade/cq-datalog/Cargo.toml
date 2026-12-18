@@ -22,7 +22,7 @@ cq-datalog-configuration.workspace = true
 cq-datalog-macros.workspace = true
 cq-lang-datalog-source.workspace = true
 cq-lang-datalog-strata.workspace = true
-cq-lang-datalog-incremental.workspace = true
+cq-lang-datalog-seminaive.workspace = true
 cq-lang-datalog-storage.workspace = true
 cq-lang-datalog-round.workspace = true
 cq-storage.workspace = true
@@ -47,7 +47,7 @@ cq-datalog-parallel = { path = "../../../../backends/parallel" }
 cq-datalog-parallel-runtime = { path = "../../../../backends/parallel/runtime" }
 cq-datalog-partition = { path = "../../../../backends/parallel/partition" }
 cq-datalog-stratify.workspace = true
-cq-datalog-incremental.workspace = true
+cq-datalog-seminaive.workspace = true
 cq-datalog-storage.workspace = true
 cq-datalog-fork.workspace = true
 cq-planning.workspace = true

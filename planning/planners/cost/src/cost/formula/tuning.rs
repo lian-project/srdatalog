@@ -11,9 +11,10 @@ use std::collections::BTreeMap;
 pub enum ExecutionModel { Pull, Push }
 
 /// The producer has exactly one expansion protocol, not three independent flags.
+/// `ResumePasses(n)`: n launches of one dispatch, each resuming the expansions the previous one saved.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub enum ExpansionPolicy { Private, Shared, Frontier(u32) }
+pub enum ExpansionPolicy { Private, Shared, ResumePasses(u32) }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -67,7 +68,7 @@ fn matching<'a>(input: &'a PlannerInput, mut includes: impl FnMut(&Origin) -> bo
 
 impl CodegenPlan {
     /// Transform a family of full queues. No key or view hole is an
-    /// Incremental variant. Queue transformations compose in program order.
+    /// Seminaive variant. Queue transformations compose in program order.
     pub fn on_rules(
         &mut self,
         env: &PlanningContext<'_, '_>,
@@ -99,7 +100,7 @@ pub struct PlanConstraints {
     pub host_rates: Option<HostRates>,
     #[serde(default)]
     pub variants: BTreeMap<usize, RuleConstraints>,
-    /// First reads of reorderable positive atoms, keyed by Incremental version.
+    /// First reads of reorderable positive atoms, keyed by Seminaive version.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub join_orders: BTreeMap<usize, Vec<usize>>,
     /// Equality with the complete input valuation, including partial reads.
@@ -160,8 +161,8 @@ impl PlanConstraints {
                 || ((pin.sequential_threshold.is_some() || pin.grain_size.is_some() || pin.chunks_per_worker.is_some()) && target != Target::CpuPar) {
                 return Err(error(format!("variant {variant}: tuning does not apply to this target")));
             }
-            if matches!(pin.expansion_pool, Some(ExpansionPolicy::Frontier(0 | 1))) {
-                return Err(error(format!("variant {variant}: a frontier needs at least two passes")));
+            if matches!(pin.expansion_pool, Some(ExpansionPolicy::ResumePasses(0 | 1))) {
+                return Err(error(format!("variant {variant}: `resume_passes` needs at least two passes")));
             }
             if seed && pin.reserve_previous_output == Some(true) {
                 return Err(error(format!("variant {variant}: seed has no previous publication")));

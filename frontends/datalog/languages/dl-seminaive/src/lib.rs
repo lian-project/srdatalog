@@ -1,4 +1,4 @@
-//! DL-Incremental records a semi-naive changing-position cover.
+//! DL-Seminaive records a semi-naive changing-position cover (Bancilhon, 1986).
 //! Delta rounds read frozen lower components and preserve written Rust clauses.
 //! Each variant selects one changing positive occurrence; every such occurrence
 //! is covered at least once. Repeated variants are admissible for set relations.
@@ -47,7 +47,7 @@ impl ToTokens for DriverPolicy {
     }
 }
 pub mod kw {
-    syn::custom_keyword!(incremental);
+    syn::custom_keyword!(seminaive);
     syn::custom_keyword!(scheme);
     syn::custom_keyword!(seminaive_covering);
     syn::custom_keyword!(driver);
@@ -382,7 +382,7 @@ fn number(input: ParseStream<'_>) -> syn::Result<usize> {
 impl Parse for Program {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         let strata: strata::Program = input.parse()?;
-        input.parse::<kw::incremental>()?;
+        input.parse::<kw::seminaive>()?;
         let body;
         syn::braced!(body in input);
         body.parse::<kw::scheme>()?;
@@ -543,7 +543,7 @@ impl ToTokens for Program {
             quote!(delta #relation = #name;)
         });
         tokens.extend(
-            quote!(#strata incremental { scheme seminaive_covering; driver #driver; #(#deltas)* #(#variants)* }),
+            quote!(#strata seminaive { scheme seminaive_covering; driver #driver; #(#deltas)* #(#variants)* }),
         );
     }
 }
@@ -794,7 +794,7 @@ fn check_rewrite_admitted(source: &Program, target: &Program) -> syn::Result<()>
     ensure(
         source.strata == target.strata,
         target,
-        "incremental rewrite changed the strata program",
+        "seminaive rewrite changed the strata program",
     )
 }
 /// The rewrite callback assumes `cq_stage::run` checked both contracts.

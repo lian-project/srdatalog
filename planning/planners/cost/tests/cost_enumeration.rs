@@ -321,8 +321,8 @@ fn opaque_barrier_limits_advice_to_the_first_source_positive_prefix() {
 fn delta_first(source: &str) -> PlannerInput {
     let original = syn::parse_str(source).unwrap();
     let strata = cq_datalog_stratify::compile(&original).unwrap();
-    let incremental = cq_datalog_incremental::compile_with_driver(&strata, cq_datalog_incremental::DriverPolicy::DeltaFirst).unwrap();
-    let storage = cq_datalog_storage::compile(&incremental).unwrap();
+    let seminaive = cq_datalog_seminaive::compile_with_driver(&strata, cq_datalog_seminaive::DriverPolicy::DeltaFirst).unwrap();
+    let storage = cq_datalog_storage::compile(&seminaive).unwrap();
     let program = cq_datalog_fork::compile(&storage).unwrap();
     let plans = program.holes.iter().map(|hole| {
         let pipeline = hole.invocation_pipeline().unwrap();

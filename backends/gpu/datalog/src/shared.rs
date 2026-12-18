@@ -82,11 +82,11 @@ fn body(program: &Program, component: usize, rule: &RuleHole, symbols: &Symbols)
         if ctx.view(relation).is_some() { return None; }
         let decl = cq.declarations.iter().find(|d| d.name == atom.relation)?;
         if decl.columns.len() != atom.args.len() || !decl.columns.iter().all(column_ok) { return None; }
-        if is_delta { delta = Some((program.storage.incremental.variants[rule.variant].delta?, host.clone())); }
+        if is_delta { delta = Some((program.storage.seminaive.variants[rule.variant].delta?, host.clone())); }
         let before = names.len();
         // A DL-FanBack root's trailing wildcards are unread sorted columns.
         // Every other body keeps the all-variable requirement unchanged.
-        let read = if i == 0 && program.storage.incremental.variants[rule.variant].fanback {
+        let read = if i == 0 && program.storage.seminaive.variants[rule.variant].fanback {
             atom.args.len() - atom.args.iter().rev().take_while(|a| matches!(cq_syntax::rust::unparen(a), syn::Expr::Infer(_))).count()
         } else {
             atom.args.len()

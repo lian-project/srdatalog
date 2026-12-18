@@ -79,7 +79,7 @@ fn error(label: &str, e: impl ToTokens, why: &str) -> syn::Error {
 
 impl Inputs {
     pub(crate) fn check(program: &Program, hooks: &HoleHooks) -> syn::Result<Self> {
-        let src = &program.storage.incremental.strata.source;
+        let src = &program.storage.seminaive.strata.source;
         if let Some(observer) = src.observer.as_ref().or(program.context.observer.as_ref()) {
             return Err(error(&src.name.to_string(), observer, "host observer callback before step"));
         }
@@ -93,7 +93,7 @@ impl Inputs {
     /// constants of each view (DL-Specialize removed them from the rules;
     /// GPU-FixedPrefix reads them as staged values).
     pub(crate) fn stage(program: &Program) -> syn::Result<Self> {
-        let src = &program.storage.incremental.strata.source;
+        let src = &program.storage.seminaive.strata.source;
         let mut fresh = Fresh::new(src);
         let witness = fresh.id("rule_carrier");
         let mut inputs = Self { symbols: Symbols::from_program(&program.storage)?,

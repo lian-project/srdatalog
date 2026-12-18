@@ -2,7 +2,7 @@
 //! `round = [cq_datalog_parallel::partition(threshold = 1024, grain = 64)];`
 //! and `print = cq_datalog_parallel::print_rounds;` in the Datalog pipeline.
 //! Checked Storage/Round refinements precede all CQ hole expansion.
-//! To tune one Incremental variant independently of admission/publication,
+//! To tune one Seminaive variant independently of admission/publication,
 //! place `cq_datalog_parallel::scan_policy([{ variant { 3 } grain { 8 }
 //! inline_below { 32 } }])` immediately before `partition`. Other variants
 //! keep their schedule or inherit the global partition arguments. A variant

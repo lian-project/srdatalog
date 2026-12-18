@@ -659,7 +659,7 @@ pub fn bindings(program: &Program, holes: &[TokenStream]) -> Vec<TokenStream> {
             bindings.push(quote!(let mut #delta: #provider = #init;));
             if calibrated() {
                 let kept = kept_deltas(delta);
-                // Behind a lock: a relational schedule publishes from a shared closure.
+                // Behind a lock: an asynchronous schedule publishes from a shared closure.
                 bindings.push(quote!(
                     let #kept: ::std::sync::Mutex<(usize, usize, ::std::vec::Vec<(usize, usize, #provider)>)>
                         = ::std::sync::Mutex::new((0, 0, ::std::vec::Vec::new()));
@@ -1096,7 +1096,7 @@ pub fn delta_swap(relation: &round::Relation) -> TokenStream {
     })
 }
 /// PS-After: what a printer emits where a relation's delta is about to be
-/// consumed (a round's evaluation; a relational hole): the rows published
+/// consumed (a round's evaluation; an asynchronous hole): the rows published
 /// until now are what its rows can meet. Nothing in an ordinary build.
 pub fn consumption_mark(relation: &round::Relation) -> TokenStream {
     let Some(delta) = relation.delta_host.as_ref().filter(|_| calibrated()) else { return TokenStream::new() };

@@ -3,13 +3,13 @@
 //! DL-AdmitOnce and the schedule read.
 use cq_datalog_fork::{check, compile, compile_with};
 use cq_lang_datalog_round::{
-    self as round, Admission, Fanout, cq::BodyItem, incremental, incremental::strata::source,
+    self as round, Admission, Fanout, cq::BodyItem, seminaive, seminaive::strata::source,
     storage,
 };
 use proc_macro2::TokenStream;
 use quote::{ToTokens, quote};
 
-fn strata() -> cq_lang_datalog_round::incremental::strata::Program {
+fn strata() -> cq_lang_datalog_round::seminaive::strata::Program {
     strata_with(quote!())
 }
 
@@ -32,32 +32,32 @@ fn source_with(evidence: TokenStream) -> source::Program {
     .unwrap()
 }
 
-fn strata_with(evidence: TokenStream) -> cq_lang_datalog_round::incremental::strata::Program {
+fn strata_with(evidence: TokenStream) -> cq_lang_datalog_round::seminaive::strata::Program {
     cq_datalog_stratify::compile(&source_with(evidence)).unwrap()
 }
 
 /// Flag and Twice advised `known(at(level 1))`; Pair left at the default.
 fn program() -> storage::Program {
     let strata = strata();
-    let plans = ["Flag", "Twice"].map(|rule| cq_datalog_incremental::RulePlan {
+    let plans = ["Flag", "Twice"].map(|rule| cq_datalog_seminaive::RulePlan {
         rule: syn::Member::Named(syn::Ident::new(rule, proc_macro2::Span::call_site())),
         delta: None,
         order: Vec::new(),
         smallest: Vec::new(),
-        known: Some(incremental::Known::At(1)),
+        known: Some(seminaive::Known::At(1)),
     });
-    let incremental = cq_datalog_incremental::compile_with_advice(
+    let seminaive = cq_datalog_seminaive::compile_with_advice(
         &strata,
-        cq_datalog_incremental::DriverPolicy::WrittenOrder,
+        cq_datalog_seminaive::DriverPolicy::WrittenOrder,
         &plans,
     )
     .unwrap();
-    cq_datalog_storage::compile(&incremental).unwrap()
+    cq_datalog_storage::compile(&seminaive).unwrap()
 }
 
 fn unadvised(evidence: TokenStream) -> (storage::Program, round::Program) {
-    let incremental = cq_datalog_incremental::compile(&strata_with(evidence)).unwrap();
-    let source = cq_datalog_storage::compile(&incremental).unwrap();
+    let seminaive = cq_datalog_seminaive::compile(&strata_with(evidence)).unwrap();
+    let source = cq_datalog_storage::compile(&seminaive).unwrap();
     let target = compile(&source).unwrap();
     check(&source, &target).unwrap();
     (source, target)
@@ -387,7 +387,7 @@ fn fork_correspondence_erases_exactly_the_committed_read() {
 fn non_identity_canonical_order_permutes_the_committed_key() {
     let mut source = program();
     let pair = source
-        .incremental
+        .seminaive
         .strata
         .source
         .declarations
@@ -435,7 +435,7 @@ fn non_identity_canonical_order_permutes_the_committed_key() {
     assert!(check(&source, &changed).is_err());
 }
 
-fn advised(known: incremental::Known, order: bool) -> syn::Result<round::Program> {
+fn advised(known: seminaive::Known, order: bool) -> syn::Result<round::Program> {
     let source = syn::parse2(quote! {
         struct Advice;
         relation E(x:i32,y:i32) = (e);
@@ -447,7 +447,7 @@ fn advised(known: incremental::Known, order: bool) -> syn::Result<round::Program
     })
     .unwrap();
     let strata = cq_datalog_stratify::compile(&source).unwrap();
-    let plans = ["Flag", "Pair"].map(|rule| cq_datalog_incremental::RulePlan {
+    let plans = ["Flag", "Pair"].map(|rule| cq_datalog_seminaive::RulePlan {
         rule: syn::Member::Named(syn::Ident::new(rule, proc_macro2::Span::call_site())),
         delta: None,
         order: if order {
@@ -458,18 +458,18 @@ fn advised(known: incremental::Known, order: bool) -> syn::Result<round::Program
         smallest: Vec::new(),
         known: Some(known),
     });
-    let incremental = cq_datalog_incremental::compile_with_advice(
+    let seminaive = cq_datalog_seminaive::compile_with_advice(
         &strata,
-        cq_datalog_incremental::DriverPolicy::WrittenOrder,
+        cq_datalog_seminaive::DriverPolicy::WrittenOrder,
         &plans,
     )?;
-    compile(&cq_datalog_storage::compile(&incremental)?)
+    compile(&cq_datalog_storage::compile(&seminaive)?)
 }
 
 #[test]
 fn known_advice_pins_admission_and_transports_the_level() {
     // known(admit) keeps the committed probe at admission.
-    let admit = advised(incremental::Known::Admit, false).unwrap();
+    let admit = advised(seminaive::Known::Admit, false).unwrap();
     assert!(
         rules(&admit)
             .iter()
@@ -484,7 +484,7 @@ fn known_advice_pins_admission_and_transports_the_level() {
     }
     // known(at(level 2)): Pair's `z` binds at read 2, Flag's `x` at read 1.
     for order in [false, true] {
-        let at = advised(incremental::Known::At(2), order).unwrap();
+        let at = advised(seminaive::Known::At(2), order).unwrap();
         for rule in rules(&at) {
             assert_eq!(rule.known, Admission::InPlan);
             let hole = &at.holes[rule.hole];
@@ -499,7 +499,7 @@ fn known_advice_pins_admission_and_transports_the_level() {
         }
     }
     // Level 1 precedes Pair's last head binding.
-    assert!(advised(incremental::Known::At(1), false).is_err());
+    assert!(advised(seminaive::Known::At(1), false).is_err());
 }
 
 #[test]
@@ -508,8 +508,8 @@ fn advised_in_plan_requires_a_planning_owner() {
         quote!(cq = pipeline { custom::lower, ::mini_linq::passes::translate_pull }; lower = 0;);
     // Without a recorded planning invocation the default is admit even where
     // a `multiply` read follows the head binding: no known option is placed.
-    let incremental = cq_datalog_incremental::compile(&strata()).unwrap();
-    let default = cq_datalog_storage::compile(&incremental).unwrap();
+    let seminaive = cq_datalog_seminaive::compile(&strata()).unwrap();
+    let default = cq_datalog_storage::compile(&seminaive).unwrap();
     let target = compile_with(&default, queue.clone()).unwrap();
     for hole in &target.holes {
         assert!(hole.plan.is_none());
@@ -535,7 +535,7 @@ fn recorded_planning_preserves_only_explicit_known_pins() {
         invalid.holes[hole].planning.as_mut().unwrap().known = Some(level);
         assert!(check(&storage, &invalid).is_err());
     }
-    let authored = advised(incremental::Known::At(2), true).unwrap();
+    let authored = advised(seminaive::Known::At(2), true).unwrap();
     let hole = rule(&authored, "Flag").hole;
     let mutations: &[fn(&mut round::Planning)] = &[
         |p| p.order.swap(0, 1),

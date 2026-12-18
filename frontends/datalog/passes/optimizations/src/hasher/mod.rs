@@ -67,7 +67,7 @@ fn select(
 
 fn layout_schema(program: &storage::Program, layout: &storage::Layout) -> (Type, Type) {
     let declaration = program
-        .incremental
+        .seminaive
         .strata
         .source
         .declarations

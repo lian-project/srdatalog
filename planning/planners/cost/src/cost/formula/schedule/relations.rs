@@ -2,7 +2,7 @@
 //! a generated view or the position of a read in a chosen execution plan.
 use super::{Action, Domain, Operation, Origin, PlannerInput, Result, Statement, error};
 use crate::cost::advice;
-use cq_datalog_incremental::OrderAtom;
+use cq_datalog_seminaive::OrderAtom;
 use cq_syntax::symbol_name;
 use proc_macro2::TokenStream;
 use std::{collections::BTreeMap, rc::Rc};
@@ -75,7 +75,7 @@ impl Relations {
     pub(in crate::cost::formula) fn new(input: &PlannerInput) -> Result<Self> {
         let recorded = advice::recorded(input)?;
         let erased = advice::erased(&recorded)?;
-        let source = &recorded.storage.incremental.strata.source;
+        let source = &recorded.storage.seminaive.strata.source;
         let mut rules = BTreeMap::new();
         let mut variants = BTreeMap::new();
         for h in &input.holes {

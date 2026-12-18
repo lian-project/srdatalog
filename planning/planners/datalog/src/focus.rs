@@ -1,8 +1,8 @@
 //! A rule embeds a child computation, not a second scheduling language.
 use super::{Library, compiler::Compiler};
 use cq_cost_model::record::{ExportError, Result};
-use cq_datalog_incremental::OrderAtom;
-use cq_lang_datalog_round::{Program, incremental::strata};
+use cq_datalog_seminaive::OrderAtom;
+use cq_lang_datalog_round::{Program, seminaive::strata};
 use cq_schedule::contract::Optimization;
 use cq_stage::Language;
 use cq_stage_schedule::{Boundary, RegionInput, residual};
@@ -42,7 +42,7 @@ impl Rule {
     }
 
     fn hole(&self, program: &Program) -> Result<usize> {
-        let inc = &program.storage.incremental;
+        let inc = &program.storage.seminaive;
         let source = &inc.strata.source;
         let rule = source
             .labels
@@ -50,7 +50,7 @@ impl Rule {
             .position(|l| l.as_ref() == Some(&self.label))
             .ok_or_else(|| ExportError(format!("no rule named `{}`", self.label)))?;
         let delta = if let Some(atom) = &self.delta {
-            // As in Incremental advice, @n is an authored body clause, NOT a
+            // As in Seminaive advice, @n is an authored body clause, NOT a
             // position in the reordered or view-specialized CQ.
             let erased = source
                 .specialized()

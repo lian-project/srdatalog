@@ -147,7 +147,7 @@ fn emit_ranked(program: &source::Program, ranks: &[usize]) -> syn::Result<TokenS
 
 /// Evaluate a recorded CQ query over borrowed, typed input sets. Reference
 /// outputs (negation-key projections) retain the input column borrow instead
-/// of cloning its referent. The ordinary source/Incremental path stays owned.
+/// of cloning its referent. The ordinary source/Seminaive path stays owned.
 pub(crate) fn emit_query(
     query: &source::Query,
     state: &syn::Ident,

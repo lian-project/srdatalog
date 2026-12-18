@@ -38,7 +38,7 @@ compile_error!("select at most one advice experiment; authored advice requires t
 // Baseline, authored experiments and generated cost advice share one pipeline.
 macro_rules! engine {
     ($($advice:tt)*) => {
-srd_doop_shared::srd_doop_engine!(run, incremental(driver(delta_first); $($advice)*), pipeline {
+srd_doop_shared::srd_doop_engine!(run, seminaive(driver(delta_first); $($advice)*), pipeline {
     // Device layouts are sorted complete rows: membership needs no order of its own.
     storage_rewrites = [::cq_datalog_canonical::canonical(ordered), ::cq_gpu_datalog::device_storage];
     cq = pipeline {

@@ -9,7 +9,7 @@
 //! and every other cycle survives intact when we discard edges crossing
 //! (F,B) classes. In particular a singleton needs a real self-edge. The
 //! greatest remaining vertex loses all its incident edges in every peel.
-use gpu_relational_runtime::{interval::read_u64, Buffer, Column, DeviceRadixRun, RadixLayout, Result, SortedBatch};
+use gpu_relational_runtime::{interval::read_u64, Buffer, Column, RadixDirectoryRun, RadixLayout, Result, SortedBatch};
 use cuda_core::LaunchConfig1D;
 use std::sync::Arc;
 
@@ -21,7 +21,7 @@ thread_local! {
 /// Return sorted, distinct (v,v) words for the initial publication. Both
 /// canonical columns are unsigned 32-bit keys, most significant first.
 pub fn diagonal(
-    state: &DeviceRadixRun<u64, u64, ()>,
+    state: &RadixDirectoryRun<u64, u64, ()>,
     edges: &RadixLayout<(u32, u32), (), u64, u64, ()>,
 ) -> Result<SortedBatch<u64>> {
     edges.validate(&[Column::U32, Column::U32])?;
@@ -122,7 +122,7 @@ pub fn diagonal(
 
 #[cuda_host::cuda_module]
 mod cycle_kernels {
-    use gpu_relational_runtime::{radix_run::device::{decode_key, locate_key}, RadixLayoutView};
+    use gpu_relational_runtime::{radix_directory_run::device::{decode_key, locate_key}, RadixLayoutView};
     use cuda_device::{
         atomic::{AtomicOrdering::Relaxed, DeviceAtomicU32, DeviceAtomicU64},
         device, kernel, launch_bounds, launch_contract, thread, warp, DynamicSharedArray,

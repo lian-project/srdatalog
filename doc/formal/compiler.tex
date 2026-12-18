@@ -1,5 +1,5 @@
 \input{common}
-\title{SRDatalog: Incremental Evaluation and Checked Compilation}
+\title{SRDatalog: Semi-naive Evaluation and Checked Compilation}
 \author{Language contracts, admission, storage and parallel rounds}
 \date{}
 \begin{document}
@@ -8,6 +8,6 @@ SRDatalog compiles rules into checked round programs whose query holes use
 \href{https://github.com/lian-project/mini-linq/blob/main/doc/formal/compiler.tex}{MiniLinq}. Each hole consumes a set and
 preserves the reference answer under the host and representation premises.
 This specification states the additional obligations at the fixpoint boundary.
-\input{incremental}
+\input{seminaive}
 \input{datalog}
 \end{document}

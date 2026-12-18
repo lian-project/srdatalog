@@ -241,7 +241,7 @@ pub fn device(printer: &mut Printer<'_>) {
             match s.expansion_pool {
                 ExpansionPolicy::Shared => out.push("expansion_pool(shared)"),
                 ExpansionPolicy::Private => out.push("expansion_pool(private)"),
-                ExpansionPolicy::Frontier(n) => out.push(format_args!("frontier_passes({n})")),
+                ExpansionPolicy::ResumePasses(n) => out.push(format_args!("resume_passes({n})")),
             }
         }
         Ok(())

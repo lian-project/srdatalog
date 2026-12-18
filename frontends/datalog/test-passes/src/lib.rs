@@ -2,7 +2,7 @@
 //! Every rewrite uses the ordinary checked `cq_stage::rewrite` boundary.
 //! `eval_source!` is an independent typed reference, not a production printer.
 mod reference;
-mod reference_incremental;
+mod reference_seminaive;
 mod reference_round;
 #[cfg(test)]
 mod reference_tests;
@@ -97,14 +97,14 @@ pub fn eval_source(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     }
 }
 
-/// Execute the recorded semi-naive Incremental program as typed set relations.
+/// Execute the recorded Seminaive program as typed set relations.
 #[proc_macro]
-pub fn eval_incremental(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
-    cq_stage::pass::<cq_lang_datalog_incremental::Program, syn::Expr>(
+pub fn eval_seminaive(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    cq_stage::pass::<cq_lang_datalog_seminaive::Program, syn::Expr>(
         input.into(),
         |program, args| {
             no_arguments(args)?;
-            syn::parse2(reference_incremental::emit(program)?)
+            syn::parse2(reference_seminaive::emit(program)?)
         },
     )
     .into()
@@ -120,14 +120,14 @@ pub fn eval_round(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     .into()
 }
 
-/// Evaluate the Incremental meaning retained inside a checked Round program.
+/// Evaluate the Seminaive meaning retained inside a checked Round program.
 /// This terminal permits identical corpus inputs at each pipeline boundary.
 #[proc_macro]
-pub fn eval_incremental_from_round(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+pub fn eval_seminaive_from_round(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     cq_stage::pass::<cq_lang_datalog_round::Program, syn::Expr>(input.into(), |program, args| {
         no_arguments(args)?;
         cq_lang_datalog_round::contract::check(program)?;
-        syn::parse2(reference_incremental::emit(&program.storage.incremental)?)
+        syn::parse2(reference_seminaive::emit(&program.storage.seminaive)?)
     })
     .into()
 }
@@ -138,7 +138,7 @@ pub fn eval_source_from_round(input: proc_macro::TokenStream) -> proc_macro::Tok
     cq_stage::pass::<cq_lang_datalog_round::Program, syn::Expr>(input.into(), |program, args| {
         no_arguments(args)?;
         cq_lang_datalog_round::contract::check(program)?;
-        syn::parse2(reference::emit(&program.storage.incremental.strata.source)?)
+        syn::parse2(reference::emit(&program.storage.seminaive.strata.source)?)
     })
     .into()
 }
@@ -149,7 +149,7 @@ pub fn eval_strata_from_round(input: proc_macro::TokenStream) -> proc_macro::Tok
     cq_stage::pass::<cq_lang_datalog_round::Program, syn::Expr>(input.into(), |program, args| {
         no_arguments(args)?;
         cq_lang_datalog_round::contract::check(program)?;
-        syn::parse2(reference::emit_strata(&program.storage.incremental.strata)?)
+        syn::parse2(reference::emit_strata(&program.storage.seminaive.strata)?)
     })
     .into()
 }

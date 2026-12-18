@@ -167,14 +167,14 @@ pub fn code_n(words: &cq_word::Dictionary, word: i64) -> i32 {
 pub mod engine {
     #[cfg(all(feature = "par", not(feature = "phase-timing")))]
     crate::ddisasm_full_engine!(run_par, &::cq_word::Dictionary, pipeline {
-        incremental = ::cq_datalog::passes::incremental(driver(delta_first););
+        seminaive = ::cq_datalog::passes::seminaive(driver(delta_first););
         storage_rewrites = [::cq_datalog_parallel::shard_storage(layouts(sharded))];
         round = [::cq_datalog_parallel::partition(threshold = 64)];
         print = ::cq_datalog_parallel::print_rounds;
     });
     #[cfg(all(feature = "par", feature = "phase-timing"))]
     crate::ddisasm_full_engine!(run_par, &::cq_word::Dictionary, pipeline {
-        incremental = ::cq_datalog::passes::incremental(driver(delta_first););
+        seminaive = ::cq_datalog::passes::seminaive(driver(delta_first););
         storage_rewrites = [::cq_datalog_parallel::shard_storage(layouts(sharded))];
         fork = ::cq_datalog::passes::fork(timing = phases;);
         round = [::cq_datalog_parallel::partition(threshold = 64)];
@@ -182,7 +182,7 @@ pub mod engine {
     });
     #[cfg(feature = "seq")]
     crate::ddisasm_full_engine!(run_seq, &::cq_word::Dictionary, pipeline {
-        incremental = ::cq_datalog::passes::incremental(driver(delta_first););
+        seminaive = ::cq_datalog::passes::seminaive(driver(delta_first););
     });
 }
 

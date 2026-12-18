@@ -7,7 +7,7 @@ VarPointsTo(*heap,*var) :- Alloc(heap,var);
 VarPointsTo(*heap,*to) :- VarPointsTo(other,from), VarPointsTo(heap,from), Assign(to,from);
 VarPointsTo(*heap,*to) :- Assign(to,from), where to != 0, if 10 / *to > 0, VarPointsTo(heap,from), VarPointsTo(heap,to);
 strata { component [VarPointsTo]; }
-incremental { scheme seminaive_covering;
+seminaive { scheme seminaive_covering;
 
 
     delta VarPointsTo = RecentPointsTo;

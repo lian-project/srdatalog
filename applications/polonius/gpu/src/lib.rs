@@ -8,13 +8,13 @@
 macro_rules! gpu_variant {
     (
         $name:ident, $variant:ident, $tag:ident,
-        incremental { $($incremental:tt)* },
+        seminaive { $($seminaive:tt)* },
         schedule [ $($schedule:tt)* ],
         bind { $($bind:tt)* }
         $(, print { $($print:tt)* })?
     ) => {
         polonius_shared::polonius_engine!($name, $variant, pipeline {
-            incremental = ::cq_datalog::passes::incremental($($incremental)*);
+            seminaive = ::cq_datalog::passes::seminaive($($seminaive)*);
             storage_rewrites = [::cq_datalog_canonical::canonical(ordered), ::cq_gpu_datalog::device_storage];
             cq = pipeline {
                 physical = [::cq_gpu_sequence::capture_constants];
@@ -34,19 +34,19 @@ macro_rules! gpu_variant {
 
 // The M1 pipeline: delta-first driver, grouped head cursors, default (whole) waves.
 gpu_variant!(run_guarded, guarded, gpu_guarded,
-    incremental { driver(delta_first); }, schedule [], bind { binding = 5, head_cursor });
+    seminaive { driver(delta_first); }, schedule [], bind { binding = 5, head_cursor });
 gpu_variant!(run_ordered, ordered, gpu_ordered,
-    incremental { driver(delta_first); }, schedule [], bind { binding = 5, head_cursor });
+    seminaive { driver(delta_first); }, schedule [], bind { binding = 5, head_cursor });
 gpu_variant!(run_linear, linear, gpu_linear,
-    incremental { driver(delta_first); }, schedule [], bind { binding = 5, head_cursor });
+    seminaive { driver(delta_first); }, schedule [], bind { binding = 5, head_cursor });
 // Evaluation-mode alternatives of `guarded` (same rounds, other host checks):
 // legacy per-attempt count checks instead of head cursors, and one wave per hole.
 gpu_variant!(run_guarded_legacy, guarded, gpu_guarded_legacy,
-    incremental { driver(delta_first); }, schedule [], bind { binding = 5 });
+    seminaive { driver(delta_first); }, schedule [], bind { binding = 5 });
 // cq-cost advice from completed CPU runs (minilinq/calibration/<variant>-delta-first-fmt34), adopted
-// through the incremental pass as `srd-doop` does; delta_first stays for unadvised variants.
+// through the seminaive pass as `srd-doop` does; delta_first stays for unadvised variants.
 gpu_variant!(run_guarded_planned, guarded, gpu_guarded_planned,
-    incremental {
+    seminaive {
         driver(delta_first);
         plan (I15 , order (path_begins_with_var @ 1 , path_maybe_initialized_on_exit @ 0) , known (admit)) ;
         plan (I16 , order (path_accessed_at @ 2 , cfg_edge @ 1 , path_maybe_uninitialized_on_exit @ 0) , known (admit)) ;
@@ -58,7 +58,7 @@ gpu_variant!(run_guarded_planned, guarded, gpu_guarded_planned,
         plan (N9 , order (placeholder_origin @ 1 , subset @ 0 , placeholder_origin @ 2) , known (admit)) ;
     }, schedule [], bind { binding = 5, head_cursor });
 gpu_variant!(run_linear_planned, linear, gpu_linear_planned,
-    incremental {
+    seminaive {
         driver(delta_first);
         plan (L10 , order (origin_body @ 1 , universal_region @ 0 , point_body @ 2 , cfg_node @ 3) , known (admit)) ;
         plan (N3 , delta (subset @ 0) , order (cfg_edge @ 1 , subset @ 0 , origin_live_on_entry @ 2 , origin_live_on_entry @ 3) , known (admit)) ;
@@ -66,12 +66,12 @@ gpu_variant!(run_linear_planned, linear, gpu_linear_planned,
         plan (N9 , order (placeholder_origin @ 2 , subset @ 1 , placeholder_origin @ 0) , known (admit)) ;
     }, schedule [], bind { binding = 5, head_cursor });
 gpu_variant!(run_guarded_per_hole, guarded, gpu_guarded_per_hole,
-    incremental { driver(delta_first); }, schedule [::cq_datalog_schedule::schedule(per_hole),], bind { binding = 5, head_cursor });
+    seminaive { driver(delta_first); }, schedule [::cq_datalog_schedule::schedule(per_hole),], bind { binding = 5, head_cursor });
 
 // Mechanism E: the same M1 pipeline, with every linear-recursion stratum
 // (I2, I13, I14, L3, L5, P3, P5 by shape) evaluated as one per-key sweep.
 gpu_variant!(run_guarded_sweep, guarded, gpu_guarded_sweep,
-    incremental { driver(delta_first); }, schedule [], bind { binding = 5, head_cursor },
+    seminaive { driver(delta_first); }, schedule [], bind { binding = 5, head_cursor },
     // GPU-ExpansionShare: no version keeps an expansion pool; none of the 34
     // versions runs shorter with one (design-notes/explore/cutset, F4, F5).
     print { recursion(sweep), share() });

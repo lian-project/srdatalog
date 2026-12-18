@@ -166,8 +166,8 @@ fn self_join_matches_sequential_sets_and_ascent_in_local_pools() {
                     assert_same(&parallel, &sequential);
                     if count <= 7 {
                         let reference = run!(print = cq_datalog_test_passes::eval_round;);
-                        let incremental = run!(print = cq_datalog_test_passes::eval_incremental_from_round;);
-                        assert_same(&reference, &incremental);
+                        let seminaive = run!(print = cq_datalog_test_passes::eval_seminaive_from_round;);
+                        assert_same(&reference, &seminaive);
                         let sharded = run!(storage_rewrites = [cq_datalog_parallel::shard_storage]; print = cq_datalog_test_passes::eval_round;);
                         let rewritten = run!(storage_rewrites = [cq_datalog_parallel::shard_storage]; round = [cq_datalog_parallel::partition]; print = cq_datalog_parallel_test_passes::eval_round;);
                         assert_same(&reference, &sequential);
@@ -223,10 +223,10 @@ fn later_delta_negation_generators_and_multiple_outputs_match_ascent() {
         assert_same(&parallel.1, &sequential.1);
         assert_same(&parallel.2, &sequential.2);
         let reference = run!(print = cq_datalog_test_passes::eval_round;);
-        let incremental = run!(print = cq_datalog_test_passes::eval_incremental_from_round;);
-        assert_same(&reference.0, &incremental.0);
-        assert_same(&reference.1, &incremental.1);
-        assert_same(&reference.2, &incremental.2);
+        let seminaive = run!(print = cq_datalog_test_passes::eval_seminaive_from_round;);
+        assert_same(&reference.0, &seminaive.0);
+        assert_same(&reference.1, &seminaive.1);
+        assert_same(&reference.2, &seminaive.2);
         let rewritten = run!(storage_rewrites = [cq_datalog_parallel::shard_storage]; round = [cq_datalog_parallel::partition]; print = cq_datalog_parallel_test_passes::eval_round;);
         assert_same(&reference.0, &sequential.0);
         assert_same(&reference.1, &sequential.1);
@@ -269,7 +269,7 @@ fn resumed_stages_accept_the_extension_pipeline() {
                 Out(*x,*y) :- Edge(x,y);
             }
             .collect::<Vec<_>>();
-            let stratified = cq_datalog::passes::incremental! {
+            let stratified = cq_datalog::passes::seminaive! {
                 pipeline { cq_datalog::passes::storage, cq_datalog_parallel::shard_storage, cq_datalog::passes::fork, cq_datalog_parallel::partition, cq_datalog_parallel::print_rounds };
                 struct Copy;
                 relation Edge(x:i32,y:i32) = (&edges);
@@ -289,7 +289,7 @@ fn resumed_stages_accept_the_extension_pipeline() {
                 output Out;
                 Out(*x,*y) :- Edge(x,y);
                 strata { component [Out]; }
-                incremental {
+                seminaive {
                     scheme seminaive_covering;
                     delta Out = Recent;
                     variant 0 seed { Out(*x,*y) :- Edge(x,y); }
@@ -300,7 +300,7 @@ fn resumed_stages_accept_the_extension_pipeline() {
             let seminaive = resumed!(cq_datalog::passes::storage;
                 cq_datalog_parallel::shard_storage, cq_datalog::passes::fork,
                 cq_datalog_parallel::partition, cq_datalog_parallel::print_rounds);
-            let incremental = resumed!(cq_datalog_test_passes::eval_incremental;);
+            let seminaive_reference = resumed!(cq_datalog_test_passes::eval_seminaive;);
             let round = resumed!(cq_datalog::passes::storage;
                 cq_datalog::passes::fork, cq_datalog_test_passes::eval_round);
             let rewritten = resumed!(cq_datalog::passes::storage;
@@ -308,8 +308,8 @@ fn resumed_stages_accept_the_extension_pipeline() {
                 cq_datalog_parallel::partition, cq_datalog_parallel_test_passes::eval_round);
             assert_same(&stratified, &sequential);
             assert_same(&seminaive, &sequential);
-            assert_same(&incremental, &sequential);
-            assert_same(&round, &incremental);
+            assert_same(&seminaive_reference, &sequential);
+            assert_same(&round, &seminaive_reference);
             assert_same(&rewritten, &round);
         });
 }
@@ -577,13 +577,13 @@ fn filtered_views_match_round_oracle_under_every_schedule() {
             check!(whole);
             check!(per_hole);
             check!(by_head);
-            let relational = run!(
+            let asynchronous = run!(
                 fork = cq_datalog::passes::fork(timing = none;);
                 storage_rewrites = [cq_datalog_parallel::shard_storage];
-                round = [cq_datalog_schedule::schedule(relational), cq_datalog_parallel::partition(threshold = 0, grain = 2)];
+                round = [cq_datalog_schedule::schedule(asynchronous), cq_datalog_parallel::partition(threshold = 0, grain = 2)];
                 print = cq_datalog_parallel::print_rounds;
             );
-            assert_eq!(relational, expected);
+            assert_eq!(asynchronous, expected);
             // Bulk (sharded and sorted-run) view layouts extend from the
             // view's filtered rows.
             let sharded = run!(
@@ -654,13 +654,13 @@ fn zero_column_view_guards_match_round_oracle_under_every_schedule() {
                 check!(whole);
                 check!(per_hole);
                 check!(by_head);
-                let relational = run!(
+                let asynchronous = run!(
                     fork = cq_datalog::passes::fork(timing = none;);
                     storage_rewrites = [cq_datalog_parallel::shard_storage];
-                    round = [cq_datalog_schedule::schedule(relational), cq_datalog_parallel::partition(threshold = 0, grain = 2)];
+                    round = [cq_datalog_schedule::schedule(asynchronous), cq_datalog_parallel::partition(threshold = 0, grain = 2)];
                     print = cq_datalog_parallel::print_rounds;
                 );
-                assert_eq!(relational, expected);
+                assert_eq!(asynchronous, expected);
                 let rewritten = run!(
                     storage_rewrites = [cq_datalog_parallel::shard_storage];
                     round = [cq_datalog_parallel::partition];

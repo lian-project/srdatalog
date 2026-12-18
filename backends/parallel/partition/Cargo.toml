@@ -19,6 +19,6 @@ cq-stage.workspace = true
 
 [dev-dependencies]
 cq-datalog-stratify = { path = "../../../frontends/datalog/passes/stratify" }
-cq-datalog-incremental = { path = "../../../frontends/datalog/passes/incremental" }
+cq-datalog-seminaive = { path = "../../../frontends/datalog/passes/seminaive" }
 cq-datalog-storage = { path = "../../../frontends/datalog/passes/storage" }
 cq-datalog-fork = { path = "../../../frontends/datalog/passes/fork" }

@@ -11,7 +11,7 @@ R(*x,*y,*z) :- E(a,b,c), R(x,y,z);
 R(*x,*y,*z) :- E(x,y,_), R(x,y,z);
 R(*x,*x,*x) :- R(x,x,7);
 strata { component [R]; }
-incremental {
+seminaive {
     scheme seminaive_covering;
     delta R = Recent;
     variant 0 seed { R(*x,*y,*z) :- E(x,y,z); }

@@ -165,7 +165,7 @@ pub fn from_algebra(
 /// layout number, a relation substitution or a different delta lifetime.
 pub fn derive_with(program: &Program, analyze: &Analysis<'_>) -> syn::Result<Vec<storage::Demand>> {
     let storage = &program.storage;
-    let declarations = &storage.incremental.strata.source.declarations;
+    let declarations = &storage.seminaive.strata.source.declarations;
     let mut demands = Vec::new();
     for rule in program
         .context

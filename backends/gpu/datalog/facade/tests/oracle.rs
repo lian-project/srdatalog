@@ -8,7 +8,7 @@ oracle_shared::oracle_programs!(
     ascent::ascent,
     oracle_shared::oracle_input,
     pipeline {
-        incremental = ::cq_datalog::passes::incremental(driver(delta_first););
+        seminaive = ::cq_datalog::passes::seminaive(driver(delta_first););
         storage_rewrites = [::cq_gpu_datalog::device_storage];
         cq = pipeline {
             physical = [::cq_gpu_sequence::capture_constants];
@@ -79,7 +79,7 @@ fn resident_let_preserves_declared_scalar_metadata() {
     let edges: Vec<(i32, i32)> = vec![(1, 2)];
     let (r, s) = cq_datalog::datalog! {
         pipeline {
-            incremental = ::cq_datalog::passes::incremental(driver(delta_first););
+            seminaive = ::cq_datalog::passes::seminaive(driver(delta_first););
             storage_rewrites = [::cq_gpu_datalog::device_storage];
             cq = pipeline {
                 physical = [::cq_gpu_sequence::capture_constants];
@@ -112,7 +112,7 @@ fn private_writer_runs_alongside_a_grouped_head() {
     let one = vec![(4096i32,)];
     let (a, b) = cq_datalog::datalog! {
         pipeline {
-            incremental = ::cq_datalog::passes::incremental(driver(delta_first););
+            seminaive = ::cq_datalog::passes::seminaive(driver(delta_first););
             storage_rewrites = [::cq_gpu_datalog::device_storage];
             cq = pipeline {
                 physical = [::cq_gpu_sequence::capture_constants];
@@ -166,7 +166,7 @@ fn recursion_closure_set_projection() {
         }
         let reached = cq_datalog::datalog! {
             pipeline {
-                incremental = ::cq_datalog::passes::incremental(driver(delta_first););
+                seminaive = ::cq_datalog::passes::seminaive(driver(delta_first););
                 storage_rewrites = [::cq_gpu_datalog::device_storage];
                 cq = pipeline {
                     physical = [::cq_gpu_sequence::capture_constants];
@@ -210,7 +210,7 @@ fn skewed_second_expansion_is_shared_without_changing_the_answer() {
     let seeds = vec![(0i32,)];
     let two_hop = cq_datalog::datalog! {
         pipeline {
-            incremental = ::cq_datalog::passes::incremental(driver(delta_first););
+            seminaive = ::cq_datalog::passes::seminaive(driver(delta_first););
             storage_rewrites = [::cq_gpu_datalog::device_storage];
             cq = pipeline {
                 physical = [::cq_gpu_sequence::capture_constants];

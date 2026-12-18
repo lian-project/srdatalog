@@ -19,7 +19,7 @@ fn borrowed_bits_do_not_leak_through_reordered_guards_or_cycles() {
     for seeds in [vec![(7u32, 0u32), (9, 1103), (11, 0), (11, 1103), (13, 3000), (7, 0)], vec![]] {
         let reached = cq_datalog::datalog! {
             pipeline {
-                incremental = ::cq_datalog::passes::incremental(driver(delta_first););
+                seminaive = ::cq_datalog::passes::seminaive(driver(delta_first););
                 storage_rewrites = [::cq_gpu_datalog::device_storage];
                 cq = pipeline {
                     physical = [::cq_gpu_sequence::capture_constants];
@@ -66,7 +66,7 @@ fn resident_edges_follow_the_database_not_the_call_site() {
         for seeds in [vec![(1u32,)], vec![], vec![(2,)], vec![(3,)]] {
             let mut actual = cq_datalog::datalog! {
                 pipeline {
-                    incremental = ::cq_datalog::passes::incremental(driver(delta_first););
+                    seminaive = ::cq_datalog::passes::seminaive(driver(delta_first););
                     storage_rewrites = [::cq_gpu_datalog::device_storage];
                     cq = pipeline {
                         physical = [::cq_gpu_sequence::capture_constants];

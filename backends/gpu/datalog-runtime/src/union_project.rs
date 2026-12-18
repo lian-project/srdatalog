@@ -7,7 +7,7 @@ use cuda_device::{
     atomic::{AtomicOrdering::Relaxed, DeviceAtomicU32, DeviceAtomicU64},
     device, thread, warp,
 };
-use gpu_relational_runtime::radix_run::device::{decode_key, encode_prefix, interval, run};
+use gpu_relational_runtime::radix_directory_run::device::{decode_key, encode_prefix, interval, run};
 use gpu_relational_runtime::{
     Buffer, CandidateArena, CandidateBatch, Packing, RadixLayout, RadixLayoutView, ScalarTuple, Word,
 };
@@ -1649,7 +1649,7 @@ pub fn execute<KD: ScalarTuple, WD: Word + 'static, KR: ScalarTuple, WR: Word + 
 #[cfg(test)]
 mod kernel_tests {
     use super::union_project_kernels;
-    use gpu_relational_runtime::{Buffer, DeviceRadixRun, Pool, RadixLayout, RadixRunParams, Result, SortedBatch};
+    use gpu_relational_runtime::{Buffer, RadixDirectoryRun, Pool, RadixLayout, RadixDirectoryRunParams, Result, SortedBatch};
     use cuda_core::LaunchConfig1D;
 
     #[test]
@@ -1657,10 +1657,10 @@ mod kernel_tests {
         type Layout = RadixLayout<(u16, u16), (), u64, u64, ()>;
         let pool = Pool::new(0, 0, 0)?;
         let pack = Layout::derive_packing()?;
-        let params = RadixRunParams {
+        let params = RadixDirectoryRunParams {
             ratio: 2, radix_bits: 0, merge_tile_rows: 32, block_threads: 256,
         };
-        let mut set = DeviceRadixRun::new_set(pool.clone(), params, pack.bits())?;
+        let mut set = RadixDirectoryRun::new_set(pool.clone(), params, pack.bits())?;
         // Each parent has two disjoint runs. Odd children start at 3 so a
         // raw word straddles window boundaries, including the 16-warp wrap.
         let parents: [[Vec<u16>; 2]; 5] = [

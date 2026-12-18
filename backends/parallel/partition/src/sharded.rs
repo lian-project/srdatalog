@@ -24,7 +24,7 @@ pub struct ShardedProgram {
 pub struct ShardCertificate {
     pub threshold: usize,
     pub grain: usize,
-    /// Sorted by Incremental variant. Omitted scans use the partition default.
+    /// Sorted by Seminaive variant. Omitted scans use the partition default.
     pub chunks: Vec<ChunkBudget>,
     /// Extension-wide task realization, including rules without a scan binding.
     /// Scan executions repeat this choice as their per-hole witness; key-set
@@ -211,7 +211,7 @@ pub fn check_storage(source: &storage::Program, target: &storage::Program) -> sy
     let mut erased = target.clone();
     erased.tokens.truncate(source.tokens.len());
     for (index, declaration) in source
-        .incremental
+        .seminaive
         .strata
         .source
         .declarations
@@ -236,15 +236,15 @@ pub fn check_storage(source: &storage::Program, target: &storage::Program) -> sy
         if (rewritten.provider != original.provider || rewritten.hasher != original.hasher)
             && original.key > 0
             && source
-                .incremental
+                .seminaive
                 .strata
                 .source
                 .declarations
                 .iter()
                 .any(|declaration| {
                     declaration.name == original.relation
-                        && storage::incremental::has_delta(
-                            &source.incremental.strata.source,
+                        && storage::seminaive::has_delta(
+                            &source.seminaive.strata.source,
                             declaration,
                         )
                 })

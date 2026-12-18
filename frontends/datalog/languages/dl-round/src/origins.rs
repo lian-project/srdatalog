@@ -9,7 +9,7 @@ impl Text for Origin {
     fn text(&self) -> TokenStream { self.0.to_token_stream() }
 }
 pub fn iterated(source: &storage::Program, analysis: &storage::Analysis) -> BTreeSet<usize> {
-    let heads: BTreeSet<_> = source.incremental.variants.iter().filter(|v| v.delta.is_some())
+    let heads: BTreeSet<_> = source.seminaive.variants.iter().filter(|v| v.delta.is_some())
         .map(|v| analysis.positions[&symbol_name(&v.query.head.relation)]).collect();
     analysis.components.iter().filter(|c| c.iter().any(|i| heads.contains(i))).flatten().copied().collect()
 }

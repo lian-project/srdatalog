@@ -31,7 +31,7 @@ fn target_name(target: Target) -> &'static str {
 }
 /// The program without its evidence attachments: what a run must equal.
 fn erased_round(mut program: round::Program) -> String {
-    program.storage.incremental.strata.source.declared_evidence = None;
+    program.storage.seminaive.strata.source.declared_evidence = None;
     for hole in &mut program.holes { hole.cq.declared_evidence = None; }
     program.to_token_stream().to_string()
 }
@@ -67,7 +67,7 @@ impl Counting {
 }
 impl Captured {
     fn new(program: &round::Program, requests: Vec<ev::DegreeRequest>, sequences: Vec<ev::SequenceRequest>) -> Result<Self> {
-        let declarations = &program.storage.incremental.strata.source.declarations;
+        let declarations = &program.storage.seminaive.strata.source.declarations;
         let names: Vec<String> = declarations.iter().map(|declaration| declaration.name.to_string()).collect();
         let relations: Vec<(&str, usize)> = names.iter().map(String::as_str).zip(declarations.iter().map(|declaration| declaration.columns.len())).collect();
         let degrees = cq_load::stats::admitted_degrees(&requests, &relations).map_err(|e| invalid(e.to_string()))?;
@@ -133,7 +133,7 @@ impl Captured {
     /// to its inputs by what is free: every input relation whose rows are
     /// known holds the rows its evidence states.
     fn finish(self, program: &round::Program, baseline: &ev::DatasetEvidence, run: &ev::RunIdentity) -> Result<ev::DatasetEvidence> {
-        let source = &program.storage.incremental.strata.source;
+        let source = &program.storage.seminaive.strata.source;
         let attachment = source.declared_evidence.as_ref().ok_or_else(|| invalid("calibration requires explicit source-to-dataset bindings"))?;
         for (index, declaration) in source.declarations.iter().enumerate().filter(|(_, declaration)| declaration.value.is_some()) {
             let Some(binding) = attachment.bindings.iter().find(|binding| binding.relation == declaration.name && binding.view == EvidenceView::Full) else { continue };

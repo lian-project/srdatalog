@@ -87,8 +87,8 @@ Opaque Rust must not hide reads of evolving IDBs.
 inflationary least fixpoint of their immediate consequences, with lower
 components fixed. The executable \code{eval\_source} reference implements this
 synchronous transition with written-order native Rust rule evaluation, independently
-of production stratification and incrementalization.
-The total finite theorem in the incremental section applies under its premises.
+of production stratification and semi-naive expansion.
+The total finite theorem in the semi-naive section applies under its premises.
 \paragraph{Recorded decisions.} Relation model, EDB bindings, written rule and
 Rust-step order, outputs and observer. No schedule or physical choices.
 \paragraph{Rewrite check.} Check both Source contracts and preserve the declared
@@ -116,7 +116,7 @@ the source meaning under the stratification premises.
 \paragraph{Recorded decisions.} Component membership and order.
 \paragraph{Rewrite check.} Check both contracts and preserve Source exactly;
 the target may choose a different admissible component partition or order.
-The SCC theorem in the incremental section extends to each such union: its internal dependencies
+The SCC theorem in the semi-naive section extends to each such union: its internal dependencies
 are positive, and all negative inputs are frozen.
 
 \subsection{DL-Specialize: filter atoms as views}
@@ -298,7 +298,7 @@ count and is rejected.
   h.\mathrm{cq.body}\text{ has a positive atom}}
 \end{mathpar}
 
-\subsection{DL-Incremental}
+\subsection{DL-Seminaive}
 \paragraph{Grammar.} DL-Strata plus fresh delta declarations and ordered
 seed/step variants, each identifying its source rule and delta occurrence.
 \paragraph{Contract.} Check Strata and accept only the recorded scheme
@@ -313,12 +313,12 @@ are allowed: covering is not a disjoint
 or exactly-once derivation partition. Variant order and fresh names need not equal
 the default producer's choices.
 \begin{mathpar}
-\Rule{WF-DL-Incremental}{\mathrm{WF}_{\mathrm{Strata}}(S)\quad
+\Rule{WF-DL-Seminaive}{\mathrm{WF}_{\mathrm{Strata}}(S)\quad
  V\text{ has valid deltas, erasure and seminaive covering coverage}\\
  \text{no variant has a view head}\quad
  \text{an }R_P\text{ occurrence changes iff its }R\text{ occurrence would}\quad
  \Delta R_P\text{ declared iff }R\text{ is an IDB}}
- {\mathrm{WF}_{\mathrm{Incremental}}(S,V)}
+ {\mathrm{WF}_{\mathrm{Seminaive}}(S,V)}
 \end{mathpar}
 \paragraph{Meaning.} Starting from the deduplicated seeds, each round reads
 immutable accumulated $A_r$ and delta $\Delta_r$, computes candidates $C_r$,
@@ -329,7 +329,7 @@ and admits and publishes
 \]
 Stop when all component deltas are empty. These are set operations; the model
 slot does not authorize lattice subtraction or semiring differences.
-The executable \code{eval\_incremental} reference consumes the supplied checked
+The executable \code{eval\_seminaive} reference consumes the supplied checked
 variants rather than regenerating a default schedule. It evaluates seeds, then
 the recorded covering steps against immutable accumulated and delta sets,
 deduplicating and admitting candidates at the round boundary.
@@ -369,7 +369,7 @@ does not split, recognize or rewrite Rust payloads. Panics violate the totality
 premise rather than imposing an additional ordering restriction.
 
 \subsection{DL-Storage}
-\paragraph{Grammar.} DL-Incremental plus a declaration-ordered
+\paragraph{Grammar.} DL-Seminaive plus a declaration-ordered
 \code{providers} vector, full and delta layouts, occurrence-to-read bindings,
 frozen negative projections, and insertion/negation policies. Each
 \code{Providers} record contains \code{canonical}, the index of the relation's
@@ -397,7 +397,7 @@ Rust types and expressions are parsed losslessly as opaque Rust syntax inside
 their field delimiters. Parse/print roundtripping retains these choices;
 resuming a checked IR does not consult a producer to recover them.
 
-\paragraph{Contract.} Check Incremental, require one provider record per source
+\paragraph{Contract.} Check Seminaive, require one provider record per source
 declaration, and accept the supported all-column insertion and borrowed
 negation policies \code{all\_columns} and
 \code{borrowed}. Every full layout records
@@ -440,7 +440,7 @@ frozen-key scans and outputs enumerate it. An input relation with none of
 these consumers needs no all-column key: its \code{canonical} index names an
 ordinary read layout, and no layout is built for membership alone.
 \begin{mathpar}
-\Rule{WF-DL-Storage}{\mathrm{WF}_{\mathrm{Incremental}}(I)\quad
+\Rule{WF-DL-Storage}{\mathrm{WF}_{\mathrm{Seminaive}}(I)\quad
  D\text{ records complete providers, usable reads and maintained layouts}\\
  \forall p=(\tau,\sigma,h).\ \tau\in D.\mathrm{tokens}\quad
  \mathrm{hashed}(\tau)\iff h\neq\mathrm{none}\quad
@@ -668,7 +668,7 @@ insertion/negation operations.
 Applicable opaque provider syntax is retained through Fork and consumed by the
 printer, rather than replaced with default types; inapplicable fields are
 checked reserved defaults.
-\paragraph{Rewrite check.} Check both contracts and preserve Incremental exactly;
+\paragraph{Rewrite check.} Check both contracts and preserve Seminaive exactly;
 allow changed provider records, layouts and occurrence bindings when the target
 satisfies coverage, key availability, version and maintenance obligations.
 Provider refinement remains a semantic premise of such a rewrite.
@@ -800,7 +800,7 @@ transaction after the base's own operations; a view load runs once where the
 view's base state is first published (EDB binding, initial rows). Their
 results are the view's fresh rows and feed the view's ordinary admitted-order,
 append, delta swap and delta rebuild operations with no admission: host
-printers (sequential, parallel, relational and the reference round) collect
+printers (sequential, parallel, asynchronous and the reference round) collect
 the hole's rows as the view's \code{next}; the GPU concatenates and sorts
 them (\textsc{GPU-ViewHole}). No printer tests a filtered view's pattern.
 Correspondence accounts every hole as exactly one of a key hole, a rule hole,
@@ -831,7 +831,7 @@ each recorded hole against it:
 committed snapshot; admission rejects known and duplicate candidate heads;
 publication extends full structures and replaces every delta layout, including
 empty ones, before subsequent evaluation. Under provider and pure-total Rust
-premises its $\alpha$-image refines the Incremental transition system.
+premises its $\alpha$-image refines the Seminaive transition system.
 The executable \code{eval\_round} reference consumes the supplied checked round
 program and evaluates its holes with native Rust, interpreting the recorded
 execution over a logical storage state rather than calling the production printer.
@@ -1027,8 +1027,8 @@ relation in head order), or an explicit per-component listing. Advice
 selects among schedules that WF-DL-Schedule already admits; it is not a
 semantic choice.
 
-\paragraph{Relational progress.}
-\code{progress \{relational\}} removes the step-phase round barrier. Seeds and
+\paragraph{Asynchronous progress.}
+\code{progress \{asynchronous\}} removes the step-phase round barrier. Seeds and
 their publication remain synchronous. Afterwards each component member $R$
 has its own sequence of committed batches $B_R^1,B_R^2,\ldots$; committing a
 batch admits it against $R$'s canonical owner and performs $R$'s complete
@@ -1051,7 +1051,7 @@ realization obligations are:
   is pending, and every committed batch has been consumed by all its delta
   readers.
 \end{enumerate}
-Relational progress requires the component to declare no observer (rounds
+Asynchronous progress requires the component to declare no observer (rounds
 are no longer global) and timing policy \code{none}.
 \begin{mathpar}
 \Rule{DL-AsyncCovering}{\text{seeds committed synchronously}\quad
@@ -1069,13 +1069,13 @@ selecting occurrence $j$; by (1) its hole executes on $B_R^k$; by (2) its cut
 contains every other $t_i$, at full version, including members of the same
 batch; frozen and lower-component occurrences are constant. So the head is a
 candidate, and by (3) it is committed unless already present; (4) ensures no
-pending work is lost. Synchronous rounds are one admissible relational
+pending work is lost. Synchronous rounds are one admissible asynchronous
 schedule (each round's cut is the committed snapshot, and every delta reader
 runs on each batch), so a printer realizing only synchronous rounds also
-realizes \code{relational}. The common pure-total Rust premise remains required.
+realizes \code{asynchronous}. The common pure-total Rust premise remains required.
 \begin{mathpar}
-\Rule{WF-DL-Progress}{\mathrm{progress}\in\{\code{synchronous},\code{relational}\}\quad
- \mathrm{progress}=\code{relational}\Rightarrow
+\Rule{WF-DL-Progress}{\mathrm{progress}\in\{\code{synchronous},\code{asynchronous}\}\quad
+ \mathrm{progress}=\code{asynchronous}\Rightarrow
  \text{no observer}\land\mathrm{timing}=\code{none}}
  {\text{the progress mode is admissible}}
 \end{mathpar}
@@ -1178,16 +1178,16 @@ CQ hole expansion.
 
 \paragraph{Executable reference semantics.}
 The feature-local \code{cq\_datalog\_testkit} exposes \code{eval\_source},
-\code{eval\_incremental} and \code{eval\_round} as typed runtime drivers.
+\code{eval\_seminaive} and \code{eval\_round} as typed runtime drivers.
 The corresponding \code{cq\_datalog\_test\_passes} frontends
-\code{eval\_source!}, \code{eval\_incremental!} and \code{eval\_round!}
+\code{eval\_source!}, \code{eval\_seminaive!} and \code{eval\_round!}
 generate native Rust evaluation from their respective checked languages;
-the latter two are terminal passes for explicit Incremental and Round IR.
+the latter two are terminal passes for explicit Seminaive and Round IR.
 Source evaluation uses synchronous, per-component set fixpoints. Signed dependency
 rank relaxation derives its component order independently of production passes.
-Incremental evaluation uses the supplied seeds and covering step variants.
+Seminaive evaluation uses the supplied seeds and covering step variants.
 Round evaluation uses the supplied execution records and embedded holes.
-These references do not rerun stratify, incremental, storage or fork to recover
+These references do not rerun stratify, seminaive, storage or fork to recover
 the default producer's chosen IR, nor use the production Datalog printer to
 obtain the reference answer. Only \code{seminaive\_covering} is admitted.
 
@@ -1206,7 +1206,7 @@ A successful reference requires equal output sets and no target panic; a referen
 panic imposes no successful-result obligation and does not require a target panic.
 A caught panic diagnoses behavior outside the pure-total premise; this harness
 convention does not admit partial Rust into the language contract.
-Comparisons of Source, Incremental, Round and generated execution are per-instance
+Comparisons of Source, Seminaive, Round and generated execution are per-instance
 evidence for pass and rewrite premises, not proofs of equivalence, totality,
 termination, or provider laws. Structural acceptance alone provides none of these
 semantic proofs. Purity, totality, lawful equality, hashing and cloning, finite
@@ -1269,13 +1269,13 @@ the certificates against the rules the rewrite changed.
 Refinement is \code{specialize\_const}, \code{specialize\_repeat},
 \code{specialize\_pred} and \code{reflexive\_drop} under the view invariant
 (\code{view\_invariant}, \code{view\_invariant\_pred}).
-\subsection{Incremental: Strata to Incremental}
+\subsection{Seminaive: Strata to Seminaive}
 Construct fresh delta declarations and the default covering expansion.
 Independently check exact base preservation, erasure, coverage and substitutions;
 do not compare target names or variant order with a regenerated expansion.
 \begin{mathpar}
-\Rule{CK-DL-Incremental}{\mathrm{WF}_{\mathrm{Incremental}}(t)\quad
- \mathrm{strata}(t)=s}{\mathrm{check}_{\mathrm{incremental}}(s,t)}
+\Rule{CK-DL-Seminaive}{\mathrm{WF}_{\mathrm{Seminaive}}(t)\quad
+ \mathrm{strata}(t)=s}{\mathrm{check}_{\mathrm{seminaive}}(s,t)}
 \end{mathpar}
 The total finite refinement uses DL-Delta and DL-FrozenNegation under the common
 pure-total Rust and provider premises.
@@ -1302,7 +1302,7 @@ $i$ (including the variables of negative atoms and \code{where} predicates).
 Here erasure checks the selected delta relation at execution position
 $\pi^{-1}(d)$, restores that occurrence's source relation, and then restores
 source body order before comparing the entire rule, including its head and
-opaque Rust.  Seeds have no delta substitution.  The Incremental contract also
+opaque Rust.  Seeds have no delta substitution.  The Seminaive contract also
 retains its independent changing-position coverage and fresh-schema checks.
 The checker validates the supplied permutation and never reruns a planner.
 Under the relational laws, positive atoms preserve their joined valuation set.
@@ -1340,7 +1340,7 @@ hole's positive-occurrence order, authored flag, steps, smallest sites,
 optional known level and ordering inputs (delta occurrence, driver, complete
 permutation, optional stratum shared demand) as \code{Planning}; the hole's CQ
 program carries none of them. CK-DL-Fork checks these against the
-Incremental variant. A numeric \code{Planning.known} must equal explicit
+Seminaive variant. A numeric \code{Planning.known} must equal explicit
 \code{Known::At} advice; automatic admission records \code{None}, not a numeric
 pin. Round rewrites keep the fact fixed.
 This is the requested advice level, not permission to delay a ready filter:
@@ -1386,7 +1386,7 @@ occurrences must correspond one-to-one in written order. Columns remain
 logical CQ variable names; no Rust type or expression is inspected.
 \begin{mathpar}
 \Rule{DL-StepAdvice}
- {\mathrm{WF}_{\mathrm{Incremental}}(v)\quad
+ {\mathrm{WF}_{\mathrm{Seminaive}}(v)\quad
   \rho_v\text{ bijects positive occurrences}\quad
   \mathrm{plan}(\rho_v(A))=o\quad \mathrm{WF}_{\mathrm{VO}}(o)\quad
   \mathrm{CK\text{-}Le}_{\mathrm{advice}}(o)\quad
@@ -1407,14 +1407,14 @@ This transport rule does not disable later independently selected relational
 rewrites. GPU measurements therefore select decomposition-only rather than
 automatic Sequence replanning; both configurations remain explicit.
 
-\subsection{Storage: Incremental to Storage}
+\subsection{Storage: Seminaive to Storage}
 Record the existing deterministic concrete providers, initializers, layouts,
 bindings and maintenance. Independently check exact base preservation and the
 target's admissible storage decisions, without reconstructing the default plan
 or whitelisting concrete Rust types.
 \begin{mathpar}
 \Rule{CK-DL-Storage}{\mathrm{WF}_{\mathrm{Storage}}(t)\quad
- \mathrm{incremental}(t)=s}{\mathrm{check}_{\mathrm{storage}}(s,t)}
+ \mathrm{seminaive}(t)=s}{\mathrm{check}_{\mathrm{storage}}(s,t)}
 \end{mathpar}
 Refinement requires the stated $\alpha$ laws for the selected providers.
 
@@ -1701,7 +1701,7 @@ canonical layout, delta replacement, delta rebuilds, in the recorded order) run 
 one task in the following wave's scope and are omitted from the phase
 barrier; otherwise they follow the final wave as before. The sequential base
 printer evaluates holes in wave order with its inline admission and ignores
-policy and placement; it realizes \code{relational} progress by synchronous
+policy and placement; it realizes \code{asynchronous} progress by synchronous
 rounds, which DL-AsyncCovering admits.
 \begin{mathpar}
 \Rule{P-DL-Waves}{\mathrm{WF}_{\mathrm{Schedule}}(t)\quad
@@ -1710,7 +1710,7 @@ rounds, which DL-AsyncCovering admits.
  \mathrm{publish}(H)\text{ is spawned after }w_H\text{ (DL-PublishAfterReaders)}}
  {\text{the realization refines DL-WaveCommute}}
 \end{mathpar}
-Under \code{relational} progress the extension printer keeps the seed phase
+Under \code{asynchronous} progress the extension printer keeps the seed phase
 above and replaces the step loop by an event-driven executor. Isolation is a
 scheduling property, not lock waiting: a hole task may itself run nested
 parallel chunks, and a work-stealing pool may then run another released task
@@ -1735,7 +1735,7 @@ holds is therefore frozen for every member it reads, a consistent cut. The
 dispatching thread ends the joining scope at quiescence. With one worker the
 step loop falls back to synchronous rounds.
 \begin{mathpar}
-\Rule{P-DL-Relational}{\text{access granted only as released by DL-RelationalScheduler, never waited for}\quad
+\Rule{P-DL-Asynchronous}{\text{access granted only as released by DL-AsynchronousScheduler, never waited for}\quad
  \text{read access held for each hole's evaluation}\quad
  \text{pending and admission mutexes never held across nested work}\quad
  \text{scope joins at quiescence}}
@@ -1750,7 +1750,7 @@ committing, and every delta reader has consumed its current batch; a ready
 member becomes \emph{draining} and stops the release of its readers until it
 commits, so commits cannot starve.
 \begin{mathpar}
-\Rule{DL-RelationalScheduler}{\text{release }h\iff\neg\mathrm{running}(h)\land c_h<v_{\delta(h)}\land
+\Rule{DL-AsynchronousScheduler}{\text{release }h\iff\neg\mathrm{running}(h)\land c_h<v_{\delta(h)}\land
    \forall R\in\rho(h).\ \neg\mathrm{committing}(R)\land\neg\mathrm{draining}(R)\\
  \text{release commit }R\iff\mathrm{draining}(R)\land\forall h.\ R\in\rho(h)\Rightarrow\neg\mathrm{running}(h)}
  {\text{tiled windows and frozen cuts hold, no release waits, and dispatch stops exactly at quiescence}}
@@ -1850,7 +1850,7 @@ The device Storage rewrite replaces every layout provider (EDB and IDB, full
 and delta, canonical included, any key length) by the bulk-maintained view
 \code{RadixLayout<(all physical row columns), (), W, u64, ()>} and records,
 in \code{Storage.device}, each layout's backing
-\code{DeviceRadixRun<W, u64, ()>} in that layout's complete column order,
+\code{RadixDirectoryRun<W, u64, ()>} in that layout's complete column order,
 its packing, state initializer and empty view, where $W$ is the narrowest
 word holding the packed columns. Every layout uses ordinary full-key set
 construction, not occurrence construction with a uniqueness assumption.
@@ -1881,7 +1881,7 @@ as \code{Vec<SymbolCodec>}, whose records have
 Each \code{DeviceState} records \code{offset: u64},
 \code{construction: full\_key\_set}, \code{read: key\_prefix},
 the exact-directory \code{radix\_bits} (default zero, legally configurable),
-ratio and launch geometry. \code{DeviceRadixRun<W, u64, ()>} carries no
+ratio and launch geometry. \code{RadixDirectoryRun<W, u64, ()>} carries no
 logical schema metadata. The offset choice is conservative for total
 publication size, not inferred from the current delta.
 The \code{new\_set(pool,params,active\_bits)} constructor consumes the recorded
@@ -2258,11 +2258,11 @@ Directory & Package\\
 \midrule
 \code{languages/dl-source} & \code{cq-lang-datalog-source}\\
 \code{languages/dl-strata} & \code{cq-lang-datalog-strata}\\
-\code{languages/dl-incremental} & \code{cq-lang-datalog-incremental}\\
+\code{languages/dl-seminaive} & \code{cq-lang-datalog-seminaive}\\
 \code{languages/dl-storage} & \code{cq-lang-datalog-storage}\\
 \code{languages/dl-round} & \code{cq-lang-datalog-round}\\
 \code{passes/stratify} & \code{cq-datalog-stratify}\\
-\code{passes/incremental} & \code{cq-datalog-incremental}\\
+\code{passes/seminaive} & \code{cq-datalog-seminaive}\\
 \code{passes/storage} & \code{cq-datalog-storage}\\
 \code{passes/hasher} & \code{cq-datalog-hasher}\\
 \code{passes/fork} & \code{cq-datalog-fork}\\

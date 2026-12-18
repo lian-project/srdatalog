@@ -253,9 +253,9 @@ dependencies = [
  "cq-cost-model",
  "cq-datalog-configuration",
  "cq-datalog-fork",
- "cq-datalog-incremental",
  "cq-datalog-optimizations",
  "cq-datalog-partition",
+ "cq-datalog-seminaive",
  "cq-evidence",
  "cq-lang-cq",
  "cq-lang-datalog-round",
@@ -298,8 +298,8 @@ version = "0.5.0-alpha.1"
 dependencies = [
  "cq-datalog-configuration",
  "cq-datalog-macros",
- "cq-lang-datalog-incremental",
  "cq-lang-datalog-round",
+ "cq-lang-datalog-seminaive",
  "cq-lang-datalog-source",
  "cq-lang-datalog-storage",
  "cq-lang-datalog-strata",
@@ -322,13 +322,13 @@ name = "cq-datalog-configuration"
 version = "0.0.0"
 dependencies = [
  "cq-datalog-fork",
- "cq-datalog-incremental",
+ "cq-datalog-seminaive",
  "cq-datalog-specialize",
  "cq-datalog-storage",
  "cq-datalog-stratify",
  "cq-datalog-surface-if-let",
- "cq-lang-datalog-incremental",
  "cq-lang-datalog-round",
+ "cq-lang-datalog-seminaive",
  "cq-lang-datalog-source",
  "cq-lang-datalog-storage",
  "cq-lang-datalog-strata",
@@ -361,20 +361,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cq-datalog-incremental"
-version = "0.0.0"
-dependencies = [
- "cq-datalog-support",
- "cq-lang-datalog-incremental",
- "cq-lang-datalog-strata",
- "cq-order",
- "cq-syntax",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "cq-datalog-macros"
 version = "0.0.0"
 dependencies = [
@@ -382,8 +368,8 @@ dependencies = [
  "cq-datalog-fork",
  "cq-datalog-print-rounds",
  "cq-datalog-storage",
- "cq-lang-datalog-incremental",
  "cq-lang-datalog-round",
+ "cq-lang-datalog-seminaive",
  "cq-lang-datalog-source",
  "cq-lang-datalog-storage",
  "cq-lang-datalog-strata",
@@ -484,6 +470,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "cq-datalog-seminaive"
+version = "0.0.0"
+dependencies = [
+ "cq-datalog-support",
+ "cq-lang-datalog-seminaive",
+ "cq-lang-datalog-strata",
+ "cq-order",
+ "cq-syntax",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "cq-datalog-specialize"
 version = "0.0.0"
 dependencies = [
@@ -501,7 +501,7 @@ version = "0.0.0"
 dependencies = [
  "cq-datalog-fork",
  "cq-datalog-support",
- "cq-lang-datalog-incremental",
+ "cq-lang-datalog-seminaive",
  "cq-lang-datalog-storage",
  "cq-syntax",
  "proc-macro2",
@@ -590,8 +590,8 @@ name = "cq-gpu-datalog-core"
 version = "0.1.0"
 dependencies = [
  "cq-datalog-fork",
- "cq-datalog-incremental",
  "cq-datalog-print",
+ "cq-datalog-seminaive",
  "cq-datalog-specialize",
  "cq-datalog-storage",
  "cq-datalog-stratify",
@@ -731,19 +731,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cq-lang-datalog-incremental"
-version = "0.0.0"
-dependencies = [
- "cq-datalog-support",
- "cq-lang-datalog-strata",
- "cq-stage",
- "cq-syntax",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "cq-lang-datalog-round"
 version = "0.0.0"
 dependencies = [
@@ -754,6 +741,19 @@ dependencies = [
  "cq-lang-ix",
  "cq-lang-vo",
  "cq-planning",
+ "cq-stage",
+ "cq-syntax",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "cq-lang-datalog-seminaive"
+version = "0.0.0"
+dependencies = [
+ "cq-datalog-support",
+ "cq-lang-datalog-strata",
  "cq-stage",
  "cq-syntax",
  "proc-macro2",
@@ -781,7 +781,7 @@ version = "0.0.0"
 dependencies = [
  "cq-datalog-support",
  "cq-lang-cq",
- "cq-lang-datalog-incremental",
+ "cq-lang-datalog-seminaive",
  "cq-lang-structures",
  "cq-stage",
  "cq-syntax",

@@ -1,14 +1,14 @@
 use cq_datalog_storage::{check, compile};
 use cq_datalog_stratify as stratify;
-use cq_lang_datalog_storage::{BodyItem, Program, contract, incremental};
-use incremental::strata::source;
+use cq_lang_datalog_storage::{BodyItem, Program, contract, seminaive};
+use seminaive::strata::source;
 use quote::ToTokens;
 
-fn scheduled(source: source::Program) -> (incremental::Program, Program) {
+fn scheduled(source: source::Program) -> (seminaive::Program, Program) {
     let strata = stratify::compile(&source).unwrap();
-    let incremental = cq_datalog_incremental::compile(&strata).unwrap();
-    let target = compile(&incremental).unwrap();
-    (incremental, target)
+    let seminaive = cq_datalog_seminaive::compile(&strata).unwrap();
+    let target = compile(&seminaive).unwrap();
+    (seminaive, target)
 }
 
 fn choices(program: &Program) -> Vec<(String, Vec<usize>, usize)> {
@@ -47,7 +47,7 @@ fn delta_binds_only_at_its_written_positive_position() {
             ("R".into(), vec![0, 1, 2], 0),
         ]
     );
-    assert_eq!(target.incremental.variants[1].delta, Some(1));
+    assert_eq!(target.seminaive.variants[1].delta, Some(1));
     // Existing all-column-keyed reads are the canonical layouts; none is added.
     let canonical: Vec<_> = target.providers.iter().map(|p| p.canonical).collect();
     assert_eq!(canonical, [Some(2), Some(1), Some(3)]);
@@ -56,7 +56,7 @@ fn delta_binds_only_at_its_written_positive_position() {
     wrong.layouts[0].columns = vec![1, 0, 2];
     wrong.layouts[0].key = 1;
     assert!(check(&strata, &wrong).is_err());
-    for variant in &target.incremental.variants {
+    for variant in &target.seminaive.variants {
         let mut erased = variant.query.clone();
         if let Some(position) = variant.delta {
             let BodyItem::Positive { atom } = &mut erased.body[position] else {
@@ -167,8 +167,8 @@ fn independent_strata_and_empty_idbs_are_explicit() {
         A(*x) :- E(x);
     });
     assert_eq!(strata.strata.components.len(), 2);
-    assert_eq!(target.incremental.deltas.len(), 2);
-    assert_eq!(target.incremental.variants.len(), 1);
+    assert_eq!(target.seminaive.deltas.len(), 2);
+    assert_eq!(target.seminaive.variants.len(), 1);
     assert_eq!(
         choices(&target),
         vec![
@@ -181,7 +181,7 @@ fn independent_strata_and_empty_idbs_are_explicit() {
 
 #[test]
 fn authored_written_order_layouts_preserve_later_delta_probes() {
-    let source: incremental::Program =
+    let source: seminaive::Program =
         syn::parse_str(include_str!("fixtures/written_order.datalog")).unwrap();
     let target = compile(&source).unwrap();
     check(&source, &target).unwrap();
@@ -202,7 +202,7 @@ fn authored_written_order_layouts_preserve_later_delta_probes() {
 }
 #[test]
 fn delta_demands_cover_constants_later_scans_and_shared_mixed_keys_exactly() {
-    let source: incremental::Program =
+    let source: seminaive::Program =
         syn::parse_str(include_str!("fixtures/delta_probes.datalog")).unwrap();
     let target = compile(&source).unwrap();
     check(&source, &target).unwrap();
@@ -359,17 +359,17 @@ fn delta_driver_is_recorded_and_independently_checked() {
         R(*x,*z) :- E(x,y), R(y,z);
     };
     let strata = stratify::compile(&source).unwrap();
-    let incremental = cq_datalog_incremental::compile_with_driver(
+    let seminaive = cq_datalog_seminaive::compile_with_driver(
         &strata,
-        cq_datalog_incremental::DriverPolicy::DeltaFirst,
+        cq_datalog_seminaive::DriverPolicy::DeltaFirst,
     )
     .unwrap();
-    let target = cq_datalog_storage::compile(&incremental).unwrap();
-    let variant = &target.incremental.variants[1];
+    let target = cq_datalog_storage::compile(&seminaive).unwrap();
+    let variant = &target.seminaive.variants[1];
     assert_eq!(variant.delta, Some(1));
     assert_eq!(variant.order, [1, 0]);
     assert!(matches!(&variant.query.body[0], BodyItem::Positive { atom }
-        if atom.relation == target.incremental.deltas[0].name));
+        if atom.relation == target.seminaive.deltas[0].name));
     assert!(target.delta_layouts.is_empty());
     assert!(
         target
@@ -378,20 +378,20 @@ fn delta_driver_is_recorded_and_independently_checked() {
             .contains("delta 1 order [1 , 0]")
     );
     let replay = syn::parse2(target.to_token_stream()).unwrap();
-    check(&incremental, &replay).unwrap();
+    check(&seminaive, &replay).unwrap();
     let mut wrong = target.clone();
-    wrong.incremental.variants[1].order = vec![0, 1];
+    wrong.seminaive.variants[1].order = vec![0, 1];
     assert!(contract::check(&wrong).is_err());
     let mut wrong = target.clone();
-    let body = &mut wrong.incremental.variants[1].query.body;
+    let body = &mut wrong.seminaive.variants[1].query.body;
     let first = body[0].clone();
     body[0] = body[1].clone();
     body[1] = first;
     assert!(contract::check(&wrong).is_err());
     let mut wrong = target.clone();
-    wrong.incremental.variants[1].delta = Some(0);
+    wrong.seminaive.variants[1].delta = Some(0);
     assert!(contract::check(&wrong).is_err());
-    let cpu = cq_datalog_incremental::compile(&strata).unwrap();
+    let cpu = cq_datalog_seminaive::compile(&strata).unwrap();
     assert_eq!(cpu.variants[1].order, [0, 1]);
     let mut wrong = target.clone();
     let index = wrong
@@ -424,9 +424,9 @@ fn delta_driver_can_cross_clauses_when_their_inputs_are_bound() {
         ))
         .unwrap();
         let strata = stratify::compile(&source).unwrap();
-        let target = cq_datalog_incremental::compile_with_driver(
+        let target = cq_datalog_seminaive::compile_with_driver(
             &strata,
-            cq_datalog_incremental::DriverPolicy::DeltaFirst,
+            cq_datalog_seminaive::DriverPolicy::DeltaFirst,
         )
         .unwrap();
         assert_eq!(target.variants[1].order, [0, 1, 2]);
@@ -436,7 +436,7 @@ fn delta_driver_can_cross_clauses_when_their_inputs_are_bound() {
         reordered.variants[1].query.body = [body[2].clone(), body[1].clone(), body[0].clone()]
             .into_iter()
             .collect();
-        incremental::contract::check(&reordered).unwrap();
+        seminaive::contract::check(&reordered).unwrap();
         let storage = cq_datalog_storage::compile(&reordered).unwrap();
         check(&reordered, &storage).unwrap();
 
@@ -446,7 +446,7 @@ fn delta_driver_can_cross_clauses_when_their_inputs_are_bound() {
             .into_iter()
             .collect();
         assert!(
-            incremental::contract::check(&unbound).is_err(),
+            seminaive::contract::check(&unbound).is_err(),
             "clause must not precede every binder of x: {clause}"
         );
     }

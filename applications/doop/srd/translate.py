@@ -191,12 +191,12 @@ def generate(repo: Path, field_flow: bool, output: Path, plans: bool = False) ->
                 if flags:
                     unlowered[f"{label(rule, h)}@{plan.delta}"] = flags
     lines += ["        Ok(())", "    }", "}",
-              "/// `incremental(ADVICE)` runs SRDatalog's authored per-version join orders",
+              "/// `seminaive(ADVICE)` runs SRDatalog's authored per-version join orders",
               "/// after ADVICE (for example `driver(delta_first);`); `pipeline` alone does not.",
               "#[macro_export]", "macro_rules! srd_doop_engine {",
-              "    ($name:ident, incremental($($advice:tt)*), pipeline { $($pipeline:tt)* }) => {",
+              "    ($name:ident, seminaive($($advice:tt)*), pipeline { $($pipeline:tt)* }) => {",
               "        $crate::srd_doop_engine!($name, pipeline {",
-              "            incremental = ::cq_datalog::passes::incremental($($advice)*"]
+              "            seminaive = ::cq_datalog::passes::seminaive($($advice)*"]
     lines += [f"                {p}" for p in emitted]
     lines += ["            );", "            $($pipeline)*", "        });", "    };",
               "    ($name:ident, pipeline { $($pipeline:tt)* }) => {", "        #[allow(non_snake_case, unused_variables)]", "        pub fn $name(facts: $crate::SrdFacts) -> $crate::SrdResults {", "            let constants = facts.constants;", "            let (" + ", ".join(ident(r.name) for r in outputs) + ",) = cq_datalog::datalog! {", "                pipeline { $($pipeline)* }", "                struct SrdDoop;"]

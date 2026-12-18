@@ -4,8 +4,8 @@ use quote::{ToTokens, quote};
 fn source() -> storage::Program {
     let s = syn::parse_quote! {struct Q;relation E(x:i32)=(e);relation R(x:i32);output R;R(*x):-E(x);R(*x):-R(x);};
     let strata = cq_datalog_stratify::compile(&s).unwrap();
-    let incremental = cq_datalog_incremental::compile(&strata).unwrap();
-    cq_datalog_storage::compile(&incremental).unwrap()
+    let seminaive = cq_datalog_seminaive::compile(&strata).unwrap();
+    cq_datalog_storage::compile(&seminaive).unwrap()
 }
 #[test]
 fn storage_and_round_are_complete_checked_languages() {
@@ -29,8 +29,8 @@ fn answer_ownership_follows_each_head_variable_defining_binder() {
         R(x, *y, z, w) :- E(x,y), for z in [*x], E(z,w);
     };
     let strata = cq_datalog_stratify::compile(&source).unwrap();
-    let incremental = cq_datalog_incremental::compile(&strata).unwrap();
-    let storage = cq_datalog_storage::compile(&incremental).unwrap();
+    let seminaive = cq_datalog_seminaive::compile(&strata).unwrap();
+    let storage = cq_datalog_storage::compile(&seminaive).unwrap();
     let target = compile(&storage).unwrap();
     let rule = &target.context.strata[0].seeds[0];
     // `x` and `w` are atom-defined columns; `*y` is a value and `z` is defined
@@ -76,8 +76,8 @@ fn default_negation_sets_use_fx_without_a_hole_dedup_override() {
         R(*x) :- E(x), !Blocked(x);
     };
     let strata = cq_datalog_stratify::compile(&source).unwrap();
-    let incremental = cq_datalog_incremental::compile(&strata).unwrap();
-    let storage = cq_datalog_storage::compile(&incremental).unwrap();
+    let seminaive = cq_datalog_seminaive::compile(&strata).unwrap();
+    let storage = cq_datalog_storage::compile(&seminaive).unwrap();
     let target = compile(&storage).unwrap();
     let provider: storage::Provider = syn::parse_quote!(
         @hash_set as ::std::collections::HashSet<_, ::std::hash::BuildHasherDefault<::cq_datalog::rustc_hash::FxHasher>>
@@ -240,7 +240,7 @@ fn variant_routes_replace_entire_queues_and_drive_storage_lookups() {
         R(*x,*z) :- R(x,y), Edge(y,z);
     };
     let strata = cq_datalog_stratify::compile(&source).unwrap();
-    let incremental = cq_datalog_incremental::compile(&strata).unwrap();
+    let seminaive = cq_datalog_seminaive::compile(&strata).unwrap();
     // No recorded planner on the fallback queue. The key hole precedes the
     // first variant's hole and must not consume its route.
     let fallback = quote! {
@@ -254,7 +254,7 @@ fn variant_routes_replace_entire_queues_and_drive_storage_lookups() {
         ];
         #fallback
     };
-    let storage = cq_datalog_storage::compile_with(&incremental, args.clone()).unwrap();
+    let storage = cq_datalog_storage::compile_with(&seminaive, args.clone()).unwrap();
     let target = compile_with(&storage, args.clone()).unwrap();
     let stratum = &target.context.strata[0];
     let key = &target.holes[stratum.keys[0].hole];
@@ -267,7 +267,7 @@ fn variant_routes_replace_entire_queues_and_drive_storage_lookups() {
     assert_eq!((step.plan, step.lower), (Some(0), 2));
     assert_eq!(step.pipeline.passes[0].arguments.to_string(), "no_reduce");
     assert!(storage.demands.iter().any(|demand| demand.variant == 1));
-    let unplanned = cq_datalog_storage::compile_with(&incremental, fallback).unwrap();
+    let unplanned = cq_datalog_storage::compile_with(&seminaive, fallback).unwrap();
     let error = compile_with(&unplanned, args).unwrap_err();
     assert!(error.to_string().contains("CK-DL-LookupDemand"), "{error}");
 }
@@ -277,7 +277,7 @@ fn storage_and_fork_reject_invalid_variant_routes() {
     let storage = source();
     let facts = cq_stage::Context { consumer_canonical: true };
     for (args, message) in [
-        (quote!(routes = [2 => pipeline {}];), "unknown Incremental variant"),
+        (quote!(routes = [2 => pipeline {}];), "unknown Seminaive variant"),
         (quote!(routes = [0 => pipeline {}, 0 => pipeline {}];), "duplicate variant"),
         (
             quote!(terminals = [::mini_linq::passes::translate_pull => pull, custom::arena => batch];
@@ -290,7 +290,7 @@ fn storage_and_fork_reject_invalid_variant_routes() {
         ),
     ] {
         for error in [
-            cq_datalog_storage::compile_with(&storage.incremental, args.clone()).unwrap_err(),
+            cq_datalog_storage::compile_with(&storage.seminaive, args.clone()).unwrap_err(),
             compile_with(&storage, args).unwrap_err(),
         ] {
             assert!(error.to_string().contains(message), "{error}");
@@ -643,8 +643,8 @@ fn mutual() -> round::Program {
         B(*x,*y) :- A(x,y);
     };
     let strata = cq_datalog_stratify::compile(&source).unwrap();
-    let incremental = cq_datalog_incremental::compile(&strata).unwrap();
-    compile(&cq_datalog_storage::compile(&incremental).unwrap()).unwrap()
+    let seminaive = cq_datalog_seminaive::compile(&strata).unwrap();
+    compile(&cq_datalog_storage::compile(&seminaive).unwrap()).unwrap()
 }
 
 #[test]
@@ -798,7 +798,7 @@ fn publication_obligations_reject_incomplete_or_stale_rounds() {
 #[test]
 fn later_direct_delta_remains_a_whole_delta_input() {
     let mut storage = mutual().storage;
-    let declarations = &storage.incremental.strata.source.declarations;
+    let declarations = &storage.seminaive.strata.source.declarations;
     let mut changed = false;
     for read in &mut storage.reads {
         if read.kind == "delta" && read.position > 0 {
@@ -1045,8 +1045,8 @@ fn views() -> (storage::Program, round::Program) {
     };
     let strata = cq_datalog_stratify::compile(&source).unwrap();
     let strata = cq_datalog_specialize::compile(&strata).unwrap();
-    let incremental = cq_datalog_incremental::compile(&strata).unwrap();
-    let storage = cq_datalog_storage::compile(&incremental).unwrap();
+    let seminaive = cq_datalog_seminaive::compile(&strata).unwrap();
+    let storage = cq_datalog_storage::compile(&seminaive).unwrap();
     let round = compile(&storage).unwrap();
     (storage, round)
 }
@@ -1200,8 +1200,8 @@ fn guards() -> (storage::Program, round::Program) {
     };
     let strata = cq_datalog_stratify::compile(&source).unwrap();
     let strata = cq_datalog_specialize::compile(&strata).unwrap();
-    let incremental = cq_datalog_incremental::compile(&strata).unwrap();
-    let storage = cq_datalog_storage::compile(&incremental).unwrap();
+    let seminaive = cq_datalog_seminaive::compile(&strata).unwrap();
+    let storage = cq_datalog_storage::compile(&seminaive).unwrap();
     let round = compile(&storage).unwrap();
     (storage, round)
 }
@@ -1243,7 +1243,7 @@ fn zero_column_views_become_hole_guards_with_no_layouts_or_cq_input() {
             .layouts
             .iter()
             .chain(&storage.delta_layouts)
-            .all(|layout| storage.incremental.strata.source.view(&layout.relation).is_none_or(
+            .all(|layout| storage.seminaive.strata.source.view(&layout.relation).is_none_or(
                 |view| !view.columns().is_empty()
             ))
     );
@@ -1349,7 +1349,7 @@ fn storage_checker_rejects_guard_reads_that_differ_from_their_occurrence() {
         Box::new(|p| {
             let full = p.reads.iter().position(|read| read.kind == "full").unwrap();
             let view = p.reads.iter().find(|read| storage::guard_read(&read.kind).is_some()).unwrap().index;
-            let relation = p.incremental.strata.source.declarations[view].name.clone();
+            let relation = p.seminaive.strata.source.declarations[view].name.clone();
             let mut layout = p.layouts[p.reads[full].index].clone();
             layout.relation = relation;
             p.layouts.push(layout);
@@ -1375,8 +1375,8 @@ fn predicate_views() -> (storage::Program, round::Program) {
     };
     let strata = cq_datalog_stratify::compile(&source).unwrap();
     let strata = cq_datalog_specialize::compile(&strata).unwrap();
-    let incremental = cq_datalog_incremental::compile(&strata).unwrap();
-    let storage = cq_datalog_storage::compile(&incremental).unwrap();
+    let seminaive = cq_datalog_seminaive::compile(&strata).unwrap();
+    let storage = cq_datalog_storage::compile(&seminaive).unwrap();
     let round = compile(&storage).unwrap();
     (storage, round)
 }

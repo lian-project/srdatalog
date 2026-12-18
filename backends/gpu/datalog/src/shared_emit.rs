@@ -363,7 +363,7 @@ pub(crate) fn lower(group: &RoundShared, heads: &std::collections::BTreeSet<usiz
         #[::cuda_device::cuda_module]
         mod #module {
             use ::cuda_device::{kernel,launch_bounds,launch_contract,atomic::{AtomicOrdering::Relaxed, DeviceAtomicU64}};
-            use ::gpu_relational_runtime::{radix_run::device::{decode_key,encode_prefix,interval,run},shared_prefix::{shared_hash,shared_tid,shared_stride}};
+            use ::gpu_relational_runtime::{radix_directory_run::device::{decode_key,encode_prefix,interval,run},shared_prefix::{shared_hash,shared_tid,shared_stride}};
             #kernels
         }
         let #instance = unsafe { #module::load(__cq_gpu_pool.context())? };

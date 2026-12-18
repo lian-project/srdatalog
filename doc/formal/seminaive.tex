@@ -1,5 +1,5 @@
-\section{Incremental evaluation and admission}
-\label{sec:incremental}
+\section{Semi-naive evaluation and admission}
+\label{sec:seminaive}
 We use the \href{https://github.com/lian-project/mini-linq/blob/main/doc/formal/incremental.tex}{MiniLinq incremental laws}:
 $\mathrm{supp}$ forgets bag multiplicities, $\delta$ canonicalizes a batch,
 and $X\triangleright A$ is an anti-join against the committed set $A$.
@@ -166,7 +166,7 @@ printable integer $\rho\ge2$ and passes it to each radix state.
 The \code{frontends/datalog} packages implement this boundary above MiniLinq.
 Their five language crates record and check source
 rules, dependency SCCs, delta relations, semi-naive variants, storage choices
-and explicit round programs. Separate stratify, incremental, storage and fork
+and explicit round programs. Separate stratify, seminaive, storage and fork
 passes connect these languages through the stage protocol; a terminal printer
 uses the shared Datalog printing library. Each language is independently checked
 and can enter the pipeline at its consuming pass (Section~\ref{sec:datalog-languages}).
@@ -272,7 +272,7 @@ admissible prefix across all rounds, not just the written reference's reached
 rows. Finite-valuation coverage and the fixpoint argument therefore do not
 need a separate partial-expression ordering condition. Borrowing does not
 prove extensionality or totality; these remain host premises.
-The executable Source, Incremental and Round references described in
+The executable Source, Seminaive and Round references described in
 Section~\ref{sec:datalog-languages} evaluate native Rust; a panic violates
 the contract. The independent CQ evaluator cannot interpret arbitrary Rust
 and does not substitute for native expression evaluation.

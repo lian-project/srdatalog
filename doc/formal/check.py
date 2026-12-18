@@ -51,7 +51,7 @@ def check_rule_inventory():
     assert len(mapped) == len(set(mapped)), "duplicate manifest entries"
     assert set(labels) == set(mapped), "rule/manifest mismatch: " + str(set(labels) ^ set(mapped))
     required = {
-        "WF-DL-Source", "WF-DL-Strata", "WF-DL-Incremental", "WF-DL-Storage", "WF-DL-Round",
+        "WF-DL-Source", "WF-DL-Strata", "WF-DL-Seminaive", "WF-DL-Storage", "WF-DL-Round",
         "DL-InsertNew", "DL-Delta", "CK-DL-Fork", "CK-DL-Partition", "P-DL-Gpu",
     }
     assert required.issubset(labels), "missing SRDatalog rules: " + str(required - set(labels))

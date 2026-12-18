@@ -1,5 +1,5 @@
 //! GPU composition. The generic path algebra knows neither this refinement
-//! nor the producer's cut model. A cut suggestion is not a frontier proof.
+//! nor the producer's cut model. A cut suggestion does not establish resume passes.
 //! Structural choices use singleton suggestions or ordinal preferences.
 //! Bind their dependent continuations before ranking root placement.
 use super::{ExpansionPolicy, Origin, PlanningContext, Result, RuleConstraints, error, round};
@@ -90,9 +90,9 @@ pub fn factor_roots(eligible: bool) -> Alternatives<bool, impl Iterator<Item = b
 #[derive(Clone, Copy)]
 pub enum Propagation { Ordinary, Linear, Guarded }
 
-/// Indexed by stable Incremental variant, never by hole number.
+/// Indexed by stable Seminaive variant, never by hole number.
 pub fn propagations(planned: &round::Program, sweep: Option<bool>) -> Vec<Propagation> {
-    let mut shapes = vec![Propagation::Ordinary; planned.storage.incremental.variants.len()];
+    let mut shapes = vec![Propagation::Ordinary; planned.storage.seminaive.variants.len()];
     if sweep != Some(false) {
         for i in 0..planned.context.strata.len() {
             let Some(shape) = round::propagation::recognize(planned, i) else { continue };
@@ -108,7 +108,7 @@ pub fn propagations(planned: &round::Program, sweep: Option<bool>) -> Vec<Propag
 }
 
 /// Coupled choices: grid splits address edge expansions; only interior
-/// boundaries suggest sharing. Neither request manufactures frontier records.
+/// boundaries suggest sharing. Neither request manufactures resume passes.
 #[derive(Clone, Copy)]
 pub struct Expansion {
     pub factor_root: bool,
@@ -136,13 +136,13 @@ pub fn expansions(
 
 impl Expansion {
     fn scheduled(self) -> bool {
-        self.factor_root || self.split_levels || matches!(self.pool, ExpansionPolicy::Frontier(_))
+        self.factor_root || self.split_levels || matches!(self.pool, ExpansionPolicy::ResumePasses(_))
     }
 
     /// Spread is the incumbent even when neither alternative has a price.
-    /// A frontier has no single-part implementation.
+    /// Resume passes have no single-part implementation.
     pub fn distributions(self) -> Alternatives<bool, impl Iterator<Item = bool>> {
-        Alternatives::new(true).extend((!matches!(self.pool, ExpansionPolicy::Frontier(_))).then_some(false))
+        Alternatives::new(true).extend((!matches!(self.pool, ExpansionPolicy::ResumePasses(_))).then_some(false))
     }
 
     /// A global sweep requests immediate propagation only on eligible,
@@ -222,8 +222,8 @@ pub struct RootPrices {
 impl RootPrices {
     /// Reject a contradictory pin even when both prices are missing.
     pub fn quote(self, variant: usize, candidate: &RuleCandidate) -> Result<Option<f64>> {
-        if matches!(candidate.expansion.pool, ExpansionPolicy::Frontier(_)) && !candidate.spread {
-            return Err(error(format!("variant {variant}: frontier requires spread roots")));
+        if matches!(candidate.expansion.pool, ExpansionPolicy::ResumePasses(_)) && !candidate.spread {
+            return Err(error(format!("variant {variant}: resume passes require spread roots")));
         }
         Ok(if candidate.spread { self.spread } else { self.declared })
     }
@@ -273,14 +273,14 @@ pub fn rule_options<'a>(
     env: &'a PlanningContext<'_, '_>, h: &'a HoleAdvice,
 ) -> Result<Option<RuleOptions<'a>>> {
     let Origin::Rule { variant, seed, .. } = h.origin else { return Ok(None) };
-    let old = &env.recorded.storage.incremental.variants[variant];
-    let v = env.planned.storage.incremental.variants.get(variant)
+    let old = &env.recorded.storage.seminaive.variants[variant];
+    let v = env.planned.storage.seminaive.variants.get(variant)
         .filter(|v| v.rule == old.rule && v.delta == old.delta)
         .ok_or_else(|| error("variant identity changed during adoption"))?;
     let d = env.proposals.realization(h);
     let constraints = env.constraints();
     let pin = constraints.variants.get(&variant).copied().unwrap_or_default();
-    let eligible = round::incremental::factored_root(v).is_some();
+    let eligible = round::seminaive::factored_root(v).is_some();
     let preferred = d.map_or(old.factor, |d| d.factor.is_some());
     let factor = factor_roots(eligible).pin(pin.factor_root).try_select(|&factor| {
         if factor && !eligible {
@@ -474,7 +474,7 @@ pub fn maintenance_prices<'a>(
     env: &'a PlanningContext<'_, '_>, name: &str, baseline: usize,
 ) -> Option<MaintenancePrices<'a>> {
     let stats = env.proposals.statistics();
-    let source = &env.recorded.storage.incremental.strata.source;
+    let source = &env.recorded.storage.seminaive.strata.source;
     let mapped = source
         .declared_evidence
         .as_ref()?
@@ -532,7 +532,7 @@ pub fn maintenance_prices<'a>(
 /// cold history Planning.select retains the recorded, unpriced incumbent.
 pub fn select_maintenance(env: &PlanningContext<'_, '_>) -> Result<BTreeMap<String, MergePolicy>> {
     let pins = &env.constraints().ratios;
-    let source = &env.recorded.storage.incremental.strata.source;
+    let source = &env.recorded.storage.seminaive.strata.source;
     let device = env.recorded.storage.device.as_ref().ok_or_else(|| error("missing device realization"))?;
     let mut choices = BTreeMap::new();
     for (decl, stored) in source.declarations.iter().zip(&device.relations) {

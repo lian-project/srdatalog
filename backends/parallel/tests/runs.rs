@@ -43,10 +43,10 @@ macro_rules! configurations {
     ($check:ident) => {
         $check!(whole; layouts(runs));
         $check!(by_head; layouts(runs));
-        $check!(relational; layouts(runs));
+        $check!(asynchronous; layouts(runs));
         $check!(whole; layouts(sharded));
         $check!(by_head; layouts(sharded));
-        $check!(relational; layouts(sharded));
+        $check!(asynchronous; layouts(sharded));
     };
 }
 

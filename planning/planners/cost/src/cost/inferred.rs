@@ -4,7 +4,7 @@ use cq_evidence::DatasetEvidence;
 use cq_lang_cq::BodyItem;
 use cq_lang_datalog_round as round;
 use cq_syntax::{declared_evidence::EvidenceView, equality::EqualityValue, rust, symbol_name};
-use round::incremental::source as dl;
+use round::seminaive::source as dl;
 use cq_cost_model::{bounds, inferred::{self, Argument, Atom, Inferred, InferredReport, InputFacts, Relation, Rule}};
 use cq_cost_model::record::{CheckedIr, ExportError, PlannerInput, Result};
 use crate::export::CheckInput;
@@ -126,7 +126,7 @@ pub fn analyze(input: &PlannerInput, evidence: &DatasetEvidence) -> Result<Infer
     super::dataset(input, evidence)?;
     let CheckedIr::Datalog { round: recorded, .. } = &input.checked_ir else { return Err(error("structural bounds need a recorded Datalog Round")); };
     let program: round::Program = syn::parse_str(recorded)?;
-    let source = &program.storage.incremental.strata.source;
+    let source = &program.storage.seminaive.strata.source;
     let facts = bound(source, evidence)?;
     inferred::analyze(input, evidence, project(source)?, &facts)
 }

@@ -1,8 +1,8 @@
-use cq_lang_datalog_incremental::source::BodyItem;
-use cq_lang_datalog_incremental::{Program, check_rewrite, contract};
+use cq_lang_datalog_seminaive::source::BodyItem;
+use cq_lang_datalog_seminaive::{Program, check_rewrite, contract};
 use quote::{ToTokens, quote};
 type Mutation = Box<dyn Fn(&mut Program)>;
-const SEMINAIVE: &str = include_str!("fixtures/incremental.datalog");
+const SEMINAIVE: &str = include_str!("fixtures/seminaive.datalog");
 fn scheduled() -> Program {
     syn::parse_str(SEMINAIVE).unwrap()
 }
@@ -176,7 +176,7 @@ fn analysis_supplies_declared_graph_schedule_and_delta_facts() {
     assert!(a.graph.reach[3][0]);
 }
 #[test]
-fn authored_incremental_fixtures_roundtrip() {
+fn authored_seminaive_fixtures_roundtrip() {
     for text in [
         SEMINAIVE,
         include_str!("fixtures/written_order.datalog"),
@@ -241,7 +241,7 @@ fn coarser_strata_require_delta_coverage_for_newly_changing_reads() {
         analysis.changing_positions,
         vec![vec![], vec![0, 1], vec![0]]
     );
-    // Admissible incremental programs over different strata are not L→L rewrites.
+    // Admissible seminaive programs over different strata are not L→L rewrites.
     assert!(check_rewrite(&original, &coarser).is_err());
 
     let mut changed_rule = original.clone();
@@ -274,7 +274,7 @@ fn negative_idb_reads_are_frozen_below_delta_rounds() {
         B(*x) :- E(x), !A(x);
         B(*x) :- B(x), !A(x);
         strata { component [A]; component [B]; }
-        incremental {
+        seminaive {
             scheme seminaive_covering;
             delta A = AChanges;
             delta B = BChanges;
