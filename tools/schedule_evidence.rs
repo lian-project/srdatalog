@@ -15,7 +15,21 @@ fn main() {
     if let Some(file) = std::env::args_os().nth(1) {
         let input = record::from_stored(&fs::read_to_string("plans.json").unwrap()).unwrap();
         let facts = ev::parse_bytes(&fs::read("facts.json").unwrap()).unwrap();
-        let constraints = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+        use cq_cost::cost::formula::{
+            PlanConstraints, RuleConstraints, schedule::packages::QueryExecution,
+        };
+        let mut data: serde_json::Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+        let mut constraints = PlanConstraints {
+            input_hash: Some(serde_json::from_value(data["input_hash"].take()).unwrap()),
+            ..Default::default()
+        };
+        for (variant, pin) in data["variants"].as_object_mut().unwrap() {
+            let model = serde_json::from_value(pin["delivery"].take()).unwrap();
+            constraints.variants.insert(
+                variant.parse().unwrap(),
+                RuleConstraints::one::<QueryExecution>(model),
+            );
+        }
         let plan = cq_cost::cost::formula::plan_constrained(
             &input,
             &facts,

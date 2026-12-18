@@ -4,7 +4,7 @@
 //! `Expression` exposes a static choice tree. `Search` sequences those
 //! trees when later alternatives depend on earlier checked artifacts.
 mod search;
-pub use search::Search;
+pub use search::{Completed, Scope, Search};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;

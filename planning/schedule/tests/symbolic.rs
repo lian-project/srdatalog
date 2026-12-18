@@ -236,6 +236,27 @@ fn binds_preserve_receipts_and_propagate_errors() {
 }
 
 #[test]
+fn scoped_setup_and_continuation_failures_reach_the_caller() {
+    let message = String::from("setup failed");
+    let failed = Search::<(), _>::scoped(|scope| scope.run(Search::lift(Err(message.as_str()))));
+    assert_eq!(
+        failed.then(|_| -> Result<(), _> { panic!("ran after setup failure") })
+            .replay(&Bindings::new()),
+        Err(Error::Evaluation("setup failed"))
+    );
+    let invalid = Search::<(), &str>::scoped(|scope| scope.run(Search::invalid("bad link")));
+    assert_eq!(
+        invalid.replay(&bindings(&[("unlinked", "arm")])),
+        Err(Error::Binding("bad link".into()))
+    );
+    let choices = Search::scoped(|scope| scope.run(scans().into()));
+    assert_eq!(
+        choices.select(&Bindings::new(), |_| Err::<u32, _>("failed price")),
+        Err(Error::Evaluation("failed price"))
+    );
+}
+
+#[test]
 fn an_inactive_key_can_be_consumed_by_a_later_computation() {
     let plans = || {
         layout().bind(|size| {

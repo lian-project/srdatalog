@@ -9,12 +9,15 @@ use cq_stage::route::Route;
 use cq_syntax::symbol_name;
 use quote::quote;
 
-fn common(env: &LoweringContext<'_>) -> Result<CodegenPlan> {
-    let inc = &env.recorded.storage.incremental;
+/// Replay the solved logical program, including its specialization, driver,
+/// adopted orders and invariant hoists. The caller owns the physical passes
+/// and queues; the macro planner checks the completed assembly.
+pub fn common(env: &LoweringContext<'_>) -> Result<CodegenPlan> {
+    let inc = &env.recorded().storage.incremental;
     let (mut source, specialization) = passes::replay_specialization(&inc.strata)?;
     source.declared_evidence = None;
     let hash = passes::shared_filter_hash(&source);
-    let mut packet = passes::incremental_packet(inc.driver, env.orders);
+    let mut packet = passes::incremental_packet(inc.driver, env.orders());
     if !inc.strata.source.invariants.is_empty() {
         packet.extend(quote!(hoist_invariants;));
     }
@@ -29,14 +32,14 @@ fn common(env: &LoweringContext<'_>) -> Result<CodegenPlan> {
     })
 }
 
-pub(super) fn serial(
-    env: &LoweringContext<'_>,
-    selected: SerialPlans,
-    plan: SerialProgram,
-) -> Result<CodegenPlan> {
+/// Start from the stock pull queue and replay the recorded host hasher.
+pub fn serial_base(env: &LoweringContext<'_>) -> Result<CodegenPlan> {
     use round::storage::provider::Hasher;
+    if env.target() != super::Target::Cpu {
+        return Err(error("serial assembly requires a serial host target"));
+    }
     let mut assembly = common(env)?;
-    let storage = &env.recorded.storage;
+    let storage = &env.recorded().storage;
     if storage
         .layouts
         .iter()
@@ -47,6 +50,15 @@ pub(super) fn serial(
         assembly.program.storage_rewrites =
             Some(vec![syn::parse_quote!(::cq_datalog_hasher::hasher(keyed))]);
     }
+    Ok(assembly)
+}
+
+pub(super) fn serial(
+    env: &LoweringContext<'_>,
+    selected: SerialPlans,
+    plan: SerialProgram,
+) -> Result<CodegenPlan> {
+    let mut assembly = serial_base(env)?;
     for variant in plan.push {
         let queue = assembly.rule_pipeline(variant);
         queue.sequence = None;

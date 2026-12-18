@@ -1,5 +1,5 @@
 use cq_schedule::{
-    policy::{Alternatives, Mode, PlanError, Residualize, Work, plan},
+    policy::{Alternatives, Mode, PlanError, Residualize, Work, plan, plan_with_receipt},
     symbolic::{Bindings, Error, Expression, Search, Space},
 };
 use std::{cell::Cell, fmt::Write};
@@ -226,6 +226,54 @@ fn dependent_budget_counts_only_matching_terminals_before_assessment() {
 }
 
 #[test]
+fn scoped_choices_share_the_outer_budget_and_receipt() {
+    let prepared = Cell::new(0);
+    let visited = Cell::new(0);
+    let build = || {
+        let prepared = &prepared;
+        let visited = &visited;
+        sizes().bind(move |Width(n)| {
+            Search::scoped(move |scope| {
+                prepared.set(prepared.get() + 1);
+                let widths = [n, n * 2, n * 4];
+                let scale = Expression::choose(
+                    "scale".into(),
+                    (0..widths.len())
+                        .map(|i| (i.to_string(), Expression::generate(move || Ok(i))))
+                        .collect(),
+                )
+                .unwrap();
+                let choices = scale.then(|i| {
+                    visited.set(visited.get() + 1);
+                    Ok(widths[i])
+                });
+                scope.run(choices.into())
+            })
+        })
+    };
+    let limited = plan(
+        build().constrain(Bindings::new()),
+        Mode::Search { limit: 1 },
+        |_| Ok(true),
+        |&width| Ok(width),
+        |_| -> Result<(), _> { panic!("emitted a partial winner") },
+    );
+    assert_eq!(limited, Err(PlanError::Limit(1)));
+    // The second leaf hits the limit, skipping both its sibling and the next parent.
+    assert_eq!((prepared.get(), visited.get()), (1, 2));
+
+    let pins = Bindings::from([("scale".into(), "2".into())]);
+    let (receipt, width) = build().select(&pins, |&w| Ok(w)).unwrap();
+    assert_eq!(width, 32);
+    assert_eq!(receipt["size"], "8");
+    assert_eq!(receipt["scale"], "2");
+    assert_eq!((prepared.get(), visited.get()), (3, 4));
+    assert_eq!(build().replay(&receipt), Ok(width));
+    assert_eq!((prepared.get(), visited.get()), (4, 5));
+    assert!(matches!(build().replay(&pins), Err(Error::Binding(_))));
+}
+
+#[test]
 fn dependent_failure_precedence_and_rejection() {
     for (limit, expected) in [
         (0, PlanError::Limit(0)),
@@ -333,6 +381,41 @@ fn dependent_tie_replays_exactly_under_pins_without_repricing() {
         assert!(matches!(result, Err(PlanError::Search(Error::Binding(_)))));
     }
     assert_eq!(bytes.get(), 2);
+}
+
+#[test]
+fn replay_checks_both_identities_without_repricing() {
+    let emit = |w: Width| {
+        let input = w.0;
+        Ok((input, w.residualize()?))
+    };
+    let (receipt, output) = plan_with_receipt(
+        branches().constrain(Bindings::new()),
+        Mode::Search { limit: 3 },
+        |_| Ok(true),
+        |w| Ok(32 - w.0),
+        emit,
+        |(width, byte)| (width, byte),
+    )
+    .unwrap();
+    assert_eq!(output, (32, 64));
+    let replay = |saved| {
+        plan_with_receipt(
+            branches().constrain(Bindings::new()),
+            Mode::Replay(saved),
+            |w| Ok(w.0 == 32),
+            |_| -> Result<(), _> { panic!("repriced on replay") },
+            emit,
+            |(width, byte)| (width, byte),
+        )
+    };
+    assert_eq!(replay(receipt.clone()), Ok((receipt.clone(), output)));
+
+    let mut forged = receipt;
+    forged.residual = 63;
+    assert_eq!(replay(forged.clone()), Err(PlanError::ResidualMismatch));
+    forged.input = 8;
+    assert_eq!(replay(forged), Err(PlanError::InputMismatch));
 }
 
 #[test]

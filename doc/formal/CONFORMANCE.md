@@ -564,6 +564,24 @@ The [EDSL](../pipeline.md#identifier-meanings) resolves lexical names before
 checking operation-specific premises. A dynamic use (such as a particular
 keyed read) must also pass the arrow's own checks.
 
+[ValueTerms](proofs/calculus/ValueTerms.v) extends lookup to `path` and
+`path(tokens)`. `Names::evaluate` and the embedded `ValueTerm` path
+through `Names::evaluate_term` resolve the path relative to the
+consumer, reject a wrong result type before dispatch (`wrong_sort`),
+and supply the constructor's namespace and inherited parameters to the
+callback. `substitute_argument` permits replacing a term by an equal
+denotation at any position in a decision. `denote_relinked` and
+`decision_relinked` require preserved bindings and callbacks that commute
+with transport of namespaces and argument tokens. `decision_exact` assumes
+the intersection law. These are not proofs of `syn`, Rust downcasts,
+determinism of callbacks or the package-specific argument grammars.
+
+`table_total` applies after evaluating keys and values. `Names::table`
+checks the entry count, resolves keys against the supplied finite domain
+and rejects an already occupied slot. With lawful key equality these checks
+give one value per domain key, independently of the key spelling. The proof
+does not certify the implementation of Rust `Eq` or the serial cost model.
+
 [Elaboration](proofs/calculus/Elaboration.v) interprets a domain value as
 a set of admissible implementations. At each coordinate, the package must
 prove that `meet` denotes intersection. The initial restriction is the first
@@ -585,14 +603,34 @@ the order of error messages.
 
 Correspondence with the [Rust interpreter](../../planning/planners/cost/src/cost/formula/schedule.rs):
 
+- `Statement::focus_with` restricts the current set of rule versions by
+  a fallible predicate. `Statement::constrain_with` computes one value per
+  selected version, never a replacement scope or a key supplied by the
+  package. Both use the export's read-only `RuleSource`. Correct mapping
+  from authored to specialized clauses is a Datalog obligation, not a
+  consequence of the intersection theorem. The `partition` test compares
+  external selection and order resolution against `delta` and `join_order`.
+
 - `Decisions::assert` inserts the first assertion and calls `Domain::meet`
   on repetitions (`Elaboration.solve`). `bind_with` finishes every assertion
   before specializing passes. `Decisions::finish` rejects unread pass-only
   coordinates and invokes `Domain::LOWER` once per solved key, not per use.
   The typing and isolation of these tables rely on Rust and `TypeId`.
+- [`RuleProperty`](../../planning/planners/cost/src/cost/formula/schedule/property.rs)
+  specializes `Domain` to singleton equality on a rule version. A solved
+  pin is lowered once. Numeric conjunction requires the same nominal type
+  and equal value; a report-key collision between types is a link error,
+  not identification of their domains. A provider can check a partial
+  projection before lowering. `check_rules` checks **every** observation
+  after edits, rejecting missing observations. The package owes agreement
+  between `selected` and `reported`, and parsing of its printed values.
+  `application_rule_property_is_checked_printed_and_replayed` and the
+  parallel and GPU integration tests exercise this boundary, not a general
+  proof of those laws.
 - `Requests::bind` binds an export and invokes each request's `validate`.
-  `Schedule::realize` runs the solver, lowering, ordered edits, then the
-  typed transformation. `Requests::check` checks the resulting output type
+  `Schedule::realize` checks all edit ports before running the solver,
+  lowering, ordered edits and typed transformation (§30).
+  `Requests::check` checks the resulting output type
   and each applicable postcondition (`Contracts.guard_exact`). A request
   claiming `!requires_output()` owes a proof that input validation and the
   solver already establish the obligation. `PlanConstraints` claims this
@@ -610,8 +648,9 @@ Correspondence with the [Rust interpreter](../../planning/planners/cost/src/cost
   the declarations are local to that continuation, and the accumulated
   path, not an intermediate winner, is restricted and priced. A failure to
   discover a domain is a structural error outside the finite-tree theorem.
-- `native::register` fixes graph endpoints before type erasure. Provider
-  and solution identity checks, sole ownership before emission, and Rust
+- `native::register` fixes the provider's goal and graph endpoints before
+  type erasure, keeping its output type (§30). Provider and solution
+  identity checks, sole ownership before emission, and Rust
   namespace resolution are additional implementation conditions, not
   conclusions of `Linker`. Provider semantic laws, compiler costs, rendered
   schedule round trips and target-specific code generation remain unverified.
@@ -636,15 +675,24 @@ the following operations. None requires a fixed compiler stage list.
 | `Alternatives::new`, `extend`, `map`, `bind` | `nonempty`, `bind_order`, `bind_laws`. Head then tail represents `leaves`; the first continuation's entire tail precedes any later continuation. Finiteness, determinism and absence of observable effects are requirements on Rust iterators, not type guarantees. |
 | `pin`, `try_select` | `pinned`, `stable_rank`, `first_minimum`. A pin substitutes a singleton before ranking. Strict comparison and known prices are necessary for replacement; unknown is not maximal. The cached head price assumes purity. A failing validator aborts, outside the pure ranking lemma. The minimum theorem uses naturals, not arbitrary floating-point estimates. |
 | `policy::plan` | `selection_origin`, `selected_replay`, `published_replay`, `BoundedSelection.selected_agreement`. Both spaces rank eligible proposals by score then canonical bindings. Replay requires exact unique keys and current eligibility. `PlanError` distinguishes the host limit, checked errors, no eligible result and emission rejection. `Residualize` sees only the chosen artifact (`residual_identity`); equality needs the same projection and deterministic emitter. |
-| `MacroProgram` | `CodegenPlan::prepare` checks variant membership and the common terminal ABI, serializes and resolves every reached packet before ranking. The macro residualizer publishes the checked bytes with their hash. Rust separately checks export and pipeline fingerprints. No theorem here proves a hash injective or this serialization faithful. |
+| `MacroProgram` | `CodegenPlan::prepare` checks variant membership and the common terminal ABI, serializes and resolves the assembly. Fixed compilers do this before ranking. With backend choices, `Backend.selected_output` covers successful completion **after** selecting a checked packet. The residualizer publishes the checked bytes with their hash. Rust separately checks export and pipeline fingerprints. No theorem here proves a hash injective or this serialization faithful. |
+
+`policy::plan_with_receipt` calls `policy::plan` before observing the emitted
+result. `Planning.receipt_exact` relates a permutation of an eligible winning
+path to its emitted value and both identities, for the same interpretation.
+`selection::Mode::select` only decodes the wire receipt and adapts diagnostics.
+Other hosts can use their own types with `Eq`; lawful equality, honest
+observations and any hash collision assumptions remain host obligations.
 
 [Joint macro planning](../pipeline.md#searching-across-export) uses
 [`host::export`](../../planning/planners/datalog/src/host.rs) to observe the registered typed prefix, not to infer
 a VO from an arbitrary call packet. The exporter validates the CQ/VO pairs,
-origins and Round. `Compiler::check_incumbent` first checks the provider's
-target, then the complete record and the common logical reconstruction.
+origins and Round. `selection::exports` uses `Compiler::check_incumbent`
+to validate the complete record before `check_input` and `check_incumbent`.
+The latter receives `Incumbent` and must justify replay; there is no default.
+Stock providers check the recorded target and use `Incumbent::reconstruct`.
 `Provider::check_incumbent` is a partial identity on the export
-(`Contracts.guard_exact`): the default requires exact serial Round equality;
+(`Contracts.guard_exact`): the serial provider requires exact Round equality;
 parallel and device providers reconstruct their physical programs before
 comparison. A parallel certificate must also pass a guard **before**
 projecting its Round, since omitted fields cannot be checked afterward.
@@ -1616,6 +1664,96 @@ the result. The finite comparison does not prove that example's Rust,
 the built-in provider implementations, or arbitrary extension code
 satisfies `Laws`. In particular, a callback that always reports success
 does not constitute a semantic proof.
+
+#### Provider contracts and typed edits
+
+[ProviderV1.v](proofs/calculus/ProviderV1.v) is imported with
+`From Calculus Require Import ProviderV1.` Its `Provider` bundles the stages,
+checks, relations, measurements and `Optimization.Laws` above.
+`ProviderV1.preservation` quantifies over a separate `Generator`: **every**
+successful generated path is certified, regardless of how it was chosen.
+It does not require an enumeration of provider identities or private IRs.
+
+[`Library::refine`, `Parent::refine`](../../planning/planners/cost/src/cost/formula/schedule.rs)
+and [`selection::candidates`](../../planning/planners/cost/src/selection.rs)
+implement one dependent refinement round. `Refinement.refined_exact`
+decomposes a successful path into the parent solve, a child generated
+from that solution and a solve of the concatenated clauses on the same
+input. Rust retains the resolved parent scopes and rebuilds the decision
+table, not the parent's selected report. An inapplicable family adds no
+clauses or receipt key. A malformed site is a linking error outside the
+tree model. `Refinement.selected_refinement` assumes a sound solver for
+the constraints it discharges and proves satisfaction of both sets of
+constraints, receipt provenance, pins, eligibility and price. Output
+predicates still require separate checking after lowering. The theorem
+does not guarantee coverage of all feasible solutions or verify a custom
+consumer's final solve. See the [join-order and backend tests](../../planning/planners/cost/tests/support/requests.rs).
+
+[`native::search_orders`](../../planning/planners/cost/src/cost/formula/native.rs)
+binds a policy tree to a prepared model **before** solving. In
+[`Solver::solve`](../../planning/planners/cost/src/cost.rs) only the model
+and recording are shared. Each invocation creates its own order search,
+proposals, exclusions and admission loop. `PolicySearch.shared_exact`
+factors a successful receipt into a generated policy, a solve from the
+initial state and a backend path on exactly that solution.
+`PolicySearch.independent` gives structural equivalence if two solvers
+agree on the returned outcome from fresh state, even if they disagree on
+final state or on inputs with previous charges. `Parameters.equivalent_paths`
+and `equivalent_replay` then apply, including failure paths. This does not
+prove that a particular price model or mutable extension is independent.
+
+[`Search::scoped`](../../planning/schedule/src/symbolic/search.rs) introduces
+no node in the tree: `Scope::run` uses the enclosing request, path and
+continuation. The lifetime prevents a borrowed model escaping through an
+outcome. Rust tests exercise the global cutoff, errors, pinning and replay,
+[manual revaluation](../../planning/planners/cost/tests/support/provider.rs)
+and [index sharing across strata](../../planning/planners/cost/tests/static_advice.rs).
+The proof assumes pure callbacks; it does not verify Rust lifetimes, resource
+usage or the physical adequacy of a proposed order.
+
+The separate `ProviderV1.Backend` module models lowering one solved input
+`x`. The provider chooses a graph goal `g : G`, a private plan stage `A`,
+a packet stage `B` and a result stage `O`. The semantic specification `s`
+is not the graph goal. The following checks concern the **same** `a` and `b`:
+
+```text
+accept x, select x = Some a, validate x a,
+graph g a = Some b, check b a, emit x a b = Some o
+```
+
+| Compiler boundary | Rocq statement and obligation |
+| --- | --- |
+| [`native::Provider`, `Resolved::resolve`, `register`](../../planning/planners/cost/src/cost/formula/native.rs) | `Backend.acceptance` characterizes successful composition exactly in the model. `check_input` precedes selection, including a supplied plan. Validation precedes graph execution. The graph is specialized at `GOAL`; `check` compares its actual `Program` with the selected `Plan` before `emit` produces `Output`. `Target` selects stock defaults; neither it nor `CodegenPlan` occurs in the law. |
+| [`Library::compile_backend`](../../planning/schedule-graph/src/lib.rs) | `Backend.preservation` requires `Backend.Laws`: the **caller** establishes the plan's specification. The graph's `check` must establish both the packet specification and agreement with that exact plan. `emit` must preserve the specification given this relation. `Backend.checked` packages composition as a `Contracts.Arrow`. The Datalog adapter calls this same graph interpreter after checking the provider and solution identities. |
+| [`Library::search_backend`](../../planning/schedule-graph/src/graph.rs), [`CheckedProgram`](../../planning/schedule-graph/src/lib.rs) | `Backend.alternatives_exact` decomposes a successful path into the upstream receipt and its dependent graph receipt. Each `then` checks the actual packet against that plan before yielding the pair. `Backend.alternatives_sound` requires the provider laws for every projected graph result, not just the cheapest one. The Rust sole-owner check at emission is additional, not proved by the tree model. |
+| [`native::search`, `Candidate::emit`](../../planning/planners/cost/src/cost/formula/native.rs) | `Backend.selected_emission` uses `Outcomes.select` on the pin-restricted tree, then emits the selected pair without another search. The Datalog adapter validates the edited plan and retains its solved query for emission. Output predicates may reject this result. The theorem is conditional on successful emission, lawful providers and a valid input; it neither verifies Rust nor asserts optimality outside the enumerated paths. |
+| [`BackendSearch::plans`, `MacroCandidate::finish`](../../planning/planners/cost/src/cost/formula/native.rs) and [`Schedule::finish_macro`](../../planning/planners/cost/src/cost/formula/schedule.rs) | `Backend.selected_output` combines successful selection with emission, the linked assembly edits, discharge of every request on the edited assembly and its encoding. These arrows must be lawful. `EditContext` exposes only the recording and bound requests. A failure is not a reason to pick the next candidate. `Graph.observe_join_fusion` describes the split and fused serial graphs; their concrete expansion comparison is a regression check, not a general equivalence proof. |
+| [`Statement::edit`, `Schedule::realize`](../../planning/planners/cost/src/cost/formula/schedule.rs) and [`Library::backend`](../../planning/planners/cost/src/cost/formula/schedule/chain.rs) | `Edits.ports_exact` links a heterogeneous list of edits exactly when **every** nominal port agrees with the assembly input. `Elaboration.elaborate` links the entire list before execution. An empty list is identity; a mismatched edit is not skipped. Each edit must preserve its stage. |
+| [`Requests::check`](../../planning/planners/cost/src/cost/formula/schedule/domain.rs) | `Edits.realize_exact` threads the lowered value through that queue in source order and then through the typed transform. Every applicable predicate must accept the **same final output**, not an intermediate assembly. A failed output downcast is a false predicate. `Edits.preservation` also gives specification preservation for lawful lowering, edits and transform. |
+
+`make -C doc/formal proofs` checks these results for closed assumptions.
+[Cursor.v](proofs/calculus/Cursor.v) instantiates `Backend.Laws` for
+[the Rust cursor consumer](../../planning/planners/cost/tests/support/provider.rs).
+Its specification is the selected order. `validate` checks the occurrence
+sequence and the seven-bit range; `check` compares every emitted instruction
+with that order; `emit` transfers the buffer unchanged. `Cursor.exact_bytes`
+proves the byte bound and decoding identity for every accepted graph result.
+`make -C doc/formal provider` checks both Rust orders and rejects their
+reversals in Rocq. This does not prove the solver chose the correct order.
+`make -C doc/formal new-provider` builds a separate Cargo package through
+[the generator](../../planning/planners/datalog/src/new_provider.rs). The
+[batching proof](../../planning/planners/datalog/templates/provider/Provider.v)
+uses `Backend.Laws` on ordered row ranges. The generated gate imports the
+checkout corresponding to the actual Cargo dependency and checks the
+selected packet, not a second precomputed copy of the Rust result.
+The [private read example](../../planning/planners/cost/tests/support/requests.rs)
+exercises manual, automatic and replayed edits, a wrong assembly port and a
+wrong request output type. Such tests are not extraction. The model abstracts
+errors as rejection and assumes pure callbacks, faithful port identities and
+an unchanged selected plan. Rust additionally checks provider and solution
+identity and reclaims ownership; it does not prove `Backend.Laws`. Equal
+specifications alone do not imply identical generated Rust (see
+`Contracts.identical_emission`).
 
 ### 31. Parallel storage replay
 

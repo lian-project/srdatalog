@@ -116,6 +116,11 @@ struct Step {
 pub struct Registry(Vec<Step>);
 
 impl Registry {
+    /// Macro identities in the linked prefix, wrappers and residuals included.
+    pub fn paths(&self) -> impl Iterator<Item = &syn::Path> {
+        self.0.iter().map(|step| &step.path)
+    }
+
     fn find(&self, path: &syn::Path) -> Option<&Step> {
         self.0.iter().find(|step| step.path == *path)
     }

@@ -14,6 +14,61 @@ mod graph;
 use graph::Edge;
 pub use graph::{Executable, Function};
 
+/// Lower a validated decision, independently of the language that selected
+/// it. The context is borrowed at emission, never forwarded to graph edges.
+/// ProviderV1.Backend.packet_sound and emission_sound are semantic obligations:
+/// a successful check must relate this packet to this exact decision.
+pub trait Backend: 'static {
+    type Error;
+    type Context<'a>: ?Sized;
+    type Goal: Copy + 'static;
+    type Plan: 'static;
+    type Program: 'static;
+    type Output: 'static;
+    const GOAL: Self::Goal;
+    const GRAPH: &'static str;
+
+    fn check(program: &Self::Program, plan: &Self::Plan) -> Result<(), Self::Error>;
+    fn emit(
+        context: &Self::Context<'_>,
+        plan: Self::Plan,
+        program: Self::Program,
+    ) -> Result<Self::Output, Self::Error>;
+}
+
+/// One checked backend alternative. Keep each packet paired with the exact
+/// plan it implements. No `Clone` is needed for either representation.
+pub struct CheckedProgram<B: Backend> {
+    plan: Rc<B::Plan>,
+    program: B::Program,
+}
+
+impl<B: Backend> CheckedProgram<B> {
+    fn new(plan: Rc<B::Plan>, program: B::Program) -> Result<Self, B::Error> {
+        B::check(&program, &plan)?;
+        Ok(Self { plan, program })
+    }
+
+    pub fn plan(&self) -> &B::Plan {
+        &self.plan
+    }
+
+    pub fn program(&self) -> &B::Program {
+        &self.program
+    }
+
+    /// Consume the winner *after* search releases the generator and losing
+    /// alternatives. Graph.closed_graph accounts for slots, not hidden aliases.
+    pub fn emit(self, context: &B::Context<'_>) -> Result<B::Output, B::Error>
+    where
+        B::Error: From<syn::Error>,
+    {
+        let plan = Rc::try_unwrap(self.plan)
+            .map_err(|_| error::<B::Error>("compiler graph retained the selected plan"))?;
+        B::emit(context, plan, self.program)
+    }
+}
+
 /// A language embedding can add words in the same lexical namespace and
 /// provide a scoped environment for specializing deterministic passes. Its
 /// final accounting must succeed before any specialized graph can escape.
@@ -39,9 +94,12 @@ fn error<E: From<syn::Error>>(message: impl std::fmt::Display) -> E {
     syn::Error::new(proc_macro2::Span::call_site(), message).into()
 }
 
+type Elaborator<H, T> = Box<dyn Fn(Names<'_, H>, TokenStream) -> Result<T, <H as Host>::Error>>;
+
 enum Definition<H: Host> {
     Constant(Box<dyn Any>, &'static str),
-    Transform(Box<dyn Fn(Names<'_, H>, TokenStream) -> Result<Edge<H>, H::Error>>),
+    Constructor(Box<dyn Any>, &'static str),
+    Transform(Elaborator<H, Edge<H>>),
     Extension(H::Extension),
 }
 
@@ -53,6 +111,19 @@ impl<H: Host> Default for Library<H> {
 }
 
 impl<H: Host> Library<H> {
+    /// Fast path for a deterministic graph. The caller establishes the
+    /// selected plan's validity, just as for [`Self::search_backend`].
+    pub fn compile_backend<B: Backend<Error = H::Error>>(
+        &self,
+        source: &str,
+    ) -> Result<impl Fn(&B::Context<'_>, Rc<B::Plan>) -> Result<B::Output, H::Error> + use<B, H>, H::Error> {
+        let graph = self.compile_graph::<Rc<B::Plan>, B::Program, _>(B::GOAL, source)?;
+        Ok(move |context: &B::Context<'_>, plan: Rc<B::Plan>| {
+            let program = graph(Rc::clone(&plan))?;
+            CheckedProgram::<B>::new(plan, program)?.emit(context)
+        })
+    }
+
     /// A host statement is resolved in the same namespace as graph words.
     pub fn extend(&mut self, name: &str, definition: H::Extension) -> Result<(), H::Error> {
         self.register(name, Definition::Extension(definition))
@@ -60,7 +131,7 @@ impl<H: Host> Library<H> {
     pub fn extension(&self, name: &str) -> syn::Result<Option<&H::Extension>> {
         match self.0.get(name) {
             Some(Definition::Extension(def)) => Ok(Some(def)),
-            Some(Definition::Constant(..)) => {
+            Some(Definition::Constant(..) | Definition::Constructor(..)) => {
                 Err(error(format!("`{name}` is a value, not a statement")))
             }
             Some(Definition::Transform(_)) => {
@@ -88,6 +159,21 @@ impl<H: Host> Library<H> {
         self.register(
             name,
             Definition::Constant(Box::new(value), std::any::type_name::<T>()),
+        )
+    }
+
+    /// Register a typed value constructor. Its argument grammar belongs to
+    /// the package, and bare names in it resolve relative to the constructor.
+    pub fn constructor<T: 'static>(
+        &mut self,
+        name: &str,
+        f: impl Fn(Names<'_, H>, TokenStream) -> Result<T, H::Error> + 'static,
+    ) -> Result<(), H::Error> {
+        // Erase the elaborator, not its output: check T before running package code.
+        let make: Elaborator<H, T> = Box::new(f);
+        self.register(
+            name,
+            Definition::Constructor(Box::new(make), std::any::type_name::<T>()),
         )
     }
 
@@ -155,6 +241,29 @@ pub struct Names<'a, H: Host = ()> {
     library: &'a Library<H>,
     namespace: &'a str,
     parameters: &'a Parameters,
+}
+
+/// One unevaluated `path` or `path(tokens)` in a package argument grammar.
+/// Parse the entire outer syntax before invoking any of the constructors.
+pub struct ValueTerm {
+    span: proc_macro2::Span,
+    name: String,
+    args: Option<TokenStream>,
+}
+
+impl syn::parse::Parse for ValueTerm {
+    fn parse(p: ParseStream) -> syn::Result<Self> {
+        let span = p.span();
+        let name = qualified(p)?;
+        let args = if p.peek(syn::token::Paren) {
+            let inner;
+            syn::parenthesized!(inner in p);
+            Some(inner.parse()?)
+        } else {
+            None
+        };
+        Ok(Self { span, name, args })
+    }
 }
 
 pub struct Parameter {
@@ -259,6 +368,16 @@ pub fn cases<T: 'static, E: From<syn::Error> + 'static>(
     }))
 }
 
+fn wrong_type<T>(span: proc_macro2::Span, name: &str, sort: &str) -> syn::Error {
+    syn::Error::new(
+        span,
+        format!(
+            "`{name}` has type {sort}, expected {}",
+            std::any::type_name::<T>()
+        ),
+    )
+}
+
 impl<H: Host> Copy for Names<'_, H> {}
 impl<H: Host> Clone for Names<'_, H> {
     fn clone(&self) -> Self {
@@ -270,17 +389,14 @@ impl<'a, H: Host> Names<'a, H> {
     /// belongs to the operation's package; qualified paths are absolute.
     pub fn resolve<T: 'static>(self, input: ParseStream) -> syn::Result<&'a T> {
         let span = input.span();
-        let name = self.qualify(qualified(input)?);
-        match self.library.0.get(&name) {
-            Some(Definition::Constant(value, sort)) => value.downcast_ref::<T>().ok_or_else(|| {
-                syn::Error::new(
-                    span,
-                    format!(
-                        "`{name}` has type {sort}, expected {}",
-                        std::any::type_name::<T>()
-                    ),
-                )
-            }),
+        self.constant(&self.qualify(qualified(input)?), span)
+    }
+
+    fn constant<T: 'static>(self, name: &str, span: proc_macro2::Span) -> syn::Result<&'a T> {
+        match self.library.0.get(name) {
+            Some(Definition::Constant(value, sort)) => value
+                .downcast_ref::<T>()
+                .ok_or_else(|| wrong_type::<T>(span, name, sort)),
             Some(_) => Err(syn::Error::new(span, format!("`{name}` is not a constant"))),
             None => Err(syn::Error::new(span, format!("unknown constant `{name}`"))),
         }
@@ -303,5 +419,68 @@ impl<'a, H: Host> Names<'a, H> {
     }
     pub fn value<T: 'static>(self, args: TokenStream) -> Result<&'a T, H::Error> {
         Ok((|p: ParseStream| self.resolve::<T>(p)).parse2(args)?)
+    }
+
+    /// Evaluate exactly one `path` or `path(tokens)` as an owned value.
+    /// Constants are cloned. Constructors receive the unparsed inner tokens
+    /// and inherit the enclosing parameters, but use their own namespace.
+    pub fn evaluate<T: Clone + 'static>(self, args: TokenStream) -> Result<T, H::Error> {
+        self.evaluate_term(syn::parse2(args)?)
+    }
+
+    /// Elaborate `key => value, ...` as a total map on the supplied finite
+    /// domain. Equality is on evaluated keys, never spellings. Results are
+    /// returned in domain order, independent of the order of the entries.
+    pub fn table<K: Clone + Eq + 'static, V: Clone + 'static, const N: usize>(
+        self,
+        args: TokenStream,
+        domain: [K; N],
+    ) -> Result<[V; N], H::Error> {
+        let entries = (|p: ParseStream| {
+            p.parse_terminated(
+                |p| {
+                    let key = p.parse::<ValueTerm>()?;
+                    p.parse::<Token![=>]>()?;
+                    Ok((key, p.parse::<ValueTerm>()?))
+                },
+                Token![,],
+            )
+        })
+        .parse2(args)?;
+        if entries.len() != N {
+            return Err(error(format!("expected exactly {N} table entries")));
+        }
+        let mut values: [Option<V>; N] = std::array::from_fn(|_| None);
+        for (key, value) in entries {
+            let span = key.span;
+            let key = self.evaluate_term::<K>(key)?;
+            let i = domain.iter().position(|k| k == &key)
+                .ok_or_else(|| syn::Error::new(span, "key outside the table domain"))?;
+            if values[i].is_some() {
+                return Err(syn::Error::new(span, "duplicate table key").into());
+            }
+            values[i] = Some(self.evaluate_term(value)?);
+        }
+        // N distinct, in-domain entries cover all N slots.
+        Ok(values.map(|v| v.expect("total table")))
+    }
+
+    /// Use the same typed lookup for a term embedded in a larger expression.
+    pub fn evaluate_term<T: Clone + 'static>(self, term: ValueTerm) -> Result<T, H::Error> {
+        let ValueTerm { span, name, args } = term;
+        let name = self.qualify(name);
+        let Some(args) = args else {
+            return Ok(self.constant::<T>(&name, span)?.clone());
+        };
+        match self.library.0.get(&name) {
+            Some(Definition::Constructor(make, sort)) => {
+                let make = make
+                    .downcast_ref::<Elaborator<H, T>>()
+                    .ok_or_else(|| wrong_type::<T>(span, &name, sort))?;
+                make(self.library.names(&name, self.parameters), args)
+            }
+            Some(_) => Err(syn::Error::new(span, format!("`{name}` is not a constructor")).into()),
+            None => Err(syn::Error::new(span, format!("unknown constructor `{name}`")).into()),
+        }
     }
 }

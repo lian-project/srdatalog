@@ -1,11 +1,11 @@
 //! Both parsing and printing use the authored rule, not a physical index,
 //! a generated view or the position of a read in a chosen execution plan.
-use super::{Action, Domain, Operation, Origin, PlannerInput, Result, Statement, error};
+use super::{Domain, Origin, PlannerInput, Result, RuleSource, Statement, error};
 use crate::cost::advice;
 use cq_datalog_incremental::OrderAtom;
 use cq_syntax::symbol_name;
 use proc_macro2::TokenStream;
-use std::{collections::BTreeMap, rc::Rc};
+use std::collections::BTreeMap;
 use syn::{Token, parse::Parser, punctuated::Punctuated};
 
 pub struct JoinOrder;
@@ -123,64 +123,61 @@ impl Relations {
     }
 }
 
-fn atom(a: OrderAtom) -> Result<OrderAtom> {
+impl<'a> RuleSource<'a> {
+    /// Resolve an authored name and optional clause ordinal to the
+    /// specialized clause position. Ambiguous occurrences are errors.
+    pub fn resolve(self, variant: usize, atom: &OrderAtom) -> Result<usize> {
+        check_atom(atom)?;
+        self.rules.relations()?.body(variant)?.resolve(atom)
+    }
+
+    /// Recover the authored occurrence of a specialized clause, if indexed.
+    pub fn occurrence(self, variant: usize, position: usize) -> Result<Option<&'a OrderAtom>> {
+        Ok(self.rules.relations()?.body(variant)?.0.get(&position))
+    }
+}
+
+fn check_atom(a: &OrderAtom) -> Result<()> {
     if a.columns.is_some() {
         return Err(error(
             "expected a relation name or Relation@clause, not a column list",
         ));
     }
-    Ok(a)
+    Ok(())
 }
 
 pub(super) fn delta(args: TokenStream) -> Result<Statement> {
-    let selected = atom(syn::parse2(args)?)?;
-    Ok(Statement(Operation::Focus(Rc::new(
-        move |rules, origin| {
-            let Origin::Rule {
-                variant,
-                original_delta: Some(delta),
-                ..
-            } = origin
-            else {
-                return Ok(false);
-            };
-            let body = rules.relations()?.body(*variant)?;
-            let Some(actual) = body.0.get(delta) else {
-                return Ok(false);
-            };
-            if symbol_name(&actual.relation) != symbol_name(&selected.relation) {
-                return Ok(false);
-            }
-            Ok(body.resolve(&selected)? == *delta)
-        },
-    ))))
+    let selected = syn::parse2::<OrderAtom>(args)?;
+    check_atom(&selected)?;
+    Ok(Statement::focus_with(move |source, origin| {
+        let Origin::Rule { variant, original_delta: Some(delta), .. } = *origin else {
+            return Ok(false);
+        };
+        let Some(actual) = source.occurrence(variant, delta)? else {
+            return Ok(false);
+        };
+        if symbol_name(&actual.relation) != symbol_name(&selected.relation) {
+            return Ok(false);
+        }
+        Ok(source.resolve(variant, &selected)? == delta)
+    }))
 }
 
 pub(super) fn join_order(args: TokenStream) -> Result<Statement> {
-    let atoms = Punctuated::<OrderAtom, Token![,]>::parse_terminated
-        .parse2(args)?
-        .into_iter()
-        .map(atom)
-        .collect::<Result<Vec<_>>>()?;
+    let atoms = Punctuated::<OrderAtom, Token![,]>::parse_terminated.parse2(args)?;
+    atoms.iter().try_for_each(check_atom)?;
     if atoms.is_empty() {
         return Err(error("join_order needs at least one positive atom"));
     }
-    Ok(Statement(Operation::Leaf(Action::Assert(Rc::new(
-        move |rules, scope, constraints| {
-            let relations = rules.relations()?;
-            for &variant in scope.ids(rules)?.iter() {
-                let body = relations.body(variant)?;
-                let mut order = Vec::with_capacity(atoms.len());
-                for a in &atoms {
-                    let id = body.resolve(a)?;
-                    if order.contains(&id) {
-                        return Err(error("duplicate occurrence in join_order"));
-                    }
-                    order.push(id);
-                }
-                constraints.assert::<JoinOrder>(variant, order)?;
+    Ok(Statement::constrain_with::<JoinOrder>(move |source, variant| {
+        let mut order = Vec::with_capacity(atoms.len());
+        for a in &atoms {
+            let id = source.resolve(variant, a)?;
+            if order.contains(&id) {
+                return Err(error("duplicate occurrence in join_order"));
             }
-            Ok(())
-        },
-    )))))
+            order.push(id);
+        }
+        Ok(order)
+    }))
 }

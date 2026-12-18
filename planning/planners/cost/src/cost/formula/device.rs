@@ -3,6 +3,7 @@
 //! Structural choices use singleton suggestions or ordinal preferences.
 //! Bind their dependent continuations before ranking root placement.
 use super::{ExpansionPolicy, Origin, PlanningContext, Result, RuleConstraints, error, round};
+use super::schedule::packages::{DistributeRoots, ExpansionPool, FactorRoot, ReservePreviousOutput, SplitLevels};
 use std::collections::BTreeMap;
 use cq_cost_model::{Basis, HoleAdvice, variables::Decided};
 use cq_evidence::{Admission, Claim, RationalFact, RoundObservations};
@@ -119,7 +120,7 @@ pub struct Expansion {
 /// Use only cuts witnessed for this factorization. In particular, pinning
 /// against the valuation discards both its cuts and its cascade price.
 pub fn expansions(
-    factor_root: bool, cuts: &[usize], levels: usize, pin: RuleConstraints,
+    factor_root: bool, cuts: &[usize], levels: usize, pin: &RuleConstraints,
 ) -> Alternatives<Expansion, impl Iterator<Item = Expansion>> {
     let split = cuts.iter().any(|&k| k == 1 || k + 1 == levels);
     let pool = if cuts.iter().any(|&k| k > 1 && k + 1 < levels) {
@@ -127,15 +128,17 @@ pub fn expansions(
     } else {
         ExpansionPolicy::Private
     };
-    Alternatives::new(split).pin(pin.split_levels).bind(move |split_levels| {
-        Alternatives::new(pool).pin(pin.expansion_pool).map(move |pool| {
+    let pinned_pool = pin.get::<ExpansionPool>().copied();
+    Alternatives::new(split).pin(pin.get::<SplitLevels>().copied()).bind(move |split_levels| {
+        Alternatives::new(pool).pin(pinned_pool).map(move |pool| {
             Expansion { factor_root, split_levels, pool }
         })
     })
 }
 
 impl Expansion {
-    fn scheduled(self) -> bool {
+    /// An expanded step cannot also use an immediate recursive driver.
+    pub fn scheduled(self) -> bool {
         self.factor_root || self.split_levels || matches!(self.pool, ExpansionPolicy::Frontier(_))
     }
 
@@ -180,11 +183,13 @@ pub struct RuleCandidate {
 /// Planning.bind_order: the continuation sees the actual pool and split,
 /// including manual restrictions, not the unconstrained cut suggestion.
 pub fn rule_candidates(
-    expansion: Expansion, seed: bool, shape: Propagation, sweep: Option<bool>, pin: RuleConstraints,
+    expansion: Expansion, seed: bool, shape: Propagation, sweep: Option<bool>, pin: &RuleConstraints,
 ) -> Alternatives<RuleCandidate, impl Iterator<Item = RuleCandidate>> {
+    let reserve = pin.get::<ReservePreviousOutput>().copied();
+    let distribute = pin.get::<DistributeRoots>().copied();
     expansion.recursions(seed, shape, sweep).bind(move |recursion| {
-        reservations(seed).pin(pin.reserve_previous_output).bind(move |reserve_previous| {
-            expansion.distributions().pin(pin.distribute_roots).map(move |spread| {
+        reservations(seed).pin(reserve).bind(move |reserve_previous| {
+            expansion.distributions().pin(distribute).map(move |spread| {
                 RuleCandidate { expansion, recursion, reserve_previous, spread }
             })
         })
@@ -249,10 +254,11 @@ pub struct RuleOptions<'a> {
     pub variant: usize,
     pub cuts: &'a [usize],
     pub prices: RootPrices,
-    levels: usize,
-    factor: bool,
+    /// Cascade depth and root realization to which the quoted cuts apply.
+    pub levels: usize,
+    pub factor: bool,
     seed: bool,
-    pin: RuleConstraints,
+    pin: std::borrow::Cow<'a, RuleConstraints>,
     sweep: Option<bool>,
 }
 
@@ -261,8 +267,8 @@ impl RuleOptions<'_> {
     pub fn candidates(
         &self, shape: Propagation,
     ) -> Alternatives<RuleCandidate, impl Iterator<Item = RuleCandidate> + '_> {
-        expansions(self.factor, self.cuts, self.levels, self.pin)
-            .bind(move |expansion| rule_candidates(expansion, self.seed, shape, self.sweep, self.pin))
+        expansions(self.factor, self.cuts, self.levels, &self.pin)
+            .bind(move |expansion| rule_candidates(expansion, self.seed, shape, self.sweep, &self.pin))
     }
 }
 
@@ -279,10 +285,10 @@ pub fn rule_options<'a>(
         .ok_or_else(|| error("variant identity changed during adoption"))?;
     let d = env.proposals.realization(h);
     let constraints = env.constraints();
-    let pin = constraints.variants.get(&variant).copied().unwrap_or_default();
+    let pin = constraints.variants.get(&variant).map(std::borrow::Cow::Borrowed).unwrap_or_default();
     let eligible = round::incremental::factored_root(v).is_some();
     let preferred = d.map_or(old.factor, |d| d.factor.is_some());
-    let factor = factor_roots(eligible).pin(pin.factor_root).try_select(|&factor| {
+    let factor = factor_roots(eligible).pin(pin.get::<FactorRoot>().copied()).try_select(|&factor| {
         if factor && !eligible {
             return Err(error(format!("variant {variant}: ineligible factor root")));
         }

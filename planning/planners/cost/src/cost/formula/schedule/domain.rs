@@ -96,7 +96,7 @@ impl Requests {
             .try_for_each(|r| (r.bind)(&mut *r.value, input))
     }
 
-    pub(super) fn check(&self, output: &dyn Any) -> Result<()> {
+    pub(in crate::cost::formula) fn check(&self, output: &dyn Any) -> Result<()> {
         self.0
             .values()
             .try_for_each(|r| (r.check)(&*r.value, output))

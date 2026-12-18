@@ -1,0 +1,4 @@
+width <- {single, wide}; match width {
+    single => { fn(rows) { plan <- batch[1](rows); return plan; } }
+    wide   => { fn(rows) { plan <- batch[4](rows); return plan; } }
+}

@@ -353,9 +353,7 @@ pub(crate) fn check_incumbent(
     check: impl FnOnce(&round::Program, &round::Program) -> Result<()>,
 ) -> Result<()> {
     const REJECT: &str = "cannot replay the compiler graph incumbent exactly; use direct graph emission";
-    // A provider may be called with an imported record. Validate indices
-    // and source erasure before projecting any variant into directives.
-    input.check()?;
+    // Incumbent is constructed only after validating indices and erasure.
     if !matches!(input.checked_ir, CheckedIr::Datalog { source_form: record::SourceForm::Authored, .. }) {
         return Err(error(format!("{REJECT} (missing authored source)")));
     }

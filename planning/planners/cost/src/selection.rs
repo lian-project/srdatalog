@@ -12,7 +12,7 @@ use cq_schedule::{
     symbolic::{Bindings, Expression, Search},
 };
 use serde::{Deserialize, Serialize};
-use std::borrow::Borrow;
+use std::{borrow::Borrow, rc::Rc};
 
 type Result<T, E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
@@ -74,37 +74,36 @@ impl Mode {
         emit: impl FnOnce(T) -> Result<R, E>,
         identify: impl FnOnce(&R) -> (&str, &str),
     ) -> Result<(R, Selection)> {
-        // Outcomes.restricted_path and checked_replay: pins are inclusion,
-        // receipts are exact. Neither path accepts a caller-supplied artifact.
-        let (mode, expected) = match self {
+        let mode = match self {
             Self::Replay(saved) => {
                 let mut bindings = Bindings::new();
                 for (key, arm) in saved.bindings {
                     bind(&mut bindings, key, arm)?;
                 }
-                (policy::Mode::Replay(bindings), Some((saved.input_hash, saved.pipeline_hash)))
+                policy::Mode::Replay(policy::Receipt {
+                    bindings,
+                    input: saved.input_hash,
+                    residual: saved.pipeline_hash,
+                })
             }
-            Self::Search { limit } => (policy::Mode::Search { limit }, None),
+            Self::Search { limit } => policy::Mode::Search { limit },
         };
-        let (bindings, result) = match policy::plan(plans, mode, eligible, price, emit) {
+        let (receipt, result) = match policy::plan_with_receipt(plans, mode, eligible, price, emit, identify) {
             Err(e @ policy::PlanError::Limit(_)) => {
                 return Err(format!("{e}; use --bind or raise --max-plans").into());
             }
+            Err(policy::PlanError::InputMismatch) => return Err("selection belongs to another input".into()),
+            Err(policy::PlanError::ResidualMismatch) => {
+                return Err("replayed selection changed the residual pipeline".into());
+            }
             other => other?,
         };
-        let (input, output) = identify(&result);
-        let (input_hash, pipeline_hash) = match expected {
-            Some((i, p)) if i == input && p == output => (i, p),
-            Some((i, _)) if i != input => return Err("selection belongs to another input".into()),
-            Some(_) => return Err("replayed selection changed the residual pipeline".into()),
-            None => (input.to_owned(), output.to_owned()),
+        let selection = Selection {
+            input_hash: receipt.input,
+            pipeline_hash: receipt.residual,
+            bindings: receipt.bindings.into_iter().collect(),
         };
-        let receipt = Selection {
-            input_hash,
-            pipeline_hash,
-            bindings: bindings.into_iter().collect(),
-        };
-        Ok((result, receipt))
+        Ok((result, selection))
     }
 
     fn check_input(&self, input: &PlannerInput) -> Result<()> {
@@ -115,10 +114,8 @@ impl Mode {
     }
 }
 
-/// Link a schedule to one export. Pass a borrowed export for a static product
-/// or move it into a dependent continuation. Each reached term is checked
-/// against that same export; the application chooses the result type.
-pub fn candidates<'a, A: 'a>(
+// Preserve static preflight when no family depends on a solved query.
+fn fixed<'a, A: 'a>(
     input: impl Borrow<PlannerInput> + 'a,
     evidence: &DatasetEvidence,
     library: &schedule::Library,
@@ -130,6 +127,74 @@ pub fn candidates<'a, A: 'a>(
         let input = input.borrow();
         check(input, schedule::check(input, &program)?)
     }))
+}
+
+/// Bind input proposals and solution-dependent refinements to one export.
+/// Use the same evidence, profile and valuation space for the final solve.
+/// Only checked leaves reach `check`; the discovery solve is not a candidate.
+pub fn candidates<'a, A: 'a>(
+    input: impl Borrow<PlannerInput> + 'a,
+    evidence: &'a DatasetEvidence,
+    profile: Option<&'a Profile>,
+    space: Space,
+    library: &'a schedule::Library,
+    manual: schedule::Strategy,
+    check: impl Fn(&PlannerInput, schedule::Schedule) -> Result<A, ExportError> + 'a,
+) -> Result<Search<'a, A, ExportError>, ExportError> {
+    if !library.has_refinements() {
+        return Ok(fixed(input, evidence, library, manual, check)?.into());
+    }
+    let prefix = library.proposals(input.borrow(), evidence, manual)?;
+    let context = Rc::new((input, check));
+    Ok(prefix.bind(move |program| {
+        let record = context.0.borrow();
+        // Refinement.refined_exact: solver errors are outcomes at this
+        // prefix. Invalid family declarations are structural errors, not
+        // a missing alternative that a later pin can exclude.
+        let (base, parent) = match schedule::Parent::check(record, &program) {
+            Ok(pair) => pair,
+            Err(e) => return Search::lift(Err(e)),
+        };
+        match library.refinements(record, evidence, profile, space, &parent) {
+            Err(e) => Search::lift(Err(e)),
+            Ok(None) => Search::lift((context.1)(record, parent)),
+            Ok(Some(children)) => {
+                let context = Rc::clone(&context);
+                children.then(move |child| {
+                    let record = context.0.borrow();
+                    (context.1)(record, base.refine(record, &child)?)
+                })
+            }
+        }
+    }))
+}
+
+/// Dependent composition: validate each reached export before linking its
+/// local alternatives. Only a complete candidate can be priced. A failed
+/// link has no domain, so it cannot be hidden by a pin on a later site.
+pub fn exports<'a, O: 'a, A: 'a>(
+    inputs: Search<'a, PlannerInput, ExportError>,
+    compiler: &'a native::Compiler<O>,
+    evidence: &'a DatasetEvidence,
+    profile: Option<&'a Profile>,
+    space: Space,
+    library: &'a schedule::Library,
+    manual: schedule::Strategy,
+    check: impl Fn(&PlannerInput, schedule::Schedule, &native::Compiler<O>) -> Result<A, ExportError>
+        + Copy + 'a,
+) -> Search<'a, A, ExportError> {
+    let manual = manual.reusable();
+    inputs.bind(move |input| {
+        if let Err(e) = compiler.check_incumbent(&input) {
+            return Search::invalid(e.0);
+        }
+        match candidates(input, evidence, profile, space, library, manual(), move |record, term| {
+            check(record, term, compiler)
+        }) {
+            Ok(plans) => plans,
+            Err(e) => Search::invalid(e.0),
+        }
+    })
 }
 
 fn identity(plan: &PhysicalPlan) -> (&str, &str) {
@@ -162,9 +227,14 @@ impl Planner<'_> {
     ) -> Result<(PhysicalPlan, Selection)> {
         mode.check_input(self.input)?;
         // A caller pricing the serialized result needs it for every candidate.
-        let plans = candidates(self.input, self.evidence, library, manual, |input, term| {
+        let prepare = |input: &PlannerInput, term: schedule::Schedule| {
             term.plan_with(input, self.evidence, self.profile, self.space, &compose)
-        })?;
+        };
+        if library.has_refinements() {
+            let plans = candidates(self.input, self.evidence, self.profile, self.space, library, manual, prepare)?;
+            return mode.select(plans.constrain(pins.0), eligible, price, Ok, identity);
+        }
+        let plans = fixed(self.input, self.evidence, library, manual, prepare)?;
         mode.select(plans.constrain(pins.0)?, eligible, price, Ok, identity)
     }
 }
@@ -176,12 +246,12 @@ pub struct MacroPlanner<'a> {
     pub profile: Option<&'a Profile>,
     pub space: Space,
     pub library: schedule::Library,
-    pub compiler: native::Compiler,
+    pub compiler: native::Compiler<CodegenPlan>,
 }
 
 impl<'a> MacroPlanner<'a> {
     fn link(
-        provider: impl Into<native::Registration>,
+        provider: impl Into<native::Registration<CodegenPlan>>,
         evidence: &'a DatasetEvidence,
         profile: Option<&'a Profile>,
         space: Space,
@@ -192,14 +262,31 @@ impl<'a> MacroPlanner<'a> {
         Ok((Self { evidence, profile, space, library, compiler }, strategy))
     }
 
-    fn prepare<'b>(
-        &'b self,
-        input: impl Borrow<PlannerInput> + 'b,
+    fn prepare(&self, input: &PlannerInput, term: schedule::Schedule) -> Result<MacroProgram, ExportError> {
+        term.prepare_with(input, self.evidence, self.profile, self.space, |env| self.compiler.compose(env))
+    }
+
+    /// Run an installed application library on a single checked recording.
+    pub fn plan(
+        &self,
+        input: &PlannerInput,
         manual: schedule::Strategy,
-    ) -> Result<Expression<'b, MacroProgram, ExportError>, ExportError> {
-        candidates(input, self.evidence, &self.library, manual, |input, term| {
-            term.prepare_with(input, self.evidence, self.profile, self.space, |env| self.compiler.compose(env))
-        })
+        pins: Pins,
+        mode: Mode,
+    ) -> Result<(PhysicalPlan, Selection)> {
+        mode.check_input(input)?;
+        if let Some(backend) = self.compiler.alternatives() {
+            let plans = backend.plans(input, self.evidence, self.profile, self.space, &self.library, manual)?;
+            return self.select(plans.constrain(pins.0), mode,
+                native::MacroCandidate::report, native::MacroCandidate::finish);
+        }
+        let prepare = |input: &PlannerInput, term| self.prepare(input, term);
+        if self.library.has_refinements() {
+            let plans = candidates(input, self.evidence, self.profile, self.space, &self.library, manual, prepare)?;
+            return self.select(plans.constrain(pins.0), mode, |p| &p.report, Ok);
+        }
+        let plans = fixed(input, self.evidence, &self.library, manual, prepare)?;
+        self.select(plans.constrain(pins.0)?, mode, |p| &p.report, Ok)
     }
 
     /// One invocation of the provider's replay guard per export, before
@@ -211,36 +298,43 @@ impl<'a> MacroPlanner<'a> {
         pins: Pins,
         mode: Mode,
     ) -> Result<(PhysicalPlan, Selection)> {
-        let manual = manual.reusable();
-        let plans = inputs.bind(|input| {
-            // An unknown domain is a link failure, not a leaf that a pin
-            // on an as-yet undiscovered key can hide.
-            if let Err(e) = self.compiler.check_incumbent(&input) {
-                return Search::invalid(e.0);
-            }
-            match self.prepare(input, manual()) {
-                Ok(expression) => expression.into(),
-                Err(e) => Search::invalid(e.0),
-            }
-        });
-        self.select(plans.constrain(pins.0), mode)
+        if let Some(backend) = self.compiler.alternatives() {
+            let manual = manual.reusable();
+            let plans = inputs.bind(move |input| {
+                if let Err(e) = self.compiler.check_incumbent(&input) {
+                    return Search::invalid(e.0);
+                }
+                match backend.plans(Rc::new(input), self.evidence, self.profile, self.space,
+                    &self.library, manual()) {
+                    Ok(plans) => plans,
+                    Err(e) => Search::invalid(e.0),
+                }
+            });
+            return self.select(plans.constrain(pins.0), mode,
+                native::MacroCandidate::report, native::MacroCandidate::finish);
+        }
+        let plans = exports(inputs, &self.compiler, self.evidence, self.profile, self.space, &self.library, manual,
+            |input, term, _| self.prepare(input, term));
+        self.select(plans.constrain(pins.0), mode, |p| &p.report, Ok)
     }
 
-    fn select(
+    fn select<T>(
         &self,
-        plans: impl policy::PlanSpace<MacroProgram, ExportError>,
+        plans: impl policy::PlanSpace<T, ExportError>,
         mode: Mode,
+        report: fn(&T) -> &cq_cost_model::AdviceReport,
+        finish: fn(T) -> Result<MacroProgram, ExportError>,
     ) -> Result<(PhysicalPlan, Selection)> {
         mode.select(
             plans,
             |_| Ok(true),
             |f| {
-                let bound = f.report.whole_run.as_ref()
+                let bound = report(f).whole_run.as_ref()
                     .map(|cost| bounds::upper(cost, self.evidence)).transpose()?.flatten();
                 let score = bound.map(|q| q.exact().map_err(|e| ExportError(e.to_string()))).transpose()?;
                 Ok((score.is_none(), score))
             },
-            Residualize::residualize,
+            |winner| finish(winner)?.residualize(),
             identity,
         )
     }
@@ -255,10 +349,8 @@ pub fn plan(
     pins: Pins,
     mode: Mode,
 ) -> Result<(PhysicalPlan, Selection)> {
-    mode.check_input(input)?;
     let (planner, manual) = MacroPlanner::link(input.configuration.target, evidence, profile, space, source)?;
-    let plans = planner.prepare(input, manual)?.constrain(pins.0)?;
-    planner.select(plans, mode)
+    planner.plan(input, manual, pins, mode)
 }
 
 /// Compose compiler alternatives with the linked rule planner. An
@@ -266,7 +358,7 @@ pub fn plan(
 /// The macro must be able to reconstruct the graph's incumbent before any
 /// rule decisions change it. Private backends can instead bind `candidates`.
 pub fn plan_exports(
-    provider: impl Into<native::Registration>,
+    provider: impl Into<native::Registration<CodegenPlan>>,
     inputs: Search<'_, PlannerInput, ExportError>,
     evidence: &DatasetEvidence,
     profile: Option<&Profile>,

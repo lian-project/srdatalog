@@ -29,7 +29,8 @@ prove calculus Calculus Language.v Equations.v Interpretation.v Alternatives.v S
     Logical.v Indexed.v SemiJoin.v Resources.v Iteration.v Positive.v Owned.v RecursivePlan.v ClosureExample.v \
     ForkJoin.v Materialization.v Partition.v Publication.v Layouts.v PhysicalExample.v \
     Pipeline.v Decision.v Realization.v Reschedule.v CompilerExample.v Symbolic.v Parameters.v Contracts.v \
-    Elaboration.v Graph.v Scoped.v Linker.v Prefix.v Outcomes.v Requests.v Planning.v ScheduleExample.v Optimization.v Eligibility.v BoundedSelection.v LayoutReplay.v LookupDemand.v SelectiveViews.v \
+    Elaboration.v ValueTerms.v Graph.v Scoped.v Linker.v Prefix.v Outcomes.v Requests.v Planning.v ScheduleExample.v \
+    Optimization.v ProviderV1.v Cursor.v Eligibility.v BoundedSelection.v LayoutReplay.v LookupDemand.v SelectiveViews.v \
     Deduction.v PlanSearch.v PlanSearchExample.v FiniteMemo.v DynamicProgramming.v \
     PlanComplexity.v DynamicProgrammingExample.v Residual.v AtomOrder.v OrderExample.v \
     Shared.v SharedOrder.v Descending.v PartialReads.v PartialExample.v Memoized.v PartialMemo.v \

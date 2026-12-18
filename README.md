@@ -191,7 +191,7 @@ Keep the same `--profile` if one was used. `basis: "pinned"` confirms the overri
 | Schedule statement | Effect |
 | --- | --- |
 | `execution_model(push);` | Select serial CPU delivery for a rule version |
-| `execution_costs(pull(0,3), push(1,1));` | Set serial startup and per-work prices at program scope |
+| `execution_costs(pull => price(0,3), push => price(1,1));` | Map each serial model to its startup and per-work prices at program scope |
 | `grain_size(64); sequential_threshold(128);` | Set parallel CPU scan grain and inline threshold |
 | `distribute_roots(true); reserve_previous_output(false);` | Control GPU root distribution and reservation |
 

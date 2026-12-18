@@ -7,7 +7,6 @@ use cq_cost_model::AdviceReport;
 use cq_evidence::DatasetEvidence;
 use cq_pipeline::Configuration;
 use cq_schedule_graph::{Executable, Parameters};
-use std::{any::TypeId, rc::Rc};
 use syn::{
     Token,
     parse::{ParseStream, Parser},
@@ -48,7 +47,7 @@ impl Library {
         scope: &Parameters,
     ) -> syn::Result<Statement> {
         let graph = self.function::<Configuration, Configuration, RuleContext>(p, scope)?;
-        Ok(Statement::elaborate(move |input, ids, facts| {
+        Ok(Statement::edit_with(move |input, ids, facts| {
             let mut routes = Vec::with_capacity(ids.len());
             for &variant in ids.iter() {
                 let goal = RuleContext {
@@ -57,13 +56,13 @@ impl Library {
                 };
                 routes.push((variant, graph.specialize(&goal, facts)?));
             }
-            Ok(Rc::new(move |_, assembly| {
+            Ok(move |_: &super::EditContext<'_>, assembly: &mut CodegenPlan| {
                 for (variant, graph) in &routes {
                     let slot = assembly.rule_pipeline(*variant);
                     *slot = graph.run(std::mem::take(slot))?;
                 }
                 Ok(())
-            }))
+            })
         }))
     }
 
@@ -72,23 +71,19 @@ impl Library {
         &self,
         input: &PlannerInput,
         program: &Program,
+        goal: impl Copy + 'static,
         source: &str,
     ) -> Result<Backend<A, B>> {
         let graph = (|p: ParseStream| {
             p.parse::<Token![fn]>()?;
-            self.function::<A, B, TargetContext>(p, &[])
+            self.function::<A, B, _>(p, &[])
         })
         .parse_str(source)?;
         let clauses =
             replay(&Rules::new(input), &Scope(None), program).map_err(|e| error(e.to_string()))?;
-        let goal = TargetContext {
-            target: input.configuration.target,
-        };
         let (mut policy, graph) =
             bind_with(input, clauses, |facts| graph.specialize(&goal, facts))?;
-        if !policy.edits.is_empty() && TypeId::of::<A>() != TypeId::of::<CodegenPlan>() {
-            return Err(error("assembly edits require an Assembly input port"));
-        }
+        policy.check_edits::<A>()?;
         policy
             .input_hash
             .get_or_insert_with(|| input.input_hash.clone());
