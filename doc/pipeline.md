@@ -492,7 +492,9 @@ search fails rather than silently returning a partial winner.
 Run `python3 tools/check_ddisasm_planning.py target/debug/cq-cost` for the
 generated DDisasm analysis. It binds one empty input and declared prices,
 checks automatic and pinned plans, then compares the complete tuned,
-replayed and editable pipelines. It does not measure DDisasm throughput.
+replayed and editable pipelines. Supply `--build-messages build.jsonl` from
+the schedule expansion check to compare the expanded Rust from the tuned
+and fixed versions. It does not measure DDisasm throughput.
 
 ### Replacing valuation search and prices
 

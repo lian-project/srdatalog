@@ -5,6 +5,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -46,7 +47,29 @@ def evidence(configuration):
                            relations={SEED: relation}, targets={'cpu': cpu}))
 
 
-def verify(work, cost):
+def expansion(work, outputs, source, pipeline):
+    # Expansion only: the fixture needs the actual Datalog inputs, not a
+    # dataset, a word dictionary or a second build of the full application.
+    from check_schedule_expansion import rustc
+    program = work / 'ddisasm.rs'
+    program.write_text(f'''#![recursion_limit = "4096"]
+fn query<A, B, C>(facts: A, consts: B, words: C) {{
+    let _ = cq_datalog::datalog! {{
+        {pipeline.decode()}
+        {source}
+    }};
+}}
+''')
+    command = rustc(outputs, program, 'cq_datalog', 'mini_linq', 'cq_storage')
+    with tempfile.TemporaryFile() as expanded:
+        subprocess.run([*command, '--crate-type=lib', '-Zunpretty=expanded', '--error-format=short'],
+                       env={**os.environ, 'RUSTC_BOOTSTRAP': '1'}, cwd=ROOT, check=True, stdout=expanded)
+        size = expanded.tell()
+        expanded.seek(0)
+        return size, hashlib.file_digest(expanded, 'sha256').hexdigest()
+
+
+def verify(work, cost, messages):
     # Keep the full generated Source, not the Rust wrapper or its pipeline parameter.
     generated = GENERATED.read_text()
     start = generated.index('struct DdisasmFull;')
@@ -101,8 +124,18 @@ def verify(work, cost):
         raise SystemExit('Tuning delivery:0 did not produce the corresponding pipeline')
     if plan('replay', *explore, '--replay-selection', 'tuned.json') != tuned:
         raise SystemExit('Exact DDisasm selection replay changed the pipeline')
-    if plan('replan', '--schedule', 'editable.dl') != tuned:
+    direct = plan('replan', '--schedule', 'editable.dl')
+    if direct != tuned:
         raise SystemExit('Replanning the editable DDisasm schedule changed the pipeline')
+    if messages:
+        from check_schedule_expansion import artifacts
+        outputs = artifacts(messages)
+        if outputs['cq-cost'].resolve() != cost:
+            raise SystemExit('Expansion must use the same build as the planner')
+        size, digest = expansion(work, outputs, source, tuned)
+        if (size, digest) != expansion(work, outputs, source, direct):
+            raise SystemExit('DDisasm physical search and fixed schedule produced different Rust')
+        print(f'DDisasm: identical expanded Rust ({size} bytes, sha256:{digest}).')
     print(f"DDisasm: {source.count(' :- ')} rules, delivery:0 auto={model}, tuned={manual}; "
           f'exact replay and editable replan match all {len(tuned)} pipeline bytes.')
 
@@ -110,6 +143,7 @@ def verify(work, cost):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('cq_cost', type=Path)
+    parser.add_argument('--build-messages', type=Path, help='compare expanded Rust using the schedule-check build')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        verify(Path(tmp), args.cq_cost.resolve())
+        verify(Path(tmp), args.cq_cost.resolve(), args.build_messages)
