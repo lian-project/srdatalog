@@ -10,13 +10,9 @@ pub fn device_storage(input: TokenStream) -> TokenStream {
     .into()
 }
 
-/// `print_rounds(resume_passes("rule@delta", "rule@delta" => passes, ...), balance_expansions("rule@delta", ...), work_sharing("rule@delta", ...), manual("rule@delta" => path["read", ...], ...), observe("rule@delta" => path, ...), recursion(bitvector_closure))`.
+/// `print_rounds(resume_passes("rule@delta", "rule@delta" => passes, ...), balance_expansions("rule@delta", ...), work_sharing("rule@delta", ...), observe("rule@delta" => path, ...), recursion(bitvector_closure))`.
 /// Each section is optional. `resume_passes` selects the generated GPU resume-pass plan
-/// (two passes unless `=> passes`, at least two) and cannot replace a manual
-/// version. Observers may accompany either. A manual hook lists the hole inputs
-/// it takes, in its parameter order, as read descriptions (`delta R`,
-/// `R[columns]`, `keys R`; the scan first): the printer binds them by description
-/// and rejects a missing or undeclared input.
+/// (two passes unless `=> passes`, at least two).
 /// Guarded linear propagation over input edges and private closures read
 /// only for cycle membership are planned automatically.
 /// `recursion(rounds)` keeps ordinary rounds; `recursion(bitvector_closure)` requests
@@ -76,8 +72,8 @@ fn hooks(args: proc_macro2::TokenStream) -> syn::Result<cq_gpu_datalog_core::pri
                 }
                 continue;
             }
-            if name != "resume_passes" && name != "manual" && name != "observe" && name != "balance_expansions" && name != "work_sharing" && name != "resident" {
-                return Err(syn::Error::new_spanned(name, "expected resume_passes(...), balance_expansions(...), work_sharing(...), resident(...), manual(...), observe(...) or recursion(bitvector_closure)"));
+            if name != "resume_passes" && name != "observe" && name != "balance_expansions" && name != "work_sharing" && name != "resident" {
+                return Err(syn::Error::new_spanned(name, "expected resume_passes(...), balance_expansions(...), work_sharing(...), resident(...), observe(...) or recursion(bitvector_closure)"));
             }
             let content;
             syn::parenthesized!(content in input);
@@ -109,18 +105,7 @@ fn hooks(args: proc_macro2::TokenStream) -> syn::Result<cq_gpu_datalog_core::pri
                 } else {
                     content.parse::<syn::Token![=>]>()?;
                     let path: syn::Path = content.parse()?;
-                    if name == "manual" {
-                        let list;
-                        syn::bracketed!(list in content);
-                        let reads = syn::punctuated::Punctuated::<syn::LitStr, syn::Token![,]>::parse_terminated(&list)?
-                            .iter()
-                            .map(syn::LitStr::value)
-                            .collect();
-                        let hook = cq_gpu_datalog_core::print::ManualHook { path, reads };
-                        hooks.manual.insert(key, hook).is_some()
-                    } else {
-                        hooks.observe.insert(key, path).is_some()
-                    }
+                    hooks.observe.insert(key, path).is_some()
                 };
                 if duplicate {
                     let message = format!("duplicate {name} label `{}`", label.value());
@@ -194,12 +179,5 @@ mod tests {
         assert!(hooks("recursion(bitvector_closure), recursion(rounds)".parse().unwrap()).is_err());
         let error = hooks(r#"work_sharing("A@0"), work_sharing("A@0")"#.parse().unwrap()).err().unwrap();
         assert!(error.to_string().contains("duplicate work_sharing label `A@0`"));
-    }
-
-    #[test]
-    fn manual_hooks_declare_their_inputs_in_parameter_order() {
-        let parsed = hooks(r#"manual("A@0" => my::hole["delta A", "E[1, 0]"])"#.parse().unwrap()).unwrap();
-        assert_eq!(parsed.manual["A@0"].reads, ["delta A", "E[1, 0]"]);
-        assert!(hooks(r#"manual("A@0" => my::hole)"#.parse().unwrap()).is_err());
     }
 }

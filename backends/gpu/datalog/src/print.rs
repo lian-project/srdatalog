@@ -736,7 +736,7 @@ pub enum Recursion {
 
 /// Round printer hooks keyed by `rule@delta` (the profile label without `#hole`).
 /// Scheduling selectors also admit `#variant` relative to this Seminaive
-/// program. Manual Rust replacements always require a named version.
+/// program.
 #[derive(Default)]
 pub struct HoleHooks {
     /// Borrow immutable publications across invocations of this declaration.
@@ -744,10 +744,6 @@ pub struct HoleHooks {
     /// Requests GPU-ResumePasses from the generated terminal for each
     /// version, with its pass count (at least two).
     pub resume_passes: BTreeMap<String, u32>,
-    /// Replaces the generated hole. Receives the arena, read descriptions,
-    /// optional scan, and inputs in the hook's declared order; returns a
-    /// `CandidateBatch`.
-    pub manual: BTreeMap<String, ManualHook>,
     /// Obsolete input observer requests are diagnosed with their rule and path.
     pub observe: BTreeMap<String, syn::Path>,
     /// Unpinned: plan guarded propagation or private diagonal closure.
@@ -761,53 +757,6 @@ pub struct HoleHooks {
     /// applies structural eligibility and the cooperative witness exception.
     /// Resume-pass versions keep their descriptor pools and are not listed.
     pub work_sharing: Option<BTreeSet<String>>,
-}
-
-/// A hand-written hole and the inputs it takes, in its parameter order, as
-/// read descriptions (`delta R`, `R[columns]`, `keys R`; the scan first when
-/// the hole has one). The printer binds each declared read to the hole's
-/// input with that description, never by layout-creation order, and rejects
-/// at expansion a missing, undeclared or ambiguous input: a plan change
-/// elsewhere that adds or drops a layout cannot rebind a hand-written kernel.
-#[derive(Clone, Debug)]
-pub struct ManualHook {
-    pub path: syn::Path,
-    pub reads: Vec<String>,
-}
-
-/// The hole's input hosts in the hook's declared order (after the scan), from
-/// its `(description, host)` inputs.
-fn bind_manual<'a>(
-    label: &str,
-    hook: &ManualHook,
-    scan: Option<&String>,
-    inputs: impl Iterator<Item = (&'a String, &'a Ident)>,
-) -> syn::Result<Vec<&'a Ident>> {
-    let fail = |message: String| syn::Error::new_spanned(&hook.path, format!("manual hook `{label}`: {message}"));
-    let mut available = BTreeMap::new();
-    for (read, host) in inputs {
-        if available.insert(read.as_str(), host).is_some() {
-            return Err(fail(format!("the hole reads `{read}` twice; descriptions do not identify its inputs")));
-        }
-    }
-    let declared = match scan {
-        Some(scan) => match hook.reads.split_first() {
-            Some((first, rest)) if first == scan => rest,
-            _ => return Err(fail(format!("the hole scans `{scan}`, which must be the first declared input; declared {:?}", hook.reads))),
-        },
-        None => &hook.reads[..],
-    };
-    let mut bound = Vec::with_capacity(declared.len());
-    for read in declared {
-        let host = available.remove(read.as_str()).ok_or_else(|| {
-            fail(format!("declared input `{read}` is not read by the hole; it reads {:?}", available.keys().collect::<Vec<_>>()))
-        })?;
-        bound.push(host);
-    }
-    if !available.is_empty() {
-        return Err(fail(format!("the hole also reads {:?}, which the hook does not declare", available.keys().collect::<Vec<_>>())));
-    }
-    Ok(bound)
 }
 
 /// `rule@delta` of a rule version: its rule label (or head relation) and the
@@ -824,8 +773,7 @@ pub(crate) fn version_label(program: &Program, variant: usize, head: usize) -> S
     format!("{label}@{delta}")
 }
 
-/// [`compile`] with source-selected resume passes and manual replacements.
-/// Standalone entry: checks the Round contract of `program` itself.
+/// [`compile`] with source-selected resume passes.
 pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Expr> {
     print(program, hooks, true)
 }
@@ -919,48 +867,29 @@ fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<
     let symbols = crate::storage::Symbols::from_program(&program.storage)?;
     // Hosts a hole may read through its CQ declarations, with their providers.
     let mut hosts = BTreeMap::<String, Type>::new();
-    // What each host reads, as a replaced hole's function receives it: `delta
-    // R`, `R[columns]` for a layout, `keys R` for a key set.
-    let mut reads = BTreeMap::<String, String>::new();
     let relation_name = |relation: usize| context.relations[relation].declaration.name.to_string();
-    for (index, relation) in context.relations.iter().enumerate() {
+    for relation in &context.relations {
         if let Some(delta) = &relation.delta_host {
             hosts.insert(delta.to_string(), relation.providers.delta.ty.clone());
-            reads.insert(delta.to_string(), format!("delta {}", relation_name(index)));
         }
     }
     for layout in context.layouts.iter().chain(&context.delta_layouts) {
         hosts.insert(layout.host.to_string(), layout.provider.ty.clone());
-        reads.insert(layout.host.to_string(), format!("{}{:?}", relation_name(layout.relation), layout.columns));
     }
     // The relation whose candidate arena each hole's terminal fills.
     let mut owners = vec![0usize; program.holes.len()];
     let mut scans = BTreeMap::new();
     let mut balanced_holes = BTreeSet::new();
     let mut no_work_sharing_holes = BTreeSet::new();
-    let mut replaced = BTreeMap::new();
     let mut resume_passes = BTreeMap::new();
     for stratum in &context.strata {
         for key in &stratum.keys {
             hosts.insert(key.name.to_string(), key.provider.ty.clone());
-            reads.insert(key.name.to_string(), format!("keys {}", relation_name(key.relation)));
             owners[key.hole] = key.relation;
         }
         for rule in stratum.seeds.iter().chain(&stratum.steps) {
             owners[rule.hole] = rule.head;
-            let scan = rule.scan.as_ref().map(|scan| match scan.source {
-                InputSource::Delta(relation) => format!("delta {}", relation_name(relation)),
-                InputSource::Layout(layout) => {
-                    let layout = &context.layouts[layout];
-                    format!("{}{:?}", relation_name(layout.relation), layout.columns)
-                }
-                InputSource::DeltaLayout(layout) => {
-                    let layout = &context.delta_layouts[layout];
-                    format!("delta {}{:?}", relation_name(layout.relation), layout.columns)
-                }
-            });
             let label = version_label(program, rule.variant, rule.head);
-             let manual = hooks.manual.get(&label);
              // Variant indices (never hole ordinals) also distinguish two
              // unlabelled rules with the same head and delta position.
              let variant = format!("#{}", rule.variant);
@@ -969,19 +898,12 @@ fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<
                  (named, indexed) => named.or(indexed),
              };
              if let Some(&passes) = requested {
-                if manual.is_some() {
-                    return Err(syn::Error::new_spanned(rule, format!("rule version `{label}` cannot be both manual and resume_passes")));
-                }
                 resume_passes.insert(rule.hole, passes);
             }
              if hooks.balance_expansions.contains(&label) || hooks.balance_expansions.contains(&variant) {
-                if manual.is_some() {
-                    return Err(syn::Error::new_spanned(rule, format!("rule version `{label}` cannot be both manual and balance_expansions")));
-                }
                 balanced_holes.insert(rule.hole);
             }
             if let Some(share) = &hooks.work_sharing {
-                // A manual replacement has no generated dispatch to share.
                  let listed = share.contains(&label) || share.contains(&variant);
                  if listed && requested.is_some() {
                     return Err(syn::Error::new_spanned(rule, format!("rule version `{label}` cannot be both work_sharing and resume_passes")));
@@ -989,14 +911,6 @@ fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<
                  if !listed && requested.is_none() {
                     no_work_sharing_holes.insert(rule.hole);
                 }
-            }
-            if manual.is_some() && crate::bindings::head_argument(&program.holes[rule.hole]) {
-                return Err(syn::Error::new_spanned(rule, format!(
-                    "hole hook `{label}` requires a legacy batch; include \"{label}\" in bind_round's legacy(...) exclusions"
-                )));
-            }
-            if let Some(hook) = manual {
-                replaced.insert(rule.hole, (hook, label.clone(), scan));
             }
             if let Some(scan) = &rule.scan {
                 let ty = match scan.source {
@@ -1026,14 +940,14 @@ fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<
         scans.insert(entry.hole, (&entry.scan.binding, ty));
         view_labels.insert(entry.hole, (format!("view:{}", relation_name(entry.view)), phase));
     }
-    if let Some(unknown) = hooks.manual.keys().chain(hooks.resume_passes.keys()).chain(&hooks.balance_expansions).chain(hooks.work_sharing.iter().flatten()).find(|key| {
+    if let Some(unknown) = hooks.resume_passes.keys().chain(&hooks.balance_expansions).chain(hooks.work_sharing.iter().flatten()).find(|key| {
         !context.strata.iter().flat_map(|stratum| stratum.seeds.iter().chain(&stratum.steps))
              .any(|rule| &version_label(program, rule.variant, rule.head) == *key
-                 || (!hooks.manual.contains_key(*key) && &format!("#{}", rule.variant) == *key))
+                 || &format!("#{}", rule.variant) == *key)
     }) {
         return Err(syn::Error::new(proc_macro2::Span::call_site(), format!("hole hook `{unknown}` names no rule version")));
     }
-    let excluded: BTreeSet<_> = replaced.keys().chain(resume_passes.keys()).copied().collect();
+    let excluded: BTreeSet<_> = resume_passes.keys().copied().collect();
     let heads = program.holes.iter().enumerate().filter(|(_,h)| crate::bindings::head_argument(h)).map(|(i,_)| i).collect();
     let mut shared_epochs = BTreeMap::new();
     let mut shared_sinks = BTreeMap::new();
@@ -1054,7 +968,7 @@ fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<
         .map(|rule| rule.hole).collect();
     let writer = |i: usize| {
         let h = &program.holes[i];
-        !observes_witnesses && !replaced.contains_key(&i) && !shared_sinks.contains_key(&i)
+        !observes_witnesses && !shared_sinks.contains_key(&i)
             && !crate::bindings::head_argument(h)
     };
     // GPU-WriterLanes: a recursive stratum forks a writer lane for a head only
@@ -1100,10 +1014,10 @@ fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<
         })
         .map(|(_, rule, _)| rule.hole).collect();
     let set_writers: BTreeSet<_> = context.strata.iter().flat_map(|s| s.seeds.iter().chain(&s.steps))
-        .map(|r| r.hole).filter(|i| !observes_witnesses && !replaced.contains_key(i)
+        .map(|r| r.hole).filter(|i| !observes_witnesses
             && crate::bindings::set_replay_safe(&program.holes[*i].cq)).collect();
-    // Manual replacements may publish other heads; shared sinks consume a
-    // group producer. Those stay unconditional, so neither may carry a guard.
+    // Shared sinks consume a group producer. They stay unconditional, so they
+    // may not carry a guard.
     let required = required_inputs(program);
     let old_reads = disjoint_reads(program, &set_writers, |hole| shared_sinks.contains_key(&hole));
     let mut gates = vec![None; program.holes.len()];
@@ -1121,11 +1035,11 @@ fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<
             )?;
             guards.push(cq_datalog_print::guard_full(guard.relation));
         }
-        if replaced.contains_key(&rule.hole) || shared_sinks.contains_key(&rule.hole) {
+        if shared_sinks.contains_key(&rule.hole) {
             ensure(
                 guards.is_empty(),
                 &program.holes[rule.hole].cq.name,
-                "DL-ViewGuard: a guarded hole cannot be a manual replacement or a shared sink",
+                "DL-ViewGuard: a guarded hole cannot be a shared sink",
             )?;
             continue;
         }
@@ -1291,9 +1205,6 @@ fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<
             Ok(quote!(__cq_gpu_arena.with_set_output::<#word, _>(|__cq_gpu_arena| #invocation)))
         };
         if !standalone {
-            if replaced.contains_key(&index) {
-                return Err(syn::Error::new(proc_macro2::Span::call_site(), "hole hooks require a standalone hole (no local variables)"));
-            }
             return generate_set();
         }
         let function = format_ident!("__cq_gpu_hole_{}", index);
@@ -1304,37 +1215,24 @@ fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<
             None => (quote!(), quote!()),
         };
         let arguments: Vec<_> = parameters.iter().map(|(_, host, _)| quote!(&#host)).collect();
-        let invocation = if let Some((hook, label, scan)) = replaced.get(&index) {
-            let hosts = bind_manual(
-                label,
-                hook,
-                scan.as_ref(),
-                parameters.iter().map(|(_, host, _)| (&reads[&host.to_string()], host)),
-            )?;
-            let path = &hook.path;
-            let described = &hook.reads;
-            quote!(#path(&mut *__cq_gpu_arena, &[#(#described),*], #scan_argument #(&#hosts,)*))
+        let invocation = generate_set()?;
+        let arena = &device.relations[owners[index]].arena;
+        let declared = parameters.iter().map(|(parameter, _, ty)| quote!(#parameter: &#ty));
+        let batch = quote!(::gpu_relational_runtime::CandidateBatch);
+        let result = if crate::bindings::head_argument(hole) || private.contains(&index) {
+            quote!(::core::option::Option<#batch>)
         } else {
-            let invocation = generate_set()?;
-            let arena = &device.relations[owners[index]].arena;
-            let declared = parameters.iter().map(|(parameter, _, ty)| quote!(#parameter: &#ty));
-            let batch = quote!(::gpu_relational_runtime::CandidateBatch);
-            let result = if crate::bindings::head_argument(hole) || private.contains(&index) {
-                quote!(::core::option::Option<#batch>)
-            } else {
-                batch
-            };
-            hole_items.push(quote!(
-                fn #function(
-                    __cq_gpu_arena: &mut #arena,
-                    #scan_parameter #(#declared,)*
-                ) -> #result {
-                    #invocation
-                }
-            ));
-            quote!(#function(&mut *__cq_gpu_arena, #scan_argument #(#arguments,)*))
+            batch
         };
-        Ok(invocation)
+        hole_items.push(quote!(
+            fn #function(
+                __cq_gpu_arena: &mut #arena,
+                #scan_parameter #(#declared,)*
+            ) -> #result {
+                #invocation
+            }
+        ));
+        Ok(quote!(#function(&mut *__cq_gpu_arena, #scan_argument #(#arguments,)*)))
     })?;
     // GPU-ViewHole: a filtered view of an input is loaded while the input
     // loads, by a hole that may read staged rule inputs, so the staged inputs
@@ -1356,7 +1254,7 @@ fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<
     for rule in context.strata.iter().flat_map(|s| s.seeds.iter().chain(&s.steps)) {
         let terminal = program.holes[rule.hole].pipeline.passes.last().expect("checked terminal");
         let (Some(plan), _) = crate::union_project::split(&crate::shared::unpack(&terminal.arguments)?.1)? else { continue };
-        if observes_witnesses || replaced.contains_key(&rule.hole) { continue; }
+        if observes_witnesses { continue; }
         let label = version_label(program, rule.variant, rule.head);
         union_inventory.push(format!("gpu_union_plan\t{label}#{}\tdriver={}\tlookup={}\twitness_col={}\tgroup_head_col={}",
             rule.hole, plan.driver, plan.lookup, usize::from(plan.witness_second), usize::from(!plan.group_first)));
@@ -1934,7 +1832,7 @@ enum Member {
 /// first pivot: (delta × full) union (old × delta). Admission publishes
 /// full = old disjoint-union delta, so no witness is lost. Restrict this
 /// to pure set writers with exactly the two reads, never a view, shared
-/// producer, manual replacement or witness-counting execution.
+/// producer or witness-counting execution.
 fn disjoint_reads(
     program: &Program,
     set_writers: &BTreeSet<usize>,

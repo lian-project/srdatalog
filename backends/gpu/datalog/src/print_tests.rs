@@ -939,7 +939,7 @@ fn grouped_abi_is_explicit_checked_per_head_and_per_phase() {
 }
 
 #[test]
-fn hooked_version_keeps_its_whole_head_legacy_without_disabling_other_heads_or_phases() {
+fn legacy_version_keeps_its_whole_head_legacy_without_disabling_other_heads_or_phases() {
     use crate::bindings::{compile_with, head_argument};
     let (round, binding) = multihead_round(syn::parse_quote!(*y));
     let enabled = std::env::var_os("CQ_EXPANSION_COUNTERS").is_none();
@@ -957,24 +957,7 @@ fn hooked_version_keeps_its_whole_head_legacy_without_disabling_other_heads_or_p
         assert_eq!(head_argument(&bound.holes[rule.hole]), enabled);
     }
 
-    let mut hooks = print::HoleHooks::default();
-    if enabled {
-        let wrong = compile_with(&round, quote!(binding = #binding, head_cursor)).unwrap();
-        let mut hook = print::HoleHooks::default();
-        hook.manual.insert("FirstA@seed".into(), manual_hook(syn::parse_quote!(my_hook), &["E[0, 1]"]));
-        assert!(print::compile_with(&wrong, &hook).unwrap_err().to_string().contains("requires a legacy batch"));
-    }
-    hooks.manual.insert("FirstA@seed".into(), manual_hook(syn::parse_quote!(first_manual), &["E[0, 1]"]));
-    let printed = print::compile_with(&bound, &hooks).unwrap();
-    let source = printed.to_token_stream().to_string();
-    assert_eq!(source.matches("first_manual (").count(), 1);
-    if enabled {
-        // The hook is on the initial launch, outside all retry loops.
-        let (initial, replay) = source.split_once("__cq_gpu_seed_group_0 . read ()").unwrap();
-        assert!(initial.contains("first_manual ("));
-        assert!(!replay.contains("first_manual ("));
-    }
-
+    let printed = print::compile_with(&bound, &print::HoleHooks::default()).unwrap();
     let syn::Expr::Block(block) = printed else { panic!("expected generated block") };
     for (i, hole) in bound.holes.iter().enumerate() {
         let name = quote::format_ident!("__cq_gpu_hole_{}", i);
@@ -982,16 +965,12 @@ fn hooked_version_keeps_its_whole_head_legacy_without_disabling_other_heads_or_p
             syn::Stmt::Item(syn::Item::Fn(item)) if item.sig.ident == name => Some(&item.sig),
             _ => None,
         });
-        if i == first.hole {
-            assert!(signature.is_none(), "manual replacement should compile no kernel");
+        let expected: syn::ReturnType = if head_argument(hole) || (enabled && crate::bindings::replay_safe(&hole.cq)) {
+            syn::parse_quote!(-> ::core::option::Option<::gpu_relational_runtime::CandidateBatch>)
         } else {
-            let expected: syn::ReturnType = if head_argument(hole) || (enabled && crate::bindings::replay_safe(&hole.cq)) {
-                syn::parse_quote!(-> ::core::option::Option<::gpu_relational_runtime::CandidateBatch>)
-            } else {
-                syn::parse_quote!(-> ::gpu_relational_runtime::CandidateBatch)
-            };
-            assert_eq!(signature.unwrap().output, expected);
-        }
+            syn::parse_quote!(-> ::gpu_relational_runtime::CandidateBatch)
+        };
+        assert_eq!(signature.unwrap().output, expected);
     }
 }
 
@@ -1079,101 +1058,12 @@ fn resume_passes_prefix_only_their_terminal_and_preserve_the_arena_abi() {
 }
 
 #[test]
-fn resume_passes_reject_unknown_versions_and_manual_replacements() {
+fn resume_passes_reject_unknown_versions() {
     let (round, binding) = multihead_round(syn::parse_quote!(*y));
     let bound = crate::bindings::compile_with(&round, quote!(binding = #binding)).unwrap();
     let mut hooks = print::HoleHooks::default();
     hooks.resume_passes.insert("Typo@0".into(), 2);
     assert!(print::compile_with(&bound, &hooks).unwrap_err().to_string().contains("`Typo@0` names no rule version"));
-    hooks.resume_passes.clear();
-    hooks.resume_passes.insert("FirstA@seed".into(), 2);
-    hooks.manual.insert("FirstA@seed".into(), manual_hook(syn::parse_quote!(replace), &["E[0, 1]"]));
-    assert!(print::compile_with(&bound, &hooks).unwrap_err().to_string().contains("`FirstA@seed` cannot be both manual and resume_passes"));
-}
-
-fn manual_hook(path: syn::Path, reads: &[&str]) -> print::ManualHook {
-    print::ManualHook { path, reads: reads.iter().map(|read| read.to_string()).collect() }
-}
-
-/// `FirstA: A(*x) :- E(x,y), F(y,z), G(z,x)` scans E[0, 1] and reads F[0, 1]
-/// (key y) and G[0, 1] (key z,x); `reverse` reverses storage layout creation order.
-fn hooked_three_way(reverse: bool) -> cq_lang_datalog_round::Program {
-    let mut host = cq_datalog_storage::compile(&syn::parse_quote! {
-        struct Hooked;
-        relation E(x:i32,y:i32) = (e);
-        relation F(y:i32,z:i32) = (f);
-        relation G(z:i32,x:i32) = (g);
-        relation A(x:i32);
-        output A;
-        FirstA: A(*x) :- E(x,y), F(y,z), G(z,x);
-        strata { component [A]; }
-        seminaive { scheme seminaive_covering;
-            delta A = RecentA;
-            variant 0 seed { A(*x) :- E(x,y), F(y,z), G(z,x); }
-        }
-    })
-    .unwrap();
-    if reverse {
-        let count = host.layouts.len();
-        host.layouts.reverse();
-        for read in &mut host.reads {
-            if read.kind == "full" {
-                read.index = count - 1 - read.index;
-            }
-        }
-        host.rebind_demands();
-        for providers in &mut host.providers {
-            providers.canonical = providers.canonical.map(|canonical| count - 1 - canonical);
-        }
-    }
-    let device = storage::compile(&host).unwrap();
-    let mut pipeline = cq_datalog_fork::default_pipeline();
-    pipeline.passes.last_mut().unwrap().path = syn::parse_quote!(::consumer::output);
-    let binding = pipeline.passes.len() - 1;
-    pipeline.passes.insert(binding, syn::parse_quote!(::consumer::inputs));
-    let round = cq_datalog_fork::compile_with(&device, quote! {
-        cq = #pipeline; lower = 2; terminals = [::consumer::output => batch];
-    })
-    .unwrap();
-    crate::bindings::compile_with(&round, quote!(binding = #binding)).unwrap()
-}
-
-#[test]
-fn manual_hooks_bind_declared_inputs_whatever_the_layout_creation_order() {
-    let declared = ["E[0, 1]", "G[0, 1]", "F[0, 1]"];
-    let mut positions = Vec::new();
-    for reverse in [false, true] {
-        let bound = hooked_three_way(reverse);
-        let host = |relation: &str| {
-            let (index, layout) = bound.context.layouts.iter().enumerate()
-                .find(|(_, layout)| bound.context.relations[layout.relation].declaration.name == relation
-                    && layout.columns == [0, 1] && layout.key == if relation == "F" { 1 } else { 2 })
-                .unwrap();
-            (index, layout.host.clone())
-        };
-        let ((f, f_host), (g, g_host)) = (host("F"), host("G"));
-        positions.push(f < g);
-        let mut hooks = print::HoleHooks::default();
-        hooks.manual.insert("FirstA@seed".into(), manual_hook(syn::parse_quote!(hand), &declared));
-        let source = print::compile_with(&bound, &hooks).unwrap().to_token_stream().to_string();
-        let call = source.split("hand (").nth(1).unwrap().split(')').next().unwrap();
-        // Declared order (G before F) in both layout orders, never creation order.
-        let (g_at, f_at) = (call.find(&format!("& {g_host}")).unwrap(), call.find(&format!("& {f_host}")).unwrap());
-        assert!(g_at < f_at, "{call}");
-        assert!(call.contains("\"E[0, 1]\" , \"G[0, 1]\" , \"F[0, 1]\""), "{call}");
-
-        for (reads, message) in [
-            (&["E[0, 1]", "G[0, 1]", "H[0, 1]"][..], "declared input `H[0, 1]` is not read by the hole"),
-            (&["E[0, 1]", "G[0, 1]"][..], "the hole also reads [\"F[0, 1]\"]"),
-            (&["G[0, 1]", "F[0, 1]"][..], "the hole scans `E[0, 1]`"),
-        ] {
-            hooks.manual.insert("FirstA@seed".into(), manual_hook(syn::parse_quote!(hand), reads));
-            let error = print::compile_with(&bound, &hooks).unwrap_err().to_string();
-            assert!(error.contains(message), "{error}");
-        }
-    }
-    // The reversal really swapped the two layouts' creation order.
-    assert_eq!(positions, [true, false]);
 }
 
 /// DL-Specialize output carried through device storage, Fork and bindings.

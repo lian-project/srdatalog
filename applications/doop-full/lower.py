@@ -20,6 +20,42 @@ def atoms(rule):
     return [x for x in rule.body if isinstance(x, Atom)]
 
 
+def value_domain(p, rules):
+    """Find the equality-connected columns of Value_Type.value after flattening.
+
+    Context components are included only where the policy copies or joins
+    them to heap values. Anonymous columns never imply an equality.
+    """
+    edges = defaultdict(set)
+    for r in rules:
+        seen = {}
+        for a in (r.head, *atoms(r)):
+            for j, v in enumerate(a.args):
+                if v.op == 'var' and v != UNUSED:
+                    slot = a.name, j
+                    other = seen.setdefault(v, slot)
+                    edges[slot].add(other)
+                    edges[other].add(slot)
+    slots = set()
+    work = [(MAIN + 'Value_Type', 0)]
+    while work:
+        slot = work.pop()
+        if slot not in slots:
+            slots.add(slot)
+            work.extend(edges[slot] - slots)
+    columns = {}
+    for n, j in slots:
+        if p.types[n][j] != 'symbol':
+            raise ValueError(f'non-symbol heap column {n}.{j}')
+        columns.setdefault(n, set()).add(j)
+    for r in rules:
+        values = {a.args[j] for a in (r.head, *atoms(r)) for j in columns.get(a.name, ())}
+        if any(x.op not in ('var', 'str') for x in values) or any(
+                v in values for x in r.body if isinstance(x, Expr) for v in variables(x)):
+            raise ValueError(f'heap domain requires equality-only rules at {r.line}')
+    return columns
+
+
 def subst(x, mapping):
     if isinstance(x, Expr) and x.op == 'var':
         return mapping.get(x, x)

@@ -6,9 +6,7 @@ edition = "2024"
 publish = false
 
 [features]
-# Hand-written rule holes in `src/manual.rs` replace the generated ones.
-manual-joins = []
-# Capture the generated (not manual) plan's inputs and candidate counts.
+# Capture the generated plan's inputs and candidate counts.
 capture-joins = ["dep:serde_json"]
 
 [dependencies]
