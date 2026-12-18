@@ -41,10 +41,27 @@ pub fn compile(source: &seminaive::Program) -> syn::Result<Program> {
 pub fn compile_with(source: &seminaive::Program, args: TokenStream) -> syn::Result<Program> {
     compile_using(source, args, &cq_datalog_fork::demands::plan_prefix)
 }
+/// The `cq_stage::pass` body of [`compile_with`]. The stage runner checks the
+/// target Storage contract (WF-DL-Storage) exactly once after this body
+/// returns; the remaining CK-DL-Storage obligation runs here.
+pub fn pass(source: &seminaive::Program, args: TokenStream) -> syn::Result<Program> {
+    let target = build(source, args, &cq_datalog_fork::demands::plan_prefix)?;
+    check_admitted(source, &target)?;
+    Ok(target)
+}
 
 /// Use the same lookup analysis here and in `cq_datalog_fork::compile_using`.
 /// A layout-dependent plan must still pass the final coverage check.
 pub fn compile_using(
+    source: &seminaive::Program,
+    args: TokenStream,
+    analyze: &cq_datalog_fork::demands::Analysis<'_>,
+) -> syn::Result<Program> {
+    let target = build(source, args, analyze)?;
+    check(source, &target)?;
+    Ok(target)
+}
+fn build(
     source: &seminaive::Program,
     args: TokenStream,
     analyze: &cq_datalog_fork::demands::Analysis<'_>,
@@ -58,14 +75,16 @@ pub fn compile_using(
             .or_default()
             .push(demand.columns);
     }
-    let target = storage(source, &analysis, &demands)?;
-    check(source, &target)?;
-    Ok(target)
+    storage(source, &analysis, &demands)
 }
 /// Formal rule CK-DL-Storage: independent data-refinement correspondence.
 /// Target admission checks its embedded Seminaive source; equality admits the input too.
 pub fn check(source: &seminaive::Program, target: &Program) -> syn::Result<()> {
     cq_lang_datalog_storage::contract::check(target)?;
+    check_admitted(source, target)
+}
+/// CK-DL-Storage for a target whose Storage contract has already been checked.
+fn check_admitted(source: &seminaive::Program, target: &Program) -> syn::Result<()> {
     ensure(
         source == &target.seminaive,
         target,

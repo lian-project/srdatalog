@@ -34,7 +34,7 @@ pub fn device_storage(input: TokenStream) -> TokenStream {
 #[proc_macro]
 pub fn print_rounds(input: TokenStream) -> TokenStream {
     cq_stage::pass::<cq_lang_datalog_round::Program, syn::Expr>(input.into(), |source, args| {
-        cq_gpu_datalog_core::print::compile_with(source, &hooks(args)?)
+        cq_gpu_datalog_core::print::pass(source, &hooks(args)?)
     })
     .into()
 }
@@ -155,7 +155,7 @@ pub fn bind_inputs(input: TokenStream) -> TokenStream {
 pub fn bind_round(input: TokenStream) -> TokenStream {
     cq_stage::rewrite::<cq_lang_datalog_round::Program>(
         input.into(),
-        cq_gpu_datalog_core::bindings::compile_with,
+        cq_gpu_datalog_core::bindings::rewrite,
     )
     .into()
 }

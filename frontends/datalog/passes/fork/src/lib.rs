@@ -211,6 +211,14 @@ pub fn compile_using(
     check_using(source, &target, analyze)?;
     Ok(target)
 }
+/// The `cq_stage::pass` body of [`compile_with`]. The stage runner checks the
+/// target Round contract (WF-DL-Round) exactly once after this body returns;
+/// the remaining CK-DL-Fork obligations run here.
+pub fn pass(source: &storage::Program, args: TokenStream) -> syn::Result<Program> {
+    let target = build(source, syn::parse2(args)?)?;
+    check_admitted(source, &target, &demands::plan_prefix)?;
+    Ok(target)
+}
 /// The lookup demands (DL-LookupDemand) of the holes Fork builds from
 /// `source` with the argument packet `args`, before Storage binds them.
 pub fn lookups(source: &storage::Program, args: TokenStream) -> syn::Result<Vec<storage::Demand>> {
@@ -237,6 +245,10 @@ pub fn check_using(
     analyze: &demands::Analysis<'_>,
 ) -> syn::Result<()> {
     round::contract::check(target)?;
+    check_admitted(source, target, analyze)
+}
+/// CK-DL-Fork for a target whose Round contract has already been checked.
+fn check_admitted(source: &storage::Program, target: &Program, analyze: &demands::Analysis<'_>) -> syn::Result<()> {
     ensure(
         source == &target.storage,
         target,

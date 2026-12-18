@@ -24,8 +24,8 @@ For a new 2024-edition crate **beside** this checkout, put these entries under `
 
 ```toml
 cq-datalog = { path = "../srdatalog/frontends/datalog/facade/cq-datalog" }
-mini-linq = { git = "https://github.com/lian-project/mini-linq.git", rev = "dfa1f18375439e35693df03f070fb03b2506d81a" }
-cq-storage = { git = "https://github.com/lian-project/mini-linq.git", rev = "dfa1f18375439e35693df03f070fb03b2506d81a" }
+mini-linq = { git = "https://github.com/lian-project/mini-linq.git", rev = "e43ca80ab294400362c2d3ff7d22ab3d4db65b5b" }
+cq-storage = { git = "https://github.com/lian-project/mini-linq.git", rev = "e43ca80ab294400362c2d3ff7d22ab3d4db65b5b" }
 ```
 
 ```rust
@@ -383,7 +383,7 @@ SRDatalog decides which rule variants run, which delta drives them and which lay
 
 The [offline planner](planning/planners/cost/src/cost/formula.rs) builds a `pipeline { ... }` program separately from the rules. For example, two delta variants of one recursive rule can use different join orders and [parallel scan policies](planning/planners/cost/src/cost/formula/parallel.rs). Storage and Fork receive the same variant mapping. Changing those choices does not require rewriting the query.
 
-Planner authors compose passes in Rust with MiniLinq's [typed routes and choices](https://github.com/lian-project/mini-linq/blob/dfa1f18375439e35693df03f070fb03b2506d81a/compiler/cq-stage/src/route.rs). `Route<A, B, O>` connects input and output languages while retaining the observation `O` the consumer requires. `Choice::or` replaces the first alternative only when both costs are known and the second is cheaper. Shared work such as building one index for several rules must be priced jointly. The selected pipeline runs through the [pass protocol](https://github.com/lian-project/mini-linq/blob/dfa1f18375439e35693df03f070fb03b2506d81a/doc/formal/composition.tex) and [Datalog checks](doc/formal/datalog.tex). A low cost is not proof that a rewrite preserves answers.
+Planner authors compose passes in Rust with MiniLinq's [typed routes and choices](https://github.com/lian-project/mini-linq/blob/e43ca80ab294400362c2d3ff7d22ab3d4db65b5b/compiler/cq-stage/src/route.rs). `Route<A, B, O>` connects input and output languages while retaining the observation `O` the consumer requires. `Choice::or` replaces the first alternative only when both costs are known and the second is cheaper. Shared work such as building one index for several rules must be priced jointly. The selected pipeline runs through the [pass protocol](https://github.com/lian-project/mini-linq/blob/e43ca80ab294400362c2d3ff7d22ab3d4db65b5b/doc/formal/composition.tex) and [Datalog checks](doc/formal/datalog.tex). A low cost is not proof that a rewrite preserves answers.
 
 MiniLinq owns join planning, the reusable cost model, physical operators and GPU storage. SRDatalog owns recursive cost integration, round scheduling, admission and specialized sweep and union/project kernels. A standalone MiniLinq query does not load this engine.
 

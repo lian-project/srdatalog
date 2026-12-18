@@ -515,7 +515,20 @@ pub(crate) fn head_argument(hole: &Hole) -> bool {
 /// Record the invocation owner by ordinal, independent of the invoked macro's name.
 /// With `head_cursor`, `legacy("rule@delta", ...)` excludes the entire head
 /// in that version's phase before a terminal ABI is recorded.
+/// Standalone entry: checks the source and target Round contracts and their
+/// correspondence itself.
 pub fn compile_with(source: &Program, arguments: TokenStream) -> syn::Result<Program> {
+    compile(source, arguments, true)
+}
+
+/// The `cq_stage::rewrite` body of [`compile_with`]. The stage runner checks
+/// the source and target Round contracts and their correspondence exactly once;
+/// this body checks only the target-owned facts (DL-Device, DL-DeviceBindings).
+pub fn rewrite(source: &Program, arguments: TokenStream) -> syn::Result<Program> {
+    compile(source, arguments, false)
+}
+
+fn compile(source: &Program, arguments: TokenStream, standalone: bool) -> syn::Result<Program> {
      enum Binding {
          Index(usize),
          Path(syn::Path),
@@ -562,7 +575,9 @@ pub fn compile_with(source: &Program, arguments: TokenStream) -> syn::Result<Pro
         }
     }
     let Owner { pass: owner, head_cursor, mut legacy } = syn::parse2(arguments)?;
-    round::contract::check(source)?;
+    if standalone {
+        round::contract::check(source)?;
+    }
     crate::storage::check_device(&source.storage)?;
     let mut target = source.clone();
     let inputs = input_providers(&target)?;
@@ -654,7 +669,9 @@ pub fn compile_with(source: &Program, arguments: TokenStream) -> syn::Result<Pro
         let arena = arena_argument(selected.contains(&i));
         terminal.arguments = quote!(#marker #choice #arena);
     }
-    round::check_rewrite(source, &target)?;
+    if standalone {
+        round::check_rewrite(source, &target)?;
+    }
     check(&target)?;
     Ok(target)
 }

@@ -825,13 +825,26 @@ pub(crate) fn version_label(program: &Program, variant: usize, head: usize) -> S
 }
 
 /// [`compile`] with source-selected resume passes and manual replacements.
+/// Standalone entry: checks the Round contract of `program` itself.
 pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Expr> {
+    print(program, hooks, true)
+}
+
+/// The `cq_stage::pass` body of [`compile_with`]: the stage runner has checked
+/// the source Round contract (WF-DL-Round) once; target-owned checks still run.
+pub fn pass(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Expr> {
+    print(program, hooks, false)
+}
+
+fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<syn::Expr> {
     // Expansion instrumentation observes Sequence child and bag-output counts;
     // like an input hook, it is a consumer in addition to the set terminal.
     let observes_witnesses = std::env::var_os("CQ_EXPANSION_COUNTERS").is_some();
     let packed_aliases = PackedAliases::definitions(program)?;
     crate::storage::check_device(&program.storage)?;
-    round::contract::check(program)?;
+    if standalone {
+        round::contract::check(program)?;
+    }
     let mut rule_inputs = crate::rule_inputs::Inputs::check(program, hooks)?;
     let shared = crate::bindings::checked(program)?;
     let full_states = FullStates::build(&program.storage)?;
@@ -1184,7 +1197,8 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
             cycles.insert(index, cycle);
         }
     }
-    let holes = cq_datalog_print::splice_with(program, |hole| {
+    // Both entries have checked the Round contract of `program` above.
+    let holes = cq_datalog_print::splice_admitted(program, |hole| {
         let index = hole_index;
         hole_index += 1;
         if let Some(sink) = shared_sinks.remove(&index) { return Ok(sink); }
@@ -1791,11 +1805,13 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
             #rounds
         )));
     }
-    let outputs = context.outputs.iter().map(|output| {
+    let (outputs, output_types): (Vec<_>, Vec<_>) = context.outputs.iter().map(|output| {
         let relation = &context.relations[output.relation];
         let canonical = &context.layouts[relation.providers.canonical.expect("WF-DL-Storage: a non-view relation has a canonical layout")];
         let host = &canonical.host;
         let at = &device.relations[output.relation].output_permutation;
+        let row_types = relation.declaration.columns.iter().map(|declared| &declared.ty);
+        let ty = quote!(::std::vec::IntoIter<(#(#row_types,)*)>);
         let fields = relation.declaration.columns.iter().zip(at).map(|(declared, position)| {
             let ty = &declared.ty;
             match symbols.codec(declared.logical_type_id) {
@@ -1808,15 +1824,15 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
         // Canonical keys cross to the host only at the output boundary, where
         // each is written once as its logical host row.
         let runner = program_runner();
-        quote!(#runner(#[inline] || -> ::gpu_relational_runtime::Result<_> {
+        (quote!(#runner(#[inline] || -> ::gpu_relational_runtime::Result<#ty> {
             // DECODE P: invert canonical radix key fields only at final output.
             Ok(#host.publish_rows(&mut __cq_gpu_output, |__cq_gpu_row| (#(#fields,)*))?.into_iter())
-        })?)
-    }).collect::<Vec<_>>();
-    let result = if outputs.len() == 1 {
-        outputs[0].clone()
+        })?), ty)
+    }).unzip();
+    let (result, result_type) = if outputs.len() == 1 {
+        (outputs[0].clone(), output_types[0].clone())
     } else {
-        quote!((#(#outputs,)*))
+        (quote!((#(#outputs,)*)), quote!((#(#output_types,)*)))
     };
     let relation_count = context.relations.len();
     let indices = (0..relation_count).collect::<Vec<_>>();
@@ -1848,7 +1864,11 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
     syn::parse2(quote!({
         #packed_aliases
         #(#hole_items)*
-        (|| -> ::gpu_relational_runtime::Result<_> {
+        // The result type is spelled out: with `Result<_>`, every `?` in this
+        // body leaves trait, subtype and WF obligations on the unresolved
+        // result that stay pending until the final `Ok`, and rustc rescans
+        // them at each later inference step (quadratic type checking).
+        (|| -> ::gpu_relational_runtime::Result<#result_type> {
             let __cq_gpu_pool = ::gpu_relational_runtime::thread_pool()?;
             #strategy
             ::gpu_relational_runtime::phases::start();
