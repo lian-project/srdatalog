@@ -1,7 +1,7 @@
 //! Finite decisions and their interpreters. No compiler types, cost units,
 //! registry or serialization format are required by this module.
 use crate::symbolic::{Bindings, Error, Space};
-use std::{collections::BTreeSet, convert::Infallible, fmt, iter};
+use std::{borrow::Borrow, collections::BTreeSet, convert::Infallible, fmt, iter};
 
 /// A finite, nonempty family. Its head is the incumbent. Unlike a named
 /// parameter these values have no textual identity or receipt of their own.
@@ -150,9 +150,20 @@ impl<K: Ord> Work<K> {
     }
 }
 
-pub enum Mode {
+/// Replay takes exact bindings for [`plan`] or a full [`Receipt`] for
+/// [`plan_with_receipt`].
+pub enum Mode<B = Bindings> {
     Search { limit: usize },
-    Replay(Bindings),
+    Replay(B),
+}
+
+/// Identities are application-defined. A receipt carries no trusted
+/// intermediate artifact, eligibility judgment or price.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Receipt<I, O> {
+    pub bindings: Bindings,
+    pub input: I,
+    pub residual: O,
 }
 
 /// A compiler's residual program may have a different type from the
@@ -171,6 +182,8 @@ pub enum PlanError<E> {
     Search(Error<E>),
     Empty,
     Residual(E),
+    InputMismatch,
+    ResidualMismatch,
 }
 
 impl<E: fmt::Display> fmt::Display for PlanError<E> {
@@ -180,6 +193,8 @@ impl<E: fmt::Display> fmt::Display for PlanError<E> {
             Self::Search(e) => e.fmt(f),
             Self::Empty => f.write_str("no eligible plan"),
             Self::Residual(e) => e.fmt(f),
+            Self::InputMismatch => f.write_str("receipt belongs to another input"),
+            Self::ResidualMismatch => f.write_str("replayed residual differs from receipt"),
         }
     }
 }
@@ -237,7 +252,7 @@ impl<T, E> sealed::Interpret<T, E> for Space<'_, T, E> {
 /// Interpret a linked, constrained space. Both modes check eligibility;
 /// only search prices eligible plans. The residualizer acts on the winner,
 /// not on the original query: no re-planning and no fallback after failure.
-/// Receipt serialization and any input/output fingerprints belong to callers.
+/// Use [`plan_with_receipt`] to also verify input and residual identities.
 pub fn plan<T, C: Ord, R, E>(
     plans: impl PlanSpace<T, E>,
     mode: Mode,
@@ -257,4 +272,45 @@ pub fn plan<T, C: Ord, R, E>(
         bindings,
         residualize(selected).map_err(PlanError::Residual)?,
     ))
+}
+
+/// Run [`plan`] and bind its exact decisions to the input and residual.
+/// `identify` observes the newly emitted value, since a dependent path may
+/// determine the input itself. Search saves both identities; replay checks
+/// both without repricing. Only publish the residual after success.
+///
+/// As in Outcomes.restricted_path and Outcomes.checked_replay, pins require
+/// inclusion but receipts require an exact path. Identity equality is an
+/// additional application contract, not evidence that the path is valid.
+pub fn plan_with_receipt<T, C: Ord, R, E, I, O>(
+    plans: impl PlanSpace<T, E>,
+    mode: Mode<Receipt<I::Owned, O::Owned>>,
+    eligible: impl Fn(&T) -> Result<bool, E>,
+    price: impl FnMut(&T) -> Result<C, E>,
+    residualize: impl FnOnce(T) -> Result<R, E>,
+    identify: impl FnOnce(&R) -> (&I, &O),
+) -> Result<(Receipt<I::Owned, O::Owned>, R), PlanError<E>>
+where
+    I: Eq + ToOwned + ?Sized,
+    O: Eq + ToOwned + ?Sized,
+{
+    let (mode, expected) = match mode {
+        Mode::Search { limit } => (Mode::Search { limit }, None),
+        Mode::Replay(saved) => (Mode::Replay(saved.bindings), Some((saved.input, saved.residual))),
+    };
+    let (bindings, result) = plan(plans, mode, eligible, price, residualize)?;
+    let (input, residual) = identify(&result);
+    let (input, residual) = match expected {
+        Some((i, o)) => {
+            if input != i.borrow() {
+                return Err(PlanError::InputMismatch);
+            }
+            if residual != o.borrow() {
+                return Err(PlanError::ResidualMismatch);
+            }
+            (i, o)
+        }
+        None => (input.to_owned(), residual.to_owned()),
+    };
+    Ok((Receipt { bindings, input, residual }, result))
 }

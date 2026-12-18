@@ -1,9 +1,8 @@
 //! Editable schedules. Packages print their own decisions; the shared writer
 //! owns source identities, grouping, indentation and the input/plan check.
 use super::super::{PlannerInput, schedule::Relations};
-use super::{
-    BTreeMap, ExecutionModel, ExpansionPolicy, Origin, PhysicalPlan, Result, Write, error,
-};
+use super::{BTreeMap, Origin, PhysicalPlan, Result, Write, error};
+use super::super::schedule::packages;
 use cq_cost_model::HoleAdvice;
 use std::fmt::Display;
 
@@ -177,42 +176,17 @@ pub fn core(printer: &mut Printer<'_>) {
 pub fn serial(printer: &mut Printer<'_>) {
     printer.global(|_, plan, out| {
         if let Some(rates) = plan.tuning.host_rates {
-            out.push(format_args!(
-                "execution_costs(pull({}, {}), push({}, {}))",
-                rates.pull.startup, rates.pull.per_work, rates.push.startup, rates.push.per_work
-            ));
+            out.push(format_args!("execution_costs({rates})"));
         }
         Ok(())
     });
-    printer.rule(|rule, out| {
-        if let Some(s) = rule.plan.serial.get(&rule.variant) {
-            let model = match s.execution_model {
-                ExecutionModel::Push => "push",
-                ExecutionModel::Pull => "pull",
-            };
-            out.push(format_args!("execution_model({model})"));
-        }
-        Ok(())
-    });
+    printer.rule_property::<packages::QueryExecution>("");
 }
 
 pub fn parallel(printer: &mut Printer<'_>) {
-    printer.rule(|rule, out| {
-        if let Some(s) = rule
-            .plan
-            .parallel
-            .as_ref()
-            .and_then(|p| p.variants.get(&rule.variant))
-        {
-            out.push(format_args!("grain_size({})", s.grain_size));
-            out.push(format_args!(
-                "sequential_threshold({})",
-                s.sequential_threshold
-            ));
-            out.push(format_args!("chunks_per_worker({})", s.chunks_per_worker));
-        }
-        Ok(())
-    });
+    printer.rule_property::<packages::GrainSize>("");
+    printer.rule_property::<packages::SequentialThreshold>("");
+    printer.rule_property::<packages::ChunksPerWorker>("");
 }
 
 pub fn device(printer: &mut Printer<'_>) {
@@ -229,21 +203,9 @@ pub fn device(printer: &mut Printer<'_>) {
         }
         Ok(())
     });
-    printer.rule(|rule, out| {
-        if let Some(s) = rule.plan.scheduling.get(&rule.variant) {
-            out.push(format_args!("factor_root({})", s.factor_root));
-            out.push(format_args!("split_levels({})", s.split_levels));
-            out.push(format_args!("distribute_roots({})", s.distribute_roots));
-            out.push(format_args!(
-                "reserve_previous_output({})",
-                s.reserve_previous_output
-            ));
-            match s.expansion_pool {
-                ExpansionPolicy::Shared => out.push("expansion_pool(shared)"),
-                ExpansionPolicy::Private => out.push("expansion_pool(private)"),
-                ExpansionPolicy::ResumePasses(n) => out.push(format_args!("resume_passes({n})")),
-            }
-        }
-        Ok(())
-    });
+    printer.rule_property::<packages::FactorRoot>("");
+    printer.rule_property::<packages::SplitLevels>("");
+    printer.rule_property::<packages::DistributeRoots>("");
+    printer.rule_property::<packages::ReservePreviousOutput>("");
+    printer.rule_property::<packages::ExpansionPool>("");
 }

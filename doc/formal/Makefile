@@ -32,7 +32,21 @@ prefix:
 	CQ_ROCQ_PREFIX="$$dir/ComparePrefix.v" cargo test --quiet --locked -p cq-stage-schedule --test packages; \
 	test -s "$$dir/ComparePrefix.v"; \
 	$${COQC:-coqc} -Q proofs/routes Routes -Q proofs/calculus Calculus "$$dir/ComparePrefix.v"
-linker: orders optimization layout-replay selective-views prefix
+.PHONY: provider
+provider:
+	@set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
+	CQ_ROCQ_CURSOR="$$dir/CompareCursor.v" cargo test --quiet --locked -p cq-cost --test static_advice provider::; \
+	test -s "$$dir/CompareCursor.v"; \
+	$${COQC:-coqc} -Q proofs/routes Routes -Q proofs/calculus Calculus "$$dir/CompareCursor.v"
+.PHONY: new-provider
+new-provider:
+	@set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
+	cargo run --quiet --locked -p cq-datalog-schedules --bin cq-compile -- \
+	    new-provider batch-example --out "$$dir/example"; \
+	cd "$$dir/example"; \
+	cargo run --quiet -- 7; cargo run --quiet -- 7 single; \
+	$(MAKE) proofs
+linker: orders optimization layout-replay selective-views prefix provider new-provider
 	@set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
 	cargo run --quiet --locked -p cq-datalog-schedules --example linker_correspondence > "$$dir/Compare.v"; \
 	$${COQC:-coqc} -Q proofs/routes Routes -Q proofs/calculus Calculus "$$dir/Compare.v"; \

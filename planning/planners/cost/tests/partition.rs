@@ -10,6 +10,8 @@ use cq_cost_model::record::{self, Configuration, Origin, PlannerInput, Target};
 use cq_evidence::{self as ev, Claim, DatasetEvidence, Fact, Provenance, Rational, RelationSemantics, ScalarDomain, Source, TargetEvidence, Unit};
 use cq_load::{stats::{ColumnSpec, DistinctMode, RelationSpec}, stats_manifest::{DatasetRequest, RelationInput, REQUEST_SCHEMA}, stats_source::SourceOptions};
 
+#[path = "support/fused.rs"]
+mod fused;
 mod support;
 use support::{Database, Program, Rows, atom, rule, Var};
 
@@ -197,7 +199,7 @@ fn private_diagonal_requires_both_writers_and_preserves_the_rounds_control() {
         let mut tuning = PlanConstraints { input_hash: Some(input.input_hash.clone()), ..Default::default() };
         match pin {
             None => tuning.sweep = Some(false),
-            Some(v) => { tuning.variants.insert(v, RuleConstraints { split_levels: Some(true), ..Default::default() }); }
+            Some(v) => { tuning.variants.insert(v, RuleConstraints::one::<formula::schedule::packages::SplitLevels>(true)); }
         }
         let fallback = formula::plan_constrained(&input, &evidence, None, Default::default(), &tuning, |env| env.standard()).unwrap();
         assert_eq!(fallback.scheduling[&cycle.variant].recursion, Some(Recursion::Rounds));
@@ -246,6 +248,42 @@ fn gpu_formula_replays_per_variant_ownership_and_seed_history() {
         ("F", (1..8).map(|i| vec![i + 100, i + 1]).collect()),
     ]);
     let (input, evidence, plain) = gpu_input(&p, &db);
+    // An application can select and constrain the authored occurrences
+    // without importing any of the stock schedule words.
+    {
+        use formula::schedule::{Library, Statement, packages::JoinOrder};
+        use cq_datalog_seminaive::OrderAtom;
+        let mut lab = Library::default();
+        lab.define("changing", |_, args| {
+            let atom = syn::parse2::<OrderAtom>(args)?;
+            Ok(Statement::focus_with(move |source, origin| {
+                let Origin::Rule { variant, original_delta: Some(pos), .. } = *origin else {
+                    return Ok(false);
+                };
+                Ok(source.occurrence(variant, pos)?.is_some_and(|a| a.relation == atom.relation)
+                    && source.resolve(variant, &atom)? == pos)
+            }))
+        }).unwrap();
+        lab.define("path", |_, args| {
+            use syn::parse::{ParseStream, Parser};
+            let atoms = (|p: ParseStream| {
+                let list;
+                syn::bracketed!(list in p);
+                list.parse_terminated(|p| p.parse::<OrderAtom>(), syn::Token![,])
+            }).parse2(args)?;
+            Ok(Statement::constrain_with::<JoinOrder>(move |source, variant| {
+                atoms.iter().map(|a| source.resolve(variant, a)).collect()
+            }))
+        }).unwrap();
+        let custom = lab.compile(&input, "changing(R@0) { path([R, E, F]); }").unwrap()
+            .plan(&input, &evidence, None, Default::default()).unwrap();
+        let stock = Library::standard().unwrap().compile(&input, "delta(R@0) { join_order(R,E,F); }")
+            .unwrap().plan(&input, &evidence, None, Default::default()).unwrap();
+        assert_eq!(custom.tuning.join_orders, BTreeMap::from([(1, vec![0,1,2])]));
+        assert_eq!(custom.pipeline, stock.pipeline);
+        assert!(lab.compile(&input, "changing(R@1) { path([R, E, F]); }").is_err());
+        assert!(lab.compile(&input, "changing(R@0) { path([R, E, Missing]); }").is_err());
+    }
     let cold = formula::gpu(&input, &evidence, None).unwrap();
     assert_eq!(cold.maintenance["R"].ratio, 8);
     assert!(cold.maintenance["R"].cost.is_none());
@@ -284,11 +322,12 @@ fn gpu_formula_replays_per_variant_ownership_and_seed_history() {
     owners.sort();
     assert_eq!(owners, [5, 7]);
     use formula::{ExpansionPolicy, PlanConstraints, RuleConstraints};
+    use formula::schedule::packages::{DistributeRoots, ExpansionPool, SplitLevels};
     let mut pins = PlanConstraints::default();
     let step = |o: &Origin| matches!(o, Origin::Rule { seed: false, .. });
-    pins.restrict(&input, step, RuleConstraints { expansion_pool: Some(ExpansionPolicy::ResumePasses(3)), ..Default::default() }).unwrap();
-    pins.restrict(&input, step, RuleConstraints { split_levels: Some(true), ..Default::default() }).unwrap();
-    assert!(pins.restrict(&input, |_| true, RuleConstraints { expansion_pool: Some(ExpansionPolicy::Shared), ..Default::default() }).is_err());
+    pins.restrict(&input, step, RuleConstraints::one::<ExpansionPool>(ExpansionPolicy::ResumePasses(3))).unwrap();
+    pins.restrict(&input, step, RuleConstraints::one::<SplitLevels>(true)).unwrap();
+    assert!(pins.restrict(&input, |_| true, RuleConstraints::one::<ExpansionPool>(ExpansionPolicy::Shared)).is_err());
     assert!(!pins.variants.contains_key(&0));
     pins.ratios.insert("R".into(), 4);
     let tuned = |t: &PlanConstraints| formula::plan_constrained(&input, &evidence, None, Default::default(), t, |env| {
@@ -306,10 +345,33 @@ fn gpu_formula_replays_per_variant_ownership_and_seed_history() {
     library.install("stacked", entry).unwrap();
     library.install("emit", exit).unwrap();
     let chain = "fn(q) { a <- stacked::enter(q); b <- emit::leave(a); return b; }";
-    let program = format!("size_ratio(R, 4); recursive {{ resume_passes(3); split_levels(true); {chain} stacked::budget(2,4); stacked::budget(1,2); }}");
+    let program = format!("size_ratio(R, 4); recursive {{ expansion_pool(resume_passes(3)); split_levels(true); {chain} stacked::budget(2,4); stacked::budget(1,2); }}");
     let manual = library.compile(&input, &program).unwrap();
     let scheduled = manual.plan(&input, &evidence, None, Default::default()).unwrap();
     assert_eq!(chosen.pipeline, scheduled.pipeline);
+    // A private, single traversal replaces plan_expansion + compile_gpu.
+    // The stock consumer checks the packet independently of its producer.
+    use formula::native::{ExpansionPlan, Gpu, GpuProgram};
+    let replacement = fused::compiler::<Gpu>(|plan| {
+        let mut expansion = ExpansionPlan::default();
+        for &variant in &plan.order {
+            let rule = &plan.scheduling[&variant];
+            match rule.expansion_pool {
+                ExpansionPolicy::ResumePasses(n) => expansion.resume_passes.push((variant, n)),
+                ExpansionPolicy::Shared => expansion.shares.push(variant),
+                ExpansionPolicy::Private => (),
+            }
+            if rule.split_levels { expansion.splits.push(variant); }
+            if rule.factor_root { expansion.factors.push(variant); }
+        }
+        let overrides = plan.scheduling.iter()
+            .filter(|(_, rule)| !(rule.reserve_previous_output && rule.distribute_roots))
+            .map(|(&variant, _)| variant).collect();
+        GpuProgram { expansion, overrides }
+    }).unwrap();
+    let fused = manual.plan_with(&input, &evidence, None, Default::default(),
+        |env| replacement.compose(env)).unwrap();
+    assert_eq!(fused.pipeline, scheduled.pipeline);
     assert_eq!(chosen.pipeline_hash, scheduled.pipeline_hash);
     assert!(library.compile(&input, "seed { reserve_previous_output(true); }").is_err());
     assert!(library.compile(&input, "size_ratio(R, 4); size_ratio(R, 2);").is_err());
@@ -338,20 +400,37 @@ fn gpu_formula_replays_per_variant_ownership_and_seed_history() {
         assert!(err.0.contains(diagnostic), "{program}: {err}");
     }
     let named = "fn(q) { entered <- stacked::enter(q); out <- emit::leave(entered); return out; }";
-    let reordered = format!("size_ratio(R,4); recursive {{ stacked::budget(1,2); resume_passes(3); stacked::budget(2,4); {named} split_levels(true); }}");
+    let mut custom = formula::schedule::Library::default();
+    custom.constructor("resume", |_, args| {
+        Ok(ExpansionPolicy::ResumePasses(syn::parse2::<syn::LitInt>(args)?.base10_parse()?))
+    }).unwrap();
+    library.install("lab", custom).unwrap();
+    let reordered = format!("size_ratio(R,4); recursive {{ stacked::budget(1,2); expansion_pool(lab::resume(3)); stacked::budget(2,4); {named} split_levels(true); }}");
     let direct = library.compile(&input, &reordered).unwrap()
         .plan(&input, &evidence, None, Default::default()).unwrap();
     assert_eq!(direct.pipeline, scheduled.pipeline);
-    assert!(library.compile(&input, "recursive { resume_passes(3); expansion_pool(private); }").is_err());
+    for invalid in [
+        "recursive { expansion_pool(resume_passes(3)); expansion_pool(private); }",
+        "recursive { expansion_pool(resume_passes(1)); }",
+        "recursive { expansion_pool(lab::resume(0)); }",
+        "recursive { expansion_pool(sweep); }",
+        "recursive { expansion_pool(resume_passes(3,4)); }",
+    ] {
+        assert!(library.compile(&input, invalid).is_err(), "{invalid}");
+    }
+    let saved = formula::native::schedule(&input, &scheduled).unwrap();
+    assert!(saved.contains("expansion_pool(resume_passes(3));"));
+    let restored = library.compile(&input, &saved).unwrap()
+        .plan(&input, &evidence, None, Default::default()).unwrap();
+    assert_eq!(restored.scheduling[&1].expansion_pool, ExpansionPolicy::ResumePasses(3));
     assert_eq!(chosen.scheduling[&1].expansion_pool, ExpansionPolicy::ResumePasses(3));
     assert!(chosen.scheduling[&1].split_levels && chosen.scheduling[&1].distribute_roots);
     let replay = device_round(&plain, syn::parse_str(&chosen.pipeline).unwrap()).unwrap();
     assert_eq!(replay.storage.device.unwrap().relations[p.index("R")].ratio, Some(4));
     assert_eq!(replay.holes[1].binding, Some(7));
-    pins.variants.get_mut(&1).unwrap().distribute_roots = Some(false);
+    pins.variants.get_mut(&1).unwrap().insert::<DistributeRoots>(false).unwrap();
     assert!(tuned(&pins).is_err());
-    pins.variants.get_mut(&1).unwrap().distribute_roots = None;
-    pins.variants.get_mut(&1).unwrap().expansion_pool = Some(ExpansionPolicy::ResumePasses(1));
+    pins.variants.insert(1, RuleConstraints::one::<ExpansionPool>(ExpansionPolicy::ResumePasses(1)));
     assert!(tuned(&pins).is_err());
     pins.variants.clear();
     pins.ratios.insert("E".into(), 8);

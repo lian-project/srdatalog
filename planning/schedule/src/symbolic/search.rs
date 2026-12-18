@@ -1,6 +1,7 @@
 use super::{Bindings, Error, Expression, check_pins, covers, rank};
 use crate::policy::{PlanError, PlanSpace, sealed};
 use std::borrow::Cow;
+use std::marker::PhantomData;
 use std::ops::ControlFlow::{self, Break, Continue};
 
 #[derive(Clone, Copy)]
@@ -25,6 +26,26 @@ type Run<'a, T, E> =
 #[must_use]
 pub struct Search<'a, T, E>(Box<Run<'a, T, E>>);
 
+/// One use of the enclosing search's continuation, supplied by [`Search::scoped`].
+pub struct Scope<'s, T, E> {
+    request: Request<'s>,
+    path: &'s mut Bindings,
+    emit: &'s mut Yield<'s, T, E>,
+}
+
+/// Opaque proof that this particular scope ran its search. The lifetime is
+/// invariant here and in `Scope` (through `emit`), so nested scopes cannot
+/// exchange their outcomes.
+#[must_use]
+pub struct Completed<'s, E>(Outcome<E>, PhantomData<&'s mut &'s ()>);
+
+impl<'s, T, E> Scope<'s, T, E> {
+    /// Run immediately, before the resources borrowed by `search` go away.
+    pub fn run(self, search: Search<'_, T, E>) -> Completed<'s, E> {
+        Completed((search.0)(self.request, self.path, self.emit), PhantomData)
+    }
+}
+
 struct Constrained<'a, T, E> {
     search: Search<'a, T, E>,
     pins: Bindings,
@@ -46,6 +67,26 @@ impl<'a, T: 'a, E: 'a> Search<'a, T, E> {
     /// A checked result at the current path, unlike a linking error.
     pub fn lift(value: Result<T, E>) -> Self {
         Self(Box::new(move |_, path, emit| emit(path, value)))
+    }
+
+    /// Prepare a local resource once when reached. Return [`Scope::run`] on
+    /// a search borrowing it, or on a `lift` or `invalid` if setup failed.
+    /// Choices use the enclosing receipt and budget. Only the search itself
+    /// may borrow the resource, not its yielded values or errors.
+    ///
+    /// ```compile_fail
+    /// use cq_schedule::symbolic::Search;
+    /// let _: Search<'static, &str, ()> = Search::scoped(|scope| {
+    ///     let local = String::from("temporary");
+    ///     scope.run(Search::pure(local.as_str()))
+    /// });
+    /// ```
+    pub fn scoped(
+        build: impl for<'s> FnOnce(Scope<'s, T, E>) -> Completed<'s, E> + 'a,
+    ) -> Self {
+        Self(Box::new(move |request, path, emit| {
+            build(Scope { request, path, emit }).0
+        }))
     }
 
     /// Run a prefix once per assignment, then explore its continuation

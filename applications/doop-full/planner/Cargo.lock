@@ -63,7 +63,6 @@ dependencies = [
 [[package]]
 name = "cq-cost-model"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=d15b7f76d9809c448a9367f0784f6d5693520349#d15b7f76d9809c448a9367f0784f6d5693520349"
 dependencies = [
  "cq-evidence",
  "cq-lang-cq",
@@ -224,7 +223,6 @@ dependencies = [
 [[package]]
 name = "cq-evidence"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=d15b7f76d9809c448a9367f0784f6d5693520349#d15b7f76d9809c448a9367f0784f6d5693520349"
 dependencies = [
  "num-bigint",
  "num-rational",
@@ -237,7 +235,6 @@ dependencies = [
 [[package]]
 name = "cq-lang-cq"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=d15b7f76d9809c448a9367f0784f6d5693520349#d15b7f76d9809c448a9367f0784f6d5693520349"
 dependencies = [
  "cq-stage",
  "cq-syntax",
@@ -323,7 +320,6 @@ dependencies = [
 [[package]]
 name = "cq-lang-gpu"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=d15b7f76d9809c448a9367f0784f6d5693520349#d15b7f76d9809c448a9367f0784f6d5693520349"
 dependencies = [
  "cq-lang-sequence",
  "cq-lang-structures",
@@ -337,7 +333,6 @@ dependencies = [
 [[package]]
 name = "cq-lang-ix"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=d15b7f76d9809c448a9367f0784f6d5693520349#d15b7f76d9809c448a9367f0784f6d5693520349"
 dependencies = [
  "cq-lang-ra",
  "cq-stage",
@@ -351,7 +346,6 @@ dependencies = [
 [[package]]
 name = "cq-lang-physical"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=d15b7f76d9809c448a9367f0784f6d5693520349#d15b7f76d9809c448a9367f0784f6d5693520349"
 dependencies = [
  "cq-stage",
  "cq-syntax",
@@ -364,7 +358,6 @@ dependencies = [
 [[package]]
 name = "cq-lang-ra"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=d15b7f76d9809c448a9367f0784f6d5693520349#d15b7f76d9809c448a9367f0784f6d5693520349"
 dependencies = [
  "cq-stage",
  "cq-syntax",
@@ -377,7 +370,6 @@ dependencies = [
 [[package]]
 name = "cq-lang-sequence"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=d15b7f76d9809c448a9367f0784f6d5693520349#d15b7f76d9809c448a9367f0784f6d5693520349"
 dependencies = [
  "cq-lang-structures",
  "cq-stage",
@@ -390,7 +382,6 @@ dependencies = [
 [[package]]
 name = "cq-lang-structures"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=d15b7f76d9809c448a9367f0784f6d5693520349#d15b7f76d9809c448a9367f0784f6d5693520349"
 dependencies = [
  "cq-lang-physical",
  "cq-stage",
@@ -404,7 +395,6 @@ dependencies = [
 [[package]]
 name = "cq-lang-vo"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=d15b7f76d9809c448a9367f0784f6d5693520349#d15b7f76d9809c448a9367f0784f6d5693520349"
 dependencies = [
  "cq-lang-cq",
  "cq-stage",
@@ -420,7 +410,6 @@ dependencies = [
 [[package]]
 name = "cq-order"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=d15b7f76d9809c448a9367f0784f6d5693520349#d15b7f76d9809c448a9367f0784f6d5693520349"
 dependencies = [
  "cq-evidence",
  "cq-lang-cq",
@@ -434,7 +423,6 @@ dependencies = [
 [[package]]
 name = "cq-pipeline"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=d15b7f76d9809c448a9367f0784f6d5693520349#d15b7f76d9809c448a9367f0784f6d5693520349"
 dependencies = [
  "cq-stage",
  "proc-macro2",
@@ -445,7 +433,6 @@ dependencies = [
 [[package]]
 name = "cq-planning"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=d15b7f76d9809c448a9367f0784f6d5693520349#d15b7f76d9809c448a9367f0784f6d5693520349"
 dependencies = [
  "cq-lang-cq",
  "cq-lang-ra",
@@ -459,7 +446,6 @@ dependencies = [
 [[package]]
 name = "cq-reduce"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=d15b7f76d9809c448a9367f0784f6d5693520349#d15b7f76d9809c448a9367f0784f6d5693520349"
 dependencies = [
  "cq-lang-vo",
  "proc-macro2",
@@ -469,7 +455,6 @@ dependencies = [
 [[package]]
 name = "cq-relational-lowering"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=d15b7f76d9809c448a9367f0784f6d5693520349#d15b7f76d9809c448a9367f0784f6d5693520349"
 dependencies = [
  "cq-lang-ra",
  "cq-lang-vo",
@@ -494,7 +479,6 @@ dependencies = [
 [[package]]
 name = "cq-stage"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=d15b7f76d9809c448a9367f0784f6d5693520349#d15b7f76d9809c448a9367f0784f6d5693520349"
 dependencies = [
  "cq-syntax",
  "proc-macro2",
@@ -505,7 +489,6 @@ dependencies = [
 [[package]]
 name = "cq-syntax"
 version = "0.1.0"
-source = "git+https://github.com/lian-project/mini-linq.git?rev=d15b7f76d9809c448a9367f0784f6d5693520349#d15b7f76d9809c448a9367f0784f6d5693520349"
 dependencies = [
  "cq-evidence",
  "proc-macro2",
@@ -741,3 +724,347 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
+[[patch.unused]]
+name = "bench-check"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "correspondence-performance-fixture"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-ext-aggregate"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-ext-correlated"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-ext-recursion"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-ext-support"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-ext-test-passes"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-extensions-conformance"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-gpu-examples"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-gpu-fuzz"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-gpu-runtime"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-gpu-sequence"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-gpu-sequence-core"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-gpu-sequence-macros"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-gpu-sequence-runtime"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-gpu-sequence-test-macros"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-gpu-tpch"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-index-policy"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-io-macros"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-join-filters"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-lang-trace"
+version = "0.0.0"
+
+[[patch.unused]]
+name = "cq-load"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-mac"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-physical-lowering"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-physical-realization"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-planners"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-planners-macros"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-planners-plan"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-planners-test-driver"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-print"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-ra-rewrites"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-represent"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-rewrite-passes"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-rewrite-test-driver"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-rewrites"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-sequence-conformance"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-sequence-lowering"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-sequence-plan"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-sequence-pull"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-sequence-rewrites"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-sequence-tasks"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-sequence-tasks-macros"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-staging"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-storage"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-storage-kani"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-structure-selection"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-testkit"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-word"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-workload-authored"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-workload-corpus"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-workload-e2e"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-workload-macros"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-workload-passes"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-workloads"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "cq-xtask"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "diverged-ra"
+version = "0.0.0"
+
+[[patch.unused]]
+name = "gpu-compress"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "gpu-compress-host"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "gpu-device-columns"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "gpu-device-columns-oracle"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "gpu-h05-compiled"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "gpu-h05-reference"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "gpu-index"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "gpu-relational-runtime"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "gpu-tiles"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "join-lab"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "mac-query-expansion"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "maccal"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "mccl"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "mini-linq"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "mini-linq-composition-example"
+version = "0.0.0"
+
+[[patch.unused]]
+name = "mini-linq-course"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "mini-linq-inspection-examples"
+version = "0.0.0"
+
+[[patch.unused]]
+name = "mini-linq-macros"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "mini-linq-paper-overview"
+version = "0.0.0"
+
+[[patch.unused]]
+name = "native-index-bench"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "own-dialect"
+version = "0.0.0"
+
+[[patch.unused]]
+name = "own-push"
+version = "0.0.0"
+
+[[patch.unused]]
+name = "physical-to-trace"
+version = "0.0.0"
+
+[[patch.unused]]
+name = "ra-theta"
+version = "0.0.0"
+
+[[patch.unused]]
+name = "stacked-ir"
+version = "0.0.0"
+
+[[patch.unused]]
+name = "stacked-ir-test-passes"
+version = "0.0.0"
+
+[[patch.unused]]
+name = "storage-cpu-bench"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "theta-passes"
+version = "0.0.0"
+
+[[patch.unused]]
+name = "trace-bridge"
+version = "0.0.0"
+
+[[patch.unused]]
+name = "trace-to-physical"
+version = "0.0.0"

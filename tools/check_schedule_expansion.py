@@ -304,8 +304,8 @@ fn main() {{
     print('Both application-selected physical orders returned the expected paths.')
 
 
-def joint_selection(work, outputs, compiler):
-    """Run the guide's actual graph and strategy, then replay each half independently."""
+def joint_selection(work, outputs, compiler, backend):
+    """Search export, rule and backend choices together, then check separate planning."""
     work.mkdir()
     guide = (ROOT / 'doc/pipeline.md').read_text().split('### Searching across export\n', 1)[1]
     graph, strategy = (s.split('\n```', 1)[0] for s in guide.split('```text\n')[1:3])
@@ -341,13 +341,14 @@ def joint_selection(work, outputs, compiler):
     def select(filename, *args):
         return json.loads(subprocess.check_output([*pipeline, '--out', filename, *args], cwd=work))
 
-    # Two assignments at each level after one pin. No per-export limit or
-    # partial winner can satisfy this test.
-    if 'more than 3 plans' not in reject(pipeline, *first, '--max-plans', '3'):
-        raise SystemExit('Joint plan limit did not cover both stages')
-    best = select('best.rs', *first, '--max-plans', '4')
+    # Two placements after one pin, two deliveries and two assembly graphs.
+    (work / 'strategy.dl').write_text(backend + strategy)
+    if 'more than 7 plans' not in reject(pipeline, *first, '--max-plans', '7'):
+        raise SystemExit('Joint plan limit did not cover all three stages')
+    best = select('best.rs', *first, '--max-plans', '8')
     choices = dict(best['bindings'])
-    if set(choices) != {left, right, 'delivery'} or choices[left] != 'materialize':
+    if (set(choices) != {left, right, 'delivery', 'assembly'}
+            or choices[left] != 'materialize' or choices['assembly'] != 'fused'):
         raise SystemExit(f'Missing cross-stage receipt: {choices}')
     saved = work / 'receipt.json'
     saved.write_text(json.dumps(best))
@@ -355,12 +356,13 @@ def joint_selection(work, outputs, compiler):
     if select('replay.rs', *replay) != best or (work / 'best.rs').read_bytes() != (work / 'replay.rs').read_bytes():
         raise SystemExit('Joint selection replay changed the pipeline or receipt')
     reject(pipeline, *replay, '--bind', f'{left}=inline')
-    reject(pipeline, *replay, '--max-plans', '4')
+    reject(pipeline, *replay, '--max-plans', '8')
     for key in ('input_hash', 'pipeline_hash'):
         saved.write_text(json.dumps(dict(best, **{key: 'other'})))
         reject(pipeline, *replay)
     # Force a non-default specialization. Independently replay the graph
     # into a stored input, then let cq-cost resolve the same rule schedule.
+    (work / 'strategy.dl').write_text(strategy)
     selected = select('partial.rs', *first, *second, '--max-plans', '2')
     identity = subprocess.check_output([*plans, *first, *second, '--out', 'plans.json'], cwd=work).decode().strip()
     if selected['input_hash'] != identity:
@@ -391,7 +393,7 @@ fn main() {{
     (work / 'build.dl').write_text(graph.replace('fork(l)', 'fork[routes = [0 => pipeline { stage = ::mini_linq::passes::stage(batch(32)); }];](l)'))
     if 'incumbent' not in reject(pipeline, *first, *second):
         raise SystemExit('Expected an explicit rejection of a non-replayable graph')
-    print('Joint graph and schedule: one budget and receipt, exact replay, identical separate pipeline, seven CPU rows.')
+    print('Export, rule and backend choices: one budget and receipt, exact replay, identical separate pipeline, seven CPU rows.')
 
 
 def target_selection(work, outputs, compiler):
@@ -537,6 +539,7 @@ fn main() {{
                                 cwd=work, capture_output=True)
         if not result.returncode or (work / 'bad.json').exists() or (work / 'bad.rs').exists():
             raise SystemExit(f'Invalid selection published an artifact: {flags}')
+        return result.stderr.decode()
 
     reject('--tuning', 'tuning.json')
     reject(*named, '--max-plans', '3')
@@ -571,15 +574,37 @@ fn main() {{
         strategy.write_text(invalid)
         reject(*named)
 
+    # The guide supplies just the backend. Keep the same rule pin and reference:
+    # the two equivalent graphs double the search, not the emitted program.
+    guide = (ROOT / 'doc/pipeline.md').read_text().split('### Backend choices in the CLI\n', 1)[1]
+    backend = guide.split('\n### ', 1)[0].split('```text\n', 1)[1].split('\n```', 1)[0] + '\n'
+    strategy.write_text(backend + SYMBOLIC)
+    search = (*named, '--bind', 'reach::right=stream')
+    if 'more than 3 plans' not in reject(*search, '--max-plans', '3'):
+        raise SystemExit('Backend choices did not count against the rule plan limit')
+    for arm, limit, pins in [('split', '2', ('--bind', 'assembly=split')), ('fused', '4', ())]:
+        result = formula(*search, *pins, '--max-plans', limit, '--save-selection', receipt)
+        bindings = [['assembly', arm], *saved['bindings']]
+        if json.loads(receipt.read_text()) != dict(saved, bindings=bindings):
+            raise SystemExit(f'Unexpected backend selection for {arm}')
+        if result['pipeline'] != selected['pipeline']:
+            raise SystemExit(f'{arm} assembly changed the selected pipeline')
+    replayed = formula(*replay_flags)
+    if replayed != result or expand(replayed, 'pull', 'push') != reference:
+        raise SystemExit('Backend replay changed the plan or expanded Rust')
+    for invalid in [saved['bindings'], [['assembly', 'unknown'], *saved['bindings']]]:
+        receipt.write_text(json.dumps(dict(saved, bindings=invalid)))
+        reject(*replay_flags)
+
     # Pretty-printing alone doesn't type-check, link or execute the macro output.
     subprocess.run([*command, '-o', work / 'replay'], cwd=ROOT, check=True)
     subprocess.run([work / 'replay'], cwd=work, check=True)
-    joint_selection(work / 'joint', outputs, compiler)
+    joint_selection(work / 'joint', outputs, compiler, backend)
     target_selection(work, outputs, compiler)
     nested(work, outputs, expected)
     specialization(work, outputs)
     filter_edges(work, outputs)
-    print(f'Identical numeric, direct, symbolic, editable and replayed expansions ({len(reference)} bytes); swapped plan differs; '
+    print(f'Identical numeric, direct, symbolic, editable and backend replay expansions ({len(reference)} bytes); swapped plan differs; '
           f'CPU closure returned {len(expected)} expected rows.')
 
 

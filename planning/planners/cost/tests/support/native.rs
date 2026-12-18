@@ -12,6 +12,7 @@ use cq_cost::{
 };
 use cq_cost_model::record::{ExportError, Result, Target};
 use cq_schedule::contract::Pass;
+use cq_schedule_graph::Backend;
 use std::rc::Rc;
 
 fn manual(env: &PlanningContext<'_, '_>, execution_model: ExecutionModel) -> Result<Resolved> {
@@ -87,18 +88,50 @@ fn a_custom_graph_must_implement_the_selected_delivery() {
 
 #[test]
 fn a_private_plan_and_packet_use_the_same_checked_compiler_boundary() {
+    use cq_cost::selection::{MacroPlanner, Mode, Pins};
+    use cq_schedule::{
+        contract::Optimization,
+        symbolic::{Expression, Search},
+    };
+    use std::cell::RefCell;
+
     struct Single(SerialPlans);
+    impl Single {
+        fn stream(&self) -> Option<usize> {
+            let (&variant, plan) = self.0.first_key_value().unwrap();
+            (plan.execution_model == ExecutionModel::Push).then_some(variant)
+        }
+    }
+    enum Routes {
+        Inline(Option<usize>),
+        Table(Vec<usize>),
+    }
+    impl Routes {
+        fn streams(&self) -> &[usize] {
+            match self {
+                Self::Inline(route) => route.as_slice(),
+                Self::Table(routes) => routes,
+            }
+        }
+    }
     struct Packet {
-        stream: Option<usize>,
+        routes: Routes,
         retained: Option<Rc<Single>>,
     }
+    thread_local! {
+        static EMITTED: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+    }
+    let emitted = || EMITTED.with_borrow_mut(std::mem::take);
     struct Application;
 
     impl Provider for Application {
-        type Plan = Single;
-        type Program = Packet;
-        const TARGET: Target = Target::Cpu;
-        const GRAPH: &'static str = "fn(x) { p <- packet(x); return p; }";
+
+        fn check_input(input: &cq_cost_model::record::PlannerInput) -> Result<()> {
+            Serial::check_input(input)
+        }
+        fn check_incumbent(record: formula::native::Incumbent<'_>) -> Result<()> {
+            Serial::check_incumbent(record)
+        }
         const ENTRY: &'static str = "generate";
 
         fn select(env: &PlanningContext<'_, '_>) -> Result<Single> {
@@ -116,9 +149,20 @@ fn a_private_plan_and_packet_use_the_same_checked_compiler_boundary() {
             Serial::validate(env, &selected.0)
         }
 
+    }
+
+    impl Backend for Application {
+        type Error = ExportError;
+        type Context<'a> = LoweringContext<'a>;
+        type Plan = Single;
+        type Program = Packet;
+        type Goal = TargetContext;
+        type Output = CodegenPlan;
+        const GOAL: TargetContext = Serial::GOAL;
+        const GRAPH: &'static str = "fn(x) { p <- packet(x); return p; }";
+
         fn check(packet: &Packet, selected: &Single) -> Result<()> {
-            let (&variant, plan) = selected.0.first_key_value().unwrap();
-            if packet.stream != (plan.execution_model == ExecutionModel::Push).then_some(variant) {
+            if packet.routes.streams() != selected.stream().as_slice() {
                 return Err(ExportError("wrong application route".into()));
             }
             Ok(())
@@ -129,13 +173,12 @@ fn a_private_plan_and_packet_use_the_same_checked_compiler_boundary() {
             selected: Single,
             packet: Packet,
         ) -> Result<CodegenPlan> {
-            Serial::emit(
-                env,
-                selected.0,
-                SerialProgram {
-                    push: packet.stream.into_iter().collect(),
-                },
-            )
+            let (encoding, push) = match packet.routes {
+                Routes::Inline(route) => ("inline", route.into_iter().collect()),
+                Routes::Table(routes) => ("table", routes),
+            };
+            EMITTED.with_borrow_mut(|calls| calls.push(encoding));
+            Serial::emit(env, selected.0, SerialProgram { push })
         }
     }
 
@@ -161,12 +204,12 @@ fn a_private_plan_and_packet_use_the_same_checked_compiler_boundary() {
                             |_, selected| Ok(*selected.0.first_key_value().unwrap().0),
                             move |selected, variant| {
                                 Ok(Packet {
-                                    stream: Some(*variant),
+                                    routes: Routes::Inline(Some(*variant)),
                                     retained: retain.then_some(selected),
                                 })
                             },
                             |_, variant, packet| {
-                                if packet.stream != Some(*variant)
+                                if packet.routes.streams() != [*variant]
                                     || packet
                                         .retained
                                         .as_ref()
@@ -210,8 +253,6 @@ fn a_private_plan_and_packet_use_the_same_checked_compiler_boundary() {
 
     // The same private graph and vocabulary must work after a dependent
     // prefix, not just when an export is known at link time.
-    use cq_cost::selection::{MacroPlanner, Mode};
-    use cq_schedule::symbolic::Search;
     let (compiler, manual) =
         parse_with(register::<Application>(), "backend(push);", &rules, &operations).unwrap();
     let planner = MacroPlanner {
@@ -223,10 +264,106 @@ fn a_private_plan_and_packet_use_the_same_checked_compiler_boundary() {
     assert_eq!(joint.pipeline, result.pipeline);
     assert_eq!(joint.serial[&0].basis, "single-route compiler");
     let replay = planner.plan_exports(
-        Search::pure(input), planner.library.strategy("backend(push);").unwrap(),
+        Search::pure(input.clone()), planner.library.strategy("backend(push);").unwrap(),
         Default::default(), Mode::Replay(receipt),
     ).unwrap().0;
     assert_eq!(joint.pipeline, replay.pipeline);
+    assert_eq!(emitted(), ["inline"; 3]);
+
+    // Only a solved push route admits a dispatch table. A pull route
+    // contributes one packet and no encoding site to the receipt.
+    operations
+        .optimization::<Rc<Single>, Packet, TargetContext>("encode", |_, args| {
+            syn::parse2::<syn::parse::Nothing>(args)?;
+            Ok(Optimization::checked(
+                |_, selected: &Rc<Single>| Ok(selected.stream()),
+                |_, _, stream| {
+                    if stream.is_none() {
+                        return Search::pure(false);
+                    }
+                    Expression::choose(
+                        "encoding".into(),
+                        vec![
+                            ("inline".into(), Expression::generate(|| Ok(false))),
+                            ("table".into(), Expression::generate(|| Ok(true))),
+                        ],
+                    )
+                    .unwrap()
+                    .into()
+                },
+                |_, &stream, &table| {
+                    if table && stream.is_none() {
+                        return Err(ExportError("empty dispatch table".into()));
+                    }
+                    Ok(stream)
+                },
+                |table, &stream| {
+                    let routes = if table {
+                        Routes::Table(stream.into_iter().collect())
+                    } else {
+                        Routes::Inline(stream)
+                    };
+                    Ok(Packet { routes, retained: None })
+                },
+                |_, _, stream, packet| {
+                    if packet.routes.streams() != stream.as_slice() {
+                        return Err(ExportError("lost dispatch route".into()));
+                    }
+                    Ok(())
+                },
+            ))
+        })
+        .unwrap();
+    let source = "
+        generate {
+            assembly <- {adaptive, streaming};
+            match assembly {
+                adaptive => { fn(x) { p <- encode(x); return p; } }
+                streaming => { fn(x) { p <- packet(x); return p; } }
+            }
+        }
+        delivery <- {push, pull};
+        match delivery {
+            push => { backend(push); }
+            pull => { backend(pull); }
+        }
+    ";
+    let (compiler, manual) =
+        parse_with(register::<Application>(), source, &planner.library, &operations).unwrap();
+    let planner = MacroPlanner { compiler, ..planner };
+    let manual = manual.reusable();
+    let run = |pin: Option<&str>, mode| {
+        let mut pins = Pins::default();
+        if let Some(pin) = pin {
+            pins.bind(pin).unwrap();
+        }
+        planner.plan_exports(Search::pure(input.clone()), manual(), pins, mode)
+    };
+
+    // The streaming-only pass produces a locally owned but incorrect
+    // packet for pull. Earlier valid candidates must not hide that error.
+    let invalid = run(None, Mode::Search { limit: 5 }).err().unwrap();
+    assert!(invalid.to_string().contains("wrong application route"));
+    let adaptive = Some("assembly=adaptive");
+    let limited = run(adaptive, Mode::Search { limit: 2 }).err().unwrap();
+    assert!(limited.to_string().contains("more than 2 plans"));
+    assert!(emitted().is_empty());
+    run(adaptive, Mode::Search { limit: 3 }).unwrap();
+    assert_eq!(emitted().len(), 1);
+
+    // A pin on the dependent site alone selects the sole matching path.
+    // Both packets emit the same pipeline, so observe the actual encoding
+    // consumed on replay, not just the residual hash.
+    let (table, receipt) = run(Some("encoding=table"), Mode::Search { limit: 1 }).unwrap();
+    assert_eq!(table.pipeline, result.pipeline);
+    assert_eq!(emitted(), ["table"]);
+    assert_eq!(
+        serde_json::to_value(&receipt).unwrap()["bindings"],
+        serde_json::json!([["assembly", "adaptive"], ["delivery", "push"], ["encoding", "table"]])
+    );
+    let (replay, _) = run(None, Mode::Replay(receipt)).unwrap();
+    assert_eq!(replay.pipeline, table.pipeline);
+    assert_eq!(emitted(), ["table"]);
 }
 
 #[test]
@@ -240,10 +377,7 @@ fn resolved_plans_cannot_cross_exports_or_constraint_sets() {
     pins.restrict(
         &input,
         |_| true,
-        RuleConstraints {
-            execution_model: Some(ExecutionModel::Pull),
-            ..Default::default()
-        },
+        RuleConstraints::one::<QueryExecution>(ExecutionModel::Pull),
     )
     .unwrap();
     let free = PlanConstraints::default();

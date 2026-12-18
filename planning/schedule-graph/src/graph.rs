@@ -1,7 +1,7 @@
 //! A graph is a topologically ordered sequence of typed bindings. Only
 //! registration can pair a signature with its executor. Text cannot forge
 //! slot indices, type identities, or an implementation of a check.
-use super::{Definition, Host, Library, Names, Parameters, cases, error, parameters, qualified};
+use super::{Backend, CheckedProgram, Definition, Host, Library, Names, Parameters, cases, error, parameters, qualified};
 use cq_schedule::{
     contract::{Observation, Optimization, Pass},
     symbolic::{Expression, Search},
@@ -527,6 +527,28 @@ impl<H: Host> Library<H> {
         let choices =
             (|p: ParseStream| self.alternatives::<A, B, S>(p, 0, false, &[])).parse_str(source)?;
         Ok(choices.then(move |graph| graph.standalone(&goal)?.run(input()?)))
+    }
+
+    /// Link once, then extend each validated plan with its own packet
+    /// alternatives. Bind this continuation into the upstream search before
+    /// applying pins, a budget or a price. Validation is per reached packet;
+    /// only the selected [`CheckedProgram`] should be emitted.
+    pub fn search_backend<B: Backend<Error = H::Error>>(
+        &self,
+        source: &str,
+    ) -> Result<impl Fn(Rc<B::Plan>) -> Search<'static, CheckedProgram<B>, H::Error> + use<B, H>, H::Error> {
+        let choices = (|p: ParseStream| {
+            self.alternatives::<Rc<B::Plan>, B::Program, B::Goal>(p, 0, true, &[])
+        })
+        .parse_str(source)?
+        .reusable();
+        Ok(move |plan: Rc<B::Plan>| {
+            // Every top-level arm needs the same input. Graph-internal
+            // optimizations may replace its representation without cloning it.
+            let input = Rc::clone(&plan);
+            search_graphs(choices(), B::GOAL, move || Ok(Rc::clone(&input)))
+                .then(move |packet| CheckedProgram::<B>::new(Rc::clone(&plan), packet))
+        })
     }
 
     /// Link all graph arms statically. A reached optimization discovers

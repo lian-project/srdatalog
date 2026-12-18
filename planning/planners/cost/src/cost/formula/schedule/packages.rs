@@ -1,6 +1,12 @@
 //! Independently linkable vocabularies for the existing planner and targets.
 //! The spelling of a word is not the name of a serialized tuning field.
-use super::super::{ExecutionModel, ExpansionPolicy, HostRates, PlanConstraints, Price, Recursion};
+use super::super::{
+    ExecutionModel, ExpansionPolicy, GpuRulePlan, HostRates, ParallelPlan, PhysicalPlan,
+    PlanConstraints, Price, Recursion, native::SerialPlans,
+};
+use super::{Names, RuleProperty, Target};
+use proc_macro2::TokenStream;
+use std::{collections::BTreeMap, fmt};
 pub use super::relations::JoinOrder;
 use super::{
     CodegenPlan, Domain, Library, Origin, PlannerInput, Request, Requests, Result, Statement,
@@ -61,22 +67,137 @@ coordinate!(InputHash, (), String, |r, (), value| r.input_hash =
 coordinate!(ExecutionCosts, (), HostRates, |r, (), value| r.host_rates =
     Some(value));
 
+impl ExecutionModel {
+    fn name(self) -> &'static str {
+        match self { Self::Pull => "pull", Self::Push => "push" }
+    }
+}
+
+impl fmt::Display for ExecutionModel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+impl fmt::Display for Price {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "price({}, {})", self.startup, self.per_work)
+    }
+}
+
+impl fmt::Display for HostRates {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} => {}, {} => {}", ExecutionModel::Pull, self.pull, ExecutionModel::Push, self.push)
+    }
+}
+
+impl fmt::Display for ExpansionPolicy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Private => f.write_str("private"),
+            Self::Shared => f.write_str("shared"),
+            Self::ResumePasses(n) => write!(f, "resume_passes({n})"),
+        }
+    }
+}
+
+fn integer(names: Names<'_>, args: TokenStream) -> Result<usize> {
+    match syn::parse2::<LitInt>(args.clone()) {
+        Ok(n) => Ok(n.base10_parse()?),
+        Err(_) => names.evaluate(args),
+    }
+}
+
+fn boolean(names: Names<'_>, args: TokenStream) -> Result<bool> {
+    match syn::parse2::<LitBool>(args.clone()) {
+        Ok(b) => Ok(b.value),
+        Err(_) => names.evaluate(args),
+    }
+}
+
+// Native packages keep the same decision tables before and after emission.
+trait Rows: Sized {
+    type Row;
+    const TARGET: Target;
+    fn output(plan: &CodegenPlan) -> Option<&Self>;
+    fn report(plan: &PhysicalPlan) -> Option<&Self>;
+    fn row(&self, id: usize) -> Option<&Self::Row>;
+}
+
+impl Rows for SerialPlans {
+    type Row = super::super::SerialPlan;
+    const TARGET: Target = Target::Cpu;
+    fn output(plan: &CodegenPlan) -> Option<&Self> { Some(&plan.serial) }
+    fn report(plan: &PhysicalPlan) -> Option<&Self> { Some(&plan.serial) }
+    fn row(&self, id: usize) -> Option<&Self::Row> { self.get(&id) }
+}
+
+impl Rows for ParallelPlan {
+    type Row = super::super::Scan;
+    const TARGET: Target = Target::CpuPar;
+    fn output(plan: &CodegenPlan) -> Option<&Self> { plan.parallel.as_ref() }
+    fn report(plan: &PhysicalPlan) -> Option<&Self> { plan.parallel.as_ref() }
+    fn row(&self, id: usize) -> Option<&Self::Row> { self.variants.get(&id) }
+}
+
+type DeviceRules = BTreeMap<usize, GpuRulePlan>;
+impl Rows for DeviceRules {
+    type Row = GpuRulePlan;
+    const TARGET: Target = Target::Gpu;
+    fn output(plan: &CodegenPlan) -> Option<&Self> { Some(&plan.scheduling) }
+    fn report(plan: &PhysicalPlan) -> Option<&Self> { Some(&plan.scheduling) }
+    fn row(&self, id: usize) -> Option<&Self::Row> { self.get(&id) }
+}
+
 macro_rules! variant {
-    ($name:ident, $value:ty, $field:ident) => {
-        coordinate!($name, usize, $value, |r, id, value| {
-            r.variants.entry(id).or_default().$field = Some(value)
-        });
+    ($name:ident, $plan:ty, $field:ident, $wire:literal, $ty:ty, $parse:path
+        $(, |$origin:ident, $value:ident| $check:block)?) => {
+        pub enum $name {}
+        impl RuleProperty for $name {
+            type Value = $ty;
+            type Plan = $plan;
+            const NAME: &'static str = stringify!($field);
+            const FIELD: &'static str = $wire;
+            fn parse(names: Names<'_>, args: TokenStream) -> Result<$ty> {
+                $parse(names, args)
+            }
+            fn validate(target: Target, _origin: &Origin, _value: &$ty) -> Result<()> {
+                if target != <$plan>::TARGET {
+                    return Err(super::error(format!("{} does not apply to this target", Self::NAME)));
+                }
+                $(let ($origin, $value) = (_origin, _value); $check)?
+                Ok(())
+            }
+            fn output(plan: &CodegenPlan) -> Option<&Self::Plan> { <$plan>::output(plan) }
+            fn selected(plan: &Self::Plan, variant: usize) -> Option<$ty> {
+                plan.row(variant).map(|r| r.$field)
+            }
+            fn reported(plan: &PhysicalPlan, variant: usize) -> Result<Option<$ty>> {
+                Ok(<$plan>::report(plan).and_then(|p| Self::selected(p, variant)))
+            }
+        }
     };
 }
-variant!(QueryExecution, ExecutionModel, execution_model);
-variant!(GrainSize, usize, grain_size);
-variant!(ChunksPerWorker, usize, chunks_per_worker);
-variant!(SequentialThreshold, usize, sequential_threshold);
-variant!(ExpansionPool, ExpansionPolicy, expansion_pool);
-variant!(SplitLevels, bool, split_levels);
-variant!(FactorRoot, bool, factor_root);
-variant!(DistributeRoots, bool, distribute_roots);
-variant!(ReservePreviousOutput, bool, reserve_previous_output);
+
+variant!(QueryExecution, SerialPlans, execution_model, "delivery", ExecutionModel, Names::evaluate);
+variant!(GrainSize, ParallelPlan, grain_size, "grain", usize, integer);
+variant!(ChunksPerWorker, ParallelPlan, chunks_per_worker, "chunks", usize, integer);
+variant!(SequentialThreshold, ParallelPlan, sequential_threshold, "inline_below", usize, integer);
+variant!(ExpansionPool, DeviceRules, expansion_pool, "pool", ExpansionPolicy, Names::evaluate,
+    |_origin, value| {
+        if matches!(value, ExpansionPolicy::ResumePasses(0 | 1)) {
+            return Err(super::error("a frontier needs at least two passes"));
+        }
+    });
+variant!(SplitLevels, DeviceRules, split_levels, "split", bool, boolean);
+variant!(FactorRoot, DeviceRules, factor_root, "factor", bool, boolean);
+variant!(DistributeRoots, DeviceRules, distribute_roots, "spread", bool, boolean);
+variant!(ReservePreviousOutput, DeviceRules, reserve_previous_output, "reserve_previous", bool, boolean,
+    |origin, value| {
+        if *value && matches!(origin, Origin::Rule { seed: true, .. }) {
+            return Err(super::error("seed has no previous publication"));
+        }
+    });
 
 pub fn core() -> Result<Library> {
     let mut lib = Library::default();
@@ -122,65 +243,30 @@ pub fn serial() -> Result<Library> {
         crate::cost::advice::recorded,
         |_, program, hole| ExecutionModel::recorded(program, hole.id),
     );
-    lib.constant("pull", ExecutionModel::Pull)?;
-    lib.constant("push", ExecutionModel::Push)?;
-    lib.define("execution_costs", |names, args| {
-        let rates = (|p: ParseStream| {
-            let rate = || -> syn::Result<_> {
-                let model = *names.resolve::<ExecutionModel>(p)?;
-                let values;
-                syn::parenthesized!(values in p);
-                let startup = values.parse::<LitInt>()?.base10_parse()?;
-                values.parse::<Token![,]>()?;
-                let per_work = values.parse::<LitInt>()?.base10_parse()?;
-                if !values.is_empty() {
-                    return Err(values.error("expected startup and per-work costs"));
-                }
-                Ok((model, Price { startup, per_work }))
-            };
-            let a = rate()?;
+    for model in [ExecutionModel::Pull, ExecutionModel::Push] {
+        lib.constant(model.name(), model)?;
+    }
+    lib.constructor("price", |_, args| {
+        Ok((|p: ParseStream| {
+            let startup = p.parse::<LitInt>()?.base10_parse()?;
             p.parse::<Token![,]>()?;
-            let b = rate()?;
-            match (a, b) {
-                ((ExecutionModel::Pull, pull), (ExecutionModel::Push, push))
-                | ((ExecutionModel::Push, push), (ExecutionModel::Pull, pull)) => {
-                    Ok(HostRates { pull, push })
-                }
-                _ => Err(p.error("expected costs for both execution models")),
-            }
-        })
-        .parse2(args)?;
-        Ok(Statement::global::<ExecutionCosts>((), rates))
+            let per_work = p.parse::<LitInt>()?.base10_parse()?;
+            Ok(Price { startup, per_work })
+        }).parse2(args)?)
     })?;
-    lib.property(
-        "execution_model",
-        Some(|names, args| {
-            Ok(Statement::constrain::<QueryExecution>(
-                *names.value::<ExecutionModel>(args)?,
-            ))
-        }),
-        original,
-    )?;
+    lib.define("execution_costs", |names, args| {
+        let [pull, push] = names.table(args, [ExecutionModel::Pull, ExecutionModel::Push])?;
+        Ok(Statement::global::<ExecutionCosts>((), HostRates { pull, push }))
+    })?;
+    lib.rule_property::<QueryExecution>(Some(original))?;
     Ok(lib)
 }
 
 pub fn parallel() -> Result<Library> {
     let mut lib = Library::default();
-    lib.define("grain_size", |_, args| {
-        Ok(Statement::constrain::<GrainSize>(
-            syn::parse2::<LitInt>(args)?.base10_parse()?,
-        ))
-    })?;
-    lib.define("sequential_threshold", |_, args| {
-        Ok(Statement::constrain::<SequentialThreshold>(
-            syn::parse2::<LitInt>(args)?.base10_parse()?,
-        ))
-    })?;
-    lib.define("chunks_per_worker", |_, args| {
-        Ok(Statement::constrain::<ChunksPerWorker>(
-            syn::parse2::<LitInt>(args)?.base10_parse()?,
-        ))
-    })?;
+    lib.rule_property::<GrainSize>(None)?;
+    lib.rule_property::<SequentialThreshold>(None)?;
+    lib.rule_property::<ChunksPerWorker>(None)?;
     Ok(lib)
 }
 
@@ -203,7 +289,7 @@ pub fn device() -> Result<Library> {
     lib.constant("sweep", Recursion::Sweep)?;
     lib.constant("rounds", Recursion::Rounds)?;
     lib.define("recursion", |names, args| {
-        let sweep = match names.value::<Recursion>(args)? {
+        let sweep = match names.evaluate::<Recursion>(args)? {
             Recursion::Sweep => true,
             Recursion::Rounds => false,
             Recursion::Adaptive | Recursion::CycleMembers => {
@@ -216,35 +302,13 @@ pub fn device() -> Result<Library> {
     })?;
     lib.constant("shared", ExpansionPolicy::Shared)?;
     lib.constant("private", ExpansionPolicy::Private)?;
-    lib.define("expansion_pool", |names, args| {
-        Ok(Statement::constrain::<ExpansionPool>(
-            *names.value::<ExpansionPolicy>(args)?,
-        ))
+    lib.constructor("resume_passes", |_, args| {
+        Ok(ExpansionPolicy::ResumePasses(syn::parse2::<LitInt>(args)?.base10_parse()?))
     })?;
-    lib.define("resume_passes", |_, args| {
-        Ok(Statement::constrain::<ExpansionPool>(
-            ExpansionPolicy::ResumePasses(syn::parse2::<LitInt>(args)?.base10_parse()?),
-        ))
-    })?;
-    lib.define("split_levels", |_, args| {
-        Ok(Statement::constrain::<SplitLevels>(
-            syn::parse2::<LitBool>(args)?.value,
-        ))
-    })?;
-    lib.define("factor_root", |_, args| {
-        Ok(Statement::constrain::<FactorRoot>(
-            syn::parse2::<LitBool>(args)?.value,
-        ))
-    })?;
-    lib.define("distribute_roots", |_, args| {
-        Ok(Statement::constrain::<DistributeRoots>(
-            syn::parse2::<LitBool>(args)?.value,
-        ))
-    })?;
-    lib.define("reserve_previous_output", |_, args| {
-        Ok(Statement::constrain::<ReservePreviousOutput>(
-            syn::parse2::<LitBool>(args)?.value,
-        ))
-    })?;
+    lib.rule_property::<ExpansionPool>(None)?;
+    lib.rule_property::<SplitLevels>(None)?;
+    lib.rule_property::<FactorRoot>(None)?;
+    lib.rule_property::<DistributeRoots>(None)?;
+    lib.rule_property::<ReservePreviousOutput>(None)?;
     Ok(lib)
 }

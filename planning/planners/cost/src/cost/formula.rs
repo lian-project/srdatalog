@@ -1,7 +1,7 @@
 //! Offline residualization. The model supplies facts and checked winners;
 //! only a trusted Rust composition supplies invocations. No extension registry,
 //! file access or cost calculation is needed during expansion.
-use super::{error, round, solve};
+use super::{Problem, Solver, error, round};
 use cq_cost_model::{
     AdviceReport, Proposals, Space,
     estimate::Profile,
@@ -16,15 +16,16 @@ use serde::Serialize;
 use std::{collections::BTreeMap, rc::Rc};
 
 pub mod device;
-mod emit;
+pub mod emit;
 pub mod native;
 pub mod feedback;
-mod parallel;
+pub mod parallel;
 pub mod schedule;
-mod tuning;
+pub mod tuning;
 pub use device::{MergePolicy, Recursion, GpuRulePlan};
 pub use parallel::{ParallelPlan, ParallelScan, Scan, ScanSettings, check_certificate};
-pub use tuning::{ExecutionModel, HostRates, ExpansionPolicy, Price, SerialPlan, PlanConstraints, RuleConstraints};
+pub use tuning::{ExecutionModel, HostRates, ExpansionPolicy, Price, SerialPlan, PlanConstraints};
+pub use schedule::RuleConstraints;
 
 #[derive(Serialize)]
 pub struct PhysicalPlan {
@@ -200,7 +201,7 @@ impl PlanningContext<'_, '_> {
         self.inputs.request()
     }
 
-    fn constraints(&self) -> &PlanConstraints {
+    pub fn constraints(&self) -> &PlanConstraints {
         self.inputs.constraints()
     }
 
@@ -230,11 +231,11 @@ impl PlanningContext<'_, '_> {
 
     /// A trusted provider may use a private decision type. Only the selector
     /// receives the planning environment; the lowerer consumes its result.
-    pub fn compose<A>(
+    pub fn compose<A, O>(
         &self,
         select: impl FnOnce(&Self) -> Result<A>,
-        lower: impl FnOnce(&LoweringContext<'_>, A) -> Result<CodegenPlan>,
-    ) -> Result<CodegenPlan> {
+        lower: impl FnOnce(&LoweringContext<'_>, A) -> Result<O>,
+    ) -> Result<O> {
         lower(&self.lowering(), select(self)?)
     }
 
@@ -299,7 +300,17 @@ pub fn with_solution<A>(
     tuning: &PlanConstraints,
     lower: impl FnOnce(&PlanningContext<'_, '_>) -> Result<A>,
 ) -> Result<(AdviceReport, A)> {
-    solve_with(input, evidence, profile, space, Inputs::Single(tuning), lower)
+    let (solution, output) = solve_with(input, evidence, profile, space, Inputs::Single(tuning), lower)?;
+    Ok((solution.report, output))
+}
+
+// Keep exactly the solved witness needed for deferred emission. No model,
+// cost proposals, re-solving, or copy of either Round crosses this boundary.
+struct Solution {
+    report: AdviceReport,
+    recorded: Rc<round::Program>,
+    compiled: super::advice::Compiled,
+    identity: Rc<()>,
 }
 
 fn solve_with<A>(
@@ -309,7 +320,19 @@ fn solve_with<A>(
     space: Space,
     inputs: Inputs<'_>,
     lower: impl FnOnce(&PlanningContext<'_, '_>) -> Result<A>,
-) -> Result<(AdviceReport, A)> {
+) -> Result<(Solution, A)> {
+    let problem = problem(input, evidence, profile, space, &inputs)?;
+    let policy = inputs.request::<schedule::OrderSearch>().and_then(|search| search.policy());
+    lower_solution(&problem.prepare(&mut None)?, inputs, policy, lower)
+}
+
+fn problem<'a>(
+    input: &'a PlannerInput,
+    evidence: &'a DatasetEvidence,
+    profile: Option<&'a Profile>,
+    space: Space,
+    inputs: &'a Inputs<'_>,
+) -> Result<Problem<'a>> {
     if !matches!(
         input.checked_ir,
         CheckedIr::Datalog {
@@ -329,31 +352,36 @@ fn solve_with<A>(
         Target::Cpu => "cpu",
         Target::CpuPar => "cpu-par",
     };
-    solve(
-        input,
-        evidence,
-        target,
-        space,
-        profile,
-        &inputs.constraints().validate(input)?,
-        inputs.request::<schedule::OrderSearch>().and_then(|search| search.policy()),
-        |report, proposals, recorded, compiled| {
-            let (Some(recorded), Some((orders, planned))) = (recorded, compiled) else {
-                return Err(error("missing production Datalog compilation"));
-            };
-            let artifact = lower(&PlanningContext {
-                input,
-                report: &report,
-                proposals,
-                recorded,
-                planned,
-                orders,
-                inputs,
-                solution: Rc::new(()),
-            })?;
-            Ok((report, artifact))
-        },
-    )
+    Ok(Problem {
+        input, evidence, target, space, profile,
+        requirements: inputs.constraints().validate(input)?,
+    })
+}
+
+fn lower_solution<A>(
+    solver: &Solver<'_>,
+    inputs: Inputs<'_>,
+    policy: Option<&dyn schedule::OrderPolicy>,
+    lower: impl FnOnce(&PlanningContext<'_, '_>) -> Result<A>,
+) -> Result<(Solution, A)> {
+    solver.solve(policy, |report, proposals, recorded, compiled| {
+        let (Some(recorded), Some(compiled)) = (recorded, compiled) else {
+            return Err(error("missing production Datalog compilation"));
+        };
+        let env = PlanningContext {
+            input: solver.problem.input,
+            report: &report,
+            proposals,
+            recorded,
+            planned: &compiled.1,
+            orders: &compiled.0,
+            inputs,
+            solution: Rc::new(()),
+        };
+        let artifact = lower(&env)?;
+        let identity = env.solution;
+        Ok((Solution { report, recorded: Rc::clone(recorded), compiled, identity }, artifact))
+    })
 }
 
 pub fn plan(

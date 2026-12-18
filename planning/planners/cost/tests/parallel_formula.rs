@@ -15,6 +15,9 @@ use cq_schedule::symbolic::Search;
 use quote::quote;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[path = "support/fused.rs"]
+mod fused;
+
 fn input(phase: Option<u64>) -> (String, PlannerInput, DatasetEvidence) {
     fixture(phase, quote!(relation Out(x:i64);), quote! {
         output Out;
@@ -341,6 +344,12 @@ fn invalid_offers_are_rejected_even_without_a_price_or_with_a_pin() {
 
 #[test]
 fn scan_choice_tracks_target_cost_and_one_manual_pin_survives_replay() {
+    use formula::native::{Parallel, ParallelProgram};
+    let replacement = fused::compiler::<Parallel>(|plan| ParallelProgram {
+        budgets: plan.variants.iter().map(|(&variant, scan)| partition::ChunkBudget {
+            variant, per_worker: scan.chunks_per_worker,
+        }).collect(),
+    }).unwrap();
     for phase in [None, Some(1), Some(1000)] {
         let (plain, input, evidence) = input(phase);
         let plan = formula::plan(&input, &evidence, None, Default::default()).unwrap();
@@ -365,7 +374,10 @@ fn scan_choice_tracks_target_cost_and_one_manual_pin_survives_replay() {
         }
         let tune = |id, grain_size, chunks_per_worker| {
             let mut pins = formula::PlanConstraints { input_hash: Some(input.input_hash.clone()), ..Default::default() };
-            pins.variants.insert(id, formula::RuleConstraints { grain_size, chunks_per_worker, ..Default::default() });
+            use formula::schedule::packages::{ChunksPerWorker, GrainSize};
+            let fields = pins.variants.entry(id).or_default();
+            if let Some(n) = grain_size { fields.insert::<GrainSize>(n)?; }
+            if let Some(n) = chunks_per_worker { fields.insert::<ChunksPerWorker>(n)?; }
             formula::plan_constrained(&input, &evidence, None, Default::default(), &pins, |env| env.standard())
         };
         assert!(tune(2, Some(8), None).is_err());
@@ -374,10 +386,21 @@ fn scan_choice_tracks_target_cost_and_one_manual_pin_survives_replay() {
         assert!(tune(0, None, Some(0)).is_err());
         let tuned = tune(0, Some(8), Some(3)).unwrap();
         let lib = formula::schedule::Library::standard().unwrap();
-        let scheduled = lib.compile(&input, "rule(Small) { grain_size(8); chunks_per_worker(3); }").unwrap()
-            .plan(&input, &evidence, None, Default::default()).unwrap();
+        let policy = lib.compile(&input, "rule(Small) { grain_size(8); chunks_per_worker(3); }").unwrap();
+        let scheduled = policy.plan(&input, &evidence, None, Default::default()).unwrap();
+        let fused = policy.plan_with(&input, &evidence, None, Default::default(),
+            |env| replacement.compose(env)).unwrap();
+        assert_eq!(fused.pipeline, scheduled.pipeline);
         assert_eq!(scheduled.pipeline, tuned.pipeline);
         assert_eq!(scheduled.pipeline_hash, tuned.pipeline_hash);
+        let mut custom = formula::schedule::Library::standard().unwrap();
+        custom.constant("workers", 3usize).unwrap();
+        custom.constructor("twice", |names, args| Ok(names.evaluate::<usize>(args)? * 2)).unwrap();
+        custom.constant("four", 4usize).unwrap();
+        let expr = "rule(Small) { grain_size(twice(four)); chunks_per_worker(workers); }";
+        let composed = custom.compile(&input, expr).unwrap()
+            .plan(&input, &evidence, None, Default::default()).unwrap();
+        assert_eq!(composed.pipeline, tuned.pipeline);
         assert!(lib.compile(&input, "rule(Small) { chunks_per_worker(2); chunks_per_worker(3); }").is_err());
         let saved = formula::native::schedule(&input, &scheduled).unwrap();
         let (compiler, strategy) = formula::native::parse(input.configuration.target, &saved).unwrap();

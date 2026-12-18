@@ -11,11 +11,11 @@ use cq_schedule::{
     contract::Pass,
     policy::Residualize,
     replay,
-    symbolic::{Bindings, Expression},
+    symbolic::{Bindings, Expression, Search},
 };
 use proc_macro2::TokenStream;
 use std::{
-    any::{Any, TypeId},
+    any::{Any, TypeId, type_name},
     rc::Rc,
 };
 use syn::{
@@ -29,6 +29,8 @@ mod domain;
 pub use domain::{Decisions, Domain, Request, Requests};
 mod orders;
 pub mod packages;
+mod property;
+pub use property::{RuleConstraints, RuleProperty};
 pub use orders::OrderPolicy;
 pub(super) use orders::OrderSearch;
 mod relations;
@@ -40,9 +42,8 @@ pub type Program = Derivation<Statement>;
 /// the inference rules run, not encoded as Datalog operations.
 pub type Strategy = Expression<'static, Program, ExportError>;
 type Predicate = dyn Fn(&Rules<'_>, &Origin) -> Result<bool>;
-type Edit = dyn Fn(&PlanningContext<'_, '_>, &mut CodegenPlan) -> Result<()>;
 type Constraint = dyn Fn(&Rules<'_>, &Scope, &mut Decisions) -> Result<()>;
-type Elaborate = dyn Fn(&PlannerInput, Rc<[usize]>, &mut Decisions) -> Result<Rc<Edit>>;
+type Elaborate = dyn Fn(&PlannerInput, Rc<[usize]>, &mut Decisions) -> Result<Edit>;
 type ParseRule = dyn Fn(Names<'_>, TokenStream) -> Result<Statement>;
 use cq_schedule_graph::{Host, Parameters, cases, identifier, parameters, qualified};
 
@@ -94,6 +95,26 @@ pub struct RuleContext {
     pub variant: usize,
 }
 
+/// An assembly edit sees the recording and bound requests, not prices or
+/// candidate generators. The same edit can run after selection without
+/// recreating a solver or keeping its borrowed proposals alive.
+pub struct EditContext<'a> {
+    pub input: &'a PlannerInput,
+    requests: &'a Requests,
+}
+
+impl EditContext<'_> {
+    pub fn request<T: Request>(&self) -> Option<&T> {
+        self.requests.get()
+    }
+}
+
+struct Edit {
+    input: TypeId,
+    name: &'static str,
+    apply: Box<dyn Fn(&EditContext<'_>, &mut dyn Any) -> Result<()>>,
+}
+
 #[derive(Clone)]
 enum Action {
     Assert(Rc<Constraint>),
@@ -114,19 +135,47 @@ enum Operation {
     Leaf(Action),
 }
 
+/// The same immutable export and lazy occurrence index for all packages.
+/// Neither the selected scope nor the decision table is mutable by a reader.
+#[derive(Clone, Copy)]
+pub struct RuleSource<'a> {
+    rules: &'a Rules<'a>,
+}
+
+impl<'a> RuleSource<'a> {
+    pub fn input(self) -> &'a PlannerInput {
+        self.rules.0
+    }
+}
+
 impl Statement {
     pub fn focus(predicate: impl Fn(&Origin) -> bool + 'static) -> Self {
-        Self(Operation::Focus(Rc::new(move |_, origin| {
-            Ok(predicate(origin))
+        Self::focus_with(move |_, origin| Ok(predicate(origin)))
+    }
+
+    /// Select origins inside the current scope. A lookup error is not a miss.
+    pub fn focus_with(
+        predicate: impl Fn(RuleSource<'_>, &Origin) -> Result<bool> + 'static,
+    ) -> Self {
+        Self(Operation::Focus(Rc::new(move |rules, origin| {
+            predicate(RuleSource { rules }, origin)
         })))
     }
 
     /// A variant coordinate is supplied by the checker, not a text argument.
     pub fn constrain<D: Domain<Key = usize>>(value: D::Value) -> Self {
+        Self::constrain_with::<D>(move |_, _| Ok(value.clone()))
+    }
+
+    /// Resolve the value once per selected variant. Only the interpreter
+    /// chooses the assertion key and intersects it with previous assertions.
+    pub fn constrain_with<D: Domain<Key = usize>>(
+        read: impl Fn(RuleSource<'_>, usize) -> Result<D::Value> + 'static,
+    ) -> Self {
         Self(Operation::Leaf(Action::Assert(Rc::new(
             move |rules, scope, facts| {
                 for &id in scope.ids(rules)?.iter() {
-                    facts.assert::<D>(id, value.clone())?;
+                    facts.assert::<D>(id, read(RuleSource { rules }, id)?)?;
                 }
                 Ok(())
             },
@@ -177,10 +226,39 @@ impl Statement {
         ))))
     }
 
-    fn elaborate(
-        make: impl Fn(&PlannerInput, Rc<[usize]>, &mut Decisions) -> Result<Rc<Edit>> + 'static,
+    /// Refine the assembly produced by `lower`, before the backend graph
+    /// runs. The checker supplies the variant ids selected by this scope.
+    pub fn edit<A: 'static>(
+        edit: impl Fn(&EditContext<'_>, &[usize], &mut A) -> Result<()> + 'static,
     ) -> Self {
-        Self(Operation::Leaf(Action::Edit(Rc::new(make))))
+        let edit = Rc::new(edit);
+        Self::edit_with(move |_, ids, _| {
+            let edit = Rc::clone(&edit);
+            Ok(move |env: &EditContext<'_>, assembly: &mut A| edit(env, &ids, assembly))
+        })
+    }
+
+    /// Specialize an edit at link time against the solved decisions. Only
+    /// the resulting typed function runs on the owned assembly after search.
+    pub fn edit_with<A: 'static, E>(
+        make: impl Fn(&PlannerInput, Rc<[usize]>, &mut Decisions) -> Result<E> + 'static,
+    ) -> Self
+    where
+        E: Fn(&EditContext<'_>, &mut A) -> Result<()> + 'static,
+    {
+        Self(Operation::Leaf(Action::Edit(Rc::new(move |input, ids, facts| {
+            let edit = make(input, ids, facts)?;
+            Ok(Edit {
+                input: TypeId::of::<A>(),
+                name: type_name::<A>(),
+                apply: Box::new(move |env, assembly| {
+                    let assembly = assembly.downcast_mut::<A>().ok_or_else(|| {
+                        error(format!("assembly edit requires input {}", type_name::<A>()))
+                    })?;
+                    edit(env, assembly)
+                }),
+            })
+        }))))
     }
 
     pub fn pipeline(
@@ -191,7 +269,7 @@ impl Statement {
             ExportError,
         >,
     ) -> Self {
-        Self::refine(move |env, ids, assembly| {
+        Self::edit::<CodegenPlan>(move |env, ids, assembly| {
             for &variant in ids {
                 let goal = RuleContext {
                     target: env.input.configuration.target,
@@ -201,18 +279,6 @@ impl Statement {
                 *slot = pass.run(&goal, std::mem::take(slot))?;
             }
             Ok(())
-        })
-    }
-
-    // Only the owning compiler can mutate shared assembly state, e.g. to
-    // regenerate the program-level partition packet after a local update.
-    fn refine(
-        edit: impl Fn(&PlanningContext<'_, '_>, &[usize], &mut CodegenPlan) -> Result<()> + 'static,
-    ) -> Self {
-        let edit = Rc::new(edit);
-        Self::elaborate(move |_, ids, _| {
-            let edit = edit.clone();
-            Ok(Rc::new(move |env, assembly| edit(env, &ids, assembly)))
         })
     }
 }
@@ -231,7 +297,7 @@ pub struct Schedule {
     input_hash: Option<String>,
     requests: Requests,
     offers: Vec<Offer>,
-    edits: Vec<Rc<Edit>>,
+    edits: Vec<Edit>,
 }
 
 impl Schedule {
@@ -251,16 +317,24 @@ impl Schedule {
         lower: impl FnOnce(&PlanningContext<'_, '_>) -> Result<A>,
         transform: impl FnOnce(A) -> Result<B>,
     ) -> Result<(cq_cost_model::AdviceReport, B)> {
-        if self
-            .input_hash
-            .as_ref()
-            .is_some_and(|h| *h != input.input_hash)
-        {
-            return Err(error("tuning requires the matching input_hash"));
-        }
-        if !self.edits.is_empty() && TypeId::of::<A>() != TypeId::of::<CodegenPlan>() {
-            return Err(error("assembly edits require an Assembly input port"));
-        }
+        let (solution, output) = self.solve(input, evidence, profile, space, lower, |_, artifact| {
+            let output = transform(artifact)?;
+            self.requests.check(&output)?;
+            Ok(output)
+        })?;
+        Ok((solution.report, output))
+    }
+
+    pub(super) fn solve<A: 'static, B>(
+        &self,
+        input: &PlannerInput,
+        evidence: &DatasetEvidence,
+        profile: Option<&Profile>,
+        space: Space,
+        lower: impl FnOnce(&PlanningContext<'_, '_>) -> Result<A>,
+        finish: impl FnOnce(&PlanningContext<'_, '_>, A) -> Result<B>,
+    ) -> Result<(super::Solution, B)> {
+        self.check_input::<A>(input)?;
         super::solve_with(
             input,
             evidence,
@@ -269,17 +343,14 @@ impl Schedule {
             super::Inputs::Linked(self),
             |env| {
                 let mut artifact = lower(env)?;
-                if !self.edits.is_empty() {
-                    let assembly = (&mut artifact as &mut dyn Any)
-                        .downcast_mut()
-                        .expect("checked edit boundary");
-                    self.apply(env, assembly)?;
-                }
-                let output = transform(artifact)?;
-                self.requests.check(&output)?;
-                Ok(output)
+                self.apply(input, &mut artifact)?;
+                finish(env, artifact)
             },
         )
+    }
+
+    pub(super) fn check_output<T: 'static>(&self, output: &T) -> Result<()> {
+        self.requests.check(output)
     }
 
     pub fn plan(
@@ -315,30 +386,48 @@ impl Schedule {
         space: Space,
         compose: impl FnOnce(&PlanningContext<'_, '_>) -> Result<CodegenPlan>,
     ) -> Result<MacroProgram> {
-        let mut variants = 0;
-        let (report, assembly) = self.realize(
-            input,
-            evidence,
-            profile,
-            space,
-            |env| {
-                variants = env.planned.storage.seminaive.variants.len();
-                compose(env)
-            },
-            Ok,
+        self.check_input::<CodegenPlan>(input)?;
+        let (solution, assembly) = super::solve_with(
+            input, evidence, profile, space, super::Inputs::Linked(self), compose,
         )?;
-        super::macro_plan(
-            report,
-            assembly,
-            variants,
-            self.request(),
-            self.input_hash.as_deref(),
-        )
+        let variants = solution.compiled.1.storage.seminaive.variants.len();
+        self.finish_macro(input, solution.report, variants, assembly)
     }
 
-    fn apply(&self, env: &PlanningContext<'_, '_>, assembly: &mut CodegenPlan) -> Result<()> {
+    pub(super) fn check_input<A: 'static>(&self, input: &PlannerInput) -> Result<()> {
+        if self.input_hash.as_ref().is_some_and(|h| *h != input.input_hash) {
+            return Err(error("tuning requires the matching input_hash"));
+        }
+        self.check_edits::<A>()
+    }
+
+    pub(super) fn apply(&self, input: &PlannerInput, artifact: &mut dyn Any) -> Result<()> {
+        let context = EditContext { input, requests: &self.requests };
         for edit in &self.edits {
-            edit(env, assembly)?;
+            (edit.apply)(&context, artifact)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish_macro(
+        &self,
+        input: &PlannerInput,
+        report: cq_cost_model::AdviceReport,
+        variants: usize,
+        mut assembly: CodegenPlan,
+    ) -> Result<MacroProgram> {
+        self.apply(input, &mut assembly)?;
+        self.requests.check(&assembly)?;
+        super::macro_plan(report, assembly, variants, self.request(), self.input_hash.as_deref())
+    }
+
+    fn check_edits<A: 'static>(&self) -> Result<()> {
+        if let Some(edit) = self.edits.iter().find(|edit| edit.input != TypeId::of::<A>()) {
+            return Err(error(format!(
+                "assembly edit requires input {}, got {}",
+                edit.name,
+                type_name::<A>()
+            )));
         }
         Ok(())
     }
@@ -411,6 +500,28 @@ pub fn check(input: &PlannerInput, program: &Program) -> Result<Schedule> {
     bind(input, policy)
 }
 
+/// Keep the resolved scopes, not the parent's derived plan or cost. Bind
+/// the conjunction in a fresh decision table for every reached child.
+pub(crate) struct Parent(Clauses);
+
+impl Parent {
+    pub(crate) fn check(input: &PlannerInput, program: &Program) -> Result<(Self, Schedule)> {
+        let clauses = replay(&Rules::new(input), &Scope(None), program)
+            .map_err(|e| error(e.to_string()))?;
+        let schedule = bind(input, clauses.clone())?;
+        Ok((Self(clauses), schedule))
+    }
+
+    pub(crate) fn refine(&self, input: &PlannerInput, child: &Program) -> Result<Schedule> {
+        let extra = replay(&Rules::new(input), &Scope(None), child)
+            .map_err(|e| error(e.to_string()))?;
+        let mut clauses = Vec::with_capacity(self.0.len() + extra.len());
+        clauses.extend_from_slice(&self.0);
+        clauses.extend(extra);
+        bind(input, clauses)
+    }
+}
+
 /// Rank complete implementations, not independently priced fragments. Keep
 /// the winning derivation and its already materialized formula together.
 pub fn search<C: PartialOrd>(
@@ -480,13 +591,33 @@ fn arguments(p: ParseStream) -> syn::Result<TokenStream> {
     }
 }
 
-fn projection(names: Names<'_>, args: TokenStream) -> Result<Statement> {
+/// Resolve a registered input projection in the calling package's namespace.
+pub fn projection(names: Names<'_>, args: TokenStream) -> Result<Statement> {
     match names.extension(args)? {
         Definition::Property(_, projection) => Ok(projection.clone()),
         Definition::Rule(_) => Err(error("expected a property with an input projection")),
     }
 }
-type Proposer = dyn Fn(&PlannerInput, &DatasetEvidence) -> Result<Vec<(String, Program)>>;
+type Arms = Vec<(String, Program)>;
+
+enum Proposer {
+    Input(Box<dyn Fn(&PlannerInput, &DatasetEvidence) -> Result<Arms>>),
+    Solution(Box<dyn Fn(&PlanningContext<'_, '_>) -> Result<Arms>>),
+}
+
+// Both stages introduce the same finite, named parameters. An inapplicable
+// family adds no site; a malformed family is never an empty search.
+fn family(site: &str, arms: Arms) -> Result<Option<Strategy>> {
+    if arms.is_empty() {
+        return Ok(None);
+    }
+    let mut cases = Vec::with_capacity(arms.len());
+    for (label, term) in arms {
+        identifier(&label)?;
+        cases.push((label, Strategy::generate(move || Ok(term.clone()))));
+    }
+    Strategy::choose(site.into(), cases).map(Some).map_err(error)
+}
 
 // A typed extension of a live decision, not a parameter product at the
 // export boundary. Registration couples the downcasts to the domain index.
@@ -530,7 +661,7 @@ impl Schedule {
 #[derive(Default)]
 pub struct Library(
     cq_schedule_graph::Library<Datalog>,
-    Vec<(String, Box<Proposer>)>,
+    Vec<(String, Proposer)>,
     Vec<Offer>,
 );
 
@@ -624,16 +755,32 @@ impl Library {
         alternatives: impl Fn(&PlannerInput, &DatasetEvidence) -> Result<Vec<(String, Program)>>
         + 'static,
     ) -> Result<()> {
+        self.register_site(site, Proposer::Input(Box::new(alternatives)))
+    }
+
+    /// Generate additional schedule constraints from the solved parent.
+    /// All refiners observe that same parent, not each other's choices.
+    /// Each nonempty family contributes one site to the enclosing search.
+    /// The parent is not an alternative unless a family offers identity.
+    pub fn refine(
+        &mut self,
+        site: &str,
+        alternatives: impl Fn(&PlanningContext<'_, '_>) -> Result<Vec<(String, Program)>> + 'static,
+    ) -> Result<()> {
+        self.register_site(site, Proposer::Solution(Box::new(alternatives)))
+    }
+
+    fn register_site(&mut self, site: &str, proposer: Proposer) -> Result<()> {
         identifier(site)?;
         if self.1.iter().any(|(key, _)| key == site) {
             return Err(error(format!("duplicate proposal site `{site}`")));
         }
-        self.1.push((site.into(), Box::new(alternatives)));
+        self.1.push((site.into(), proposer));
         Ok(())
     }
 
-    /// Parameters.parameter + Parameters.subst: enumerate each installed
-    /// family once; sequencing the terms does not run any of their passes.
+    /// The static prefix only. `selection::candidates` also binds refinements
+    /// whose domains are not known until this prefix has a solution.
     pub fn proposals(
         &self,
         input: &PlannerInput,
@@ -647,21 +794,57 @@ impl Library {
         let mut terms = Vec::with_capacity(1 + self.1.len());
         terms.push(manual);
         for (site, propose) in &self.1 {
-            let alternatives = propose(input, evidence)?;
-            if alternatives.is_empty() {
-                continue;
+            if let Proposer::Input(make) = propose {
+                if let Some(term) = family(site, make(input, evidence)?)? {
+                    terms.push(term);
+                }
             }
-            let mut cases = Vec::with_capacity(alternatives.len());
-            for (label, term) in alternatives {
-                identifier(&label)?;
-                cases.push((label, Strategy::generate(move || Ok(term.clone()))));
-            }
-            terms.push(Strategy::choose(site.clone(), cases).map_err(error)?);
         }
         Ok(if terms.len() == 1 {
             terms.pop().unwrap()
         } else {
             Expression::sequence(terms).then(|items| Ok(sequence(items)))
+        })
+    }
+
+    pub(crate) fn has_refinements(&self) -> bool {
+        self.1.iter().any(|(_, p)| matches!(p, Proposer::Solution(_)))
+    }
+
+    pub(crate) fn refinements(
+        &self,
+        input: &PlannerInput,
+        evidence: &DatasetEvidence,
+        profile: Option<&Profile>,
+        space: Space,
+        parent: &Schedule,
+    ) -> Result<Option<Search<'static, Program, ExportError>>> {
+        // Only owned terms escape the discovery solve. Do not price the
+        // parent, run assembly edits, or pass its report to a child solver.
+        let (_, terms) = super::solve_with(
+            input, evidence, profile, space, super::Inputs::Linked(parent), |env| {
+                Ok(self.refinement_terms(env))
+            },
+        )?;
+        Ok(match terms {
+            Ok(children) => children.map(Search::from),
+            Err(e) => Some(Search::invalid(e.0)),
+        })
+    }
+
+    fn refinement_terms(&self, env: &PlanningContext<'_, '_>) -> Result<Option<Strategy>> {
+        let mut terms = Vec::new();
+        for (site, proposer) in &self.1 {
+            if let Proposer::Solution(make) = proposer {
+                if let Some(term) = family(site, make(env)?)? {
+                    terms.push(term);
+                }
+            }
+        }
+        Ok(match terms.len() {
+            0 => None,
+            1 => terms.pop(),
+            _ => Some(Expression::sequence(terms).then(|xs| Ok(sequence(xs)))),
         })
     }
 

@@ -27,7 +27,7 @@ jobs:
           cargo test --locked -p cq-datalog-print --test realization
           cargo test --locked -p cq-datalog-partition --test correspondence --test sharded
           cargo test --locked -p cq-schedule
-          cargo test --locked -p cq-schedule-graph --test private
+          cargo test --locked -p cq-schedule-graph --test private --test backend
           cargo test --locked -p cq-stage-schedule --test packages
           cargo tree --locked -p cq-stage-schedule --edges normal --prefix none --format '{p}' |
             awk '$1 ~ /^cq-/ && $1 !~ /^cq-(stage-schedule|schedule|schedule-graph|stage|syntax|evidence)$/ { print "unexpected prefix dependency:", $1; exit 1 }'

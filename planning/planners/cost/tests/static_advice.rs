@@ -9,6 +9,10 @@ use std::{path::PathBuf, sync::atomic::{AtomicUsize, Ordering}};
 mod native;
 #[path = "support/requests.rs"]
 mod requests;
+#[path = "support/stock.rs"]
+mod stock;
+#[path = "support/provider.rs"]
+mod provider;
 
 struct Fixture(PathBuf);
 impl Fixture {
@@ -283,7 +287,8 @@ fn schedule_graph_moves_each_owner_once_and_emits_a_typed_backend_artifact() {
     let facts = evidence(&files);
     let input = program(&facts);
     let pins = lib.parse("seed { original(valuation); }").unwrap();
-    let compile = |s: &str| lib.backend::<Variants, Index>(&input, &pins, s);
+    let goal = TargetContext { target: input.configuration.target };
+    let compile = |s: &str| lib.backend::<Variants, Index>(&input, &pins, goal, s);
     let valid = "fn(x) { n <- count(&x); data <- encode[255](x); result <- pack(data,n); return result; }";
     let backend = compile(valid).unwrap();
     let (report, index) = backend.plan_with(&input, &facts, None, Default::default(), |env| {
@@ -297,17 +302,17 @@ fn schedule_graph_moves_each_owner_once_and_emits_a_typed_backend_artifact() {
     // Unlike the solver-only valuation, CPU delivery cannot be witnessed
     // by an unrelated private index. It must not disappear after lowering.
     let physical = lib.parse("execution_model(push);").unwrap();
-    let wrong = lib.backend::<Variants, Index>(&input, &physical, valid).unwrap();
+    let wrong = lib.backend::<Variants, Index>(&input, &physical, goal, valid).unwrap();
     let rejected = wrong.plan_with(&input, &facts, None, Default::default(), |_| Ok(Variants(vec![0])));
     assert!(rejected.err().unwrap().0.contains("CodegenPlan"));
     assert!(backend.plan_with(&input, &facts, None, Default::default(), |_| Ok(Variants(vec![256]))).is_err());
     let other = export::compile_datalog(&input.source.replace("Seed", "Other"), config()).unwrap();
     assert!(backend.plan_with(&other, &facts, None, Default::default(), |_| panic!("stale input reached lowering")).is_err());
     let empty = lib.parse("").unwrap();
-    let unpinned = lib.backend::<Variants, Index>(&input, &empty, valid).unwrap();
+    let unpinned = lib.backend::<Variants, Index>(&input, &empty, goal, valid).unwrap();
     assert!(unpinned.plan_with(&other, &facts, None, Default::default(), |_| panic!("unbound graph")).is_err());
     assert!(lib.strategy(valid).is_err()); // whole-program goal in a variant scope
-    assert!(lib.backend::<Variants, Vec<u8>>(&input, &pins, valid).is_err());
+    assert!(lib.backend::<Variants, Vec<u8>>(&input, &pins, goal, valid).is_err());
     for (invalid, reason) in [
         (valid.replace("count(&x)", "count(&unknown)"), "undefined"),
         (valid.replace("n <-", "x <-"), "duplicate"),
@@ -420,15 +425,52 @@ fn unnamed_rules_can_reorder_and_delivery_is_independent_of_an_order_pin() {
     let compile = |t: &PlanConstraints| formula::plan_constrained(&input, &evidence, None, Default::default(), t, |env| env.standard()).unwrap();
     let free = compile(&t);
     let library = formula::schedule::Library::standard().unwrap();
-    let policy = library.compile(&input, "execution_costs(push(1,1), pull(0,3));").unwrap();
+    let policy = library.compile(&input, "execution_costs(push => price(1,1), pull => price(0,3));").unwrap();
     let priced = policy.plan(&input, &evidence, None, Default::default()).unwrap();
     assert_eq!(priced.pipeline, free.pipeline);
     let edited = formula::native::schedule(&input, &priced).unwrap();
     let restored = library.compile(&input, &edited).unwrap()
         .plan(&input, &evidence, None, Default::default()).unwrap();
     assert_eq!(restored.tuning.host_rates, t.host_rates);
-    for invalid in ["execution_costs(push(1,1),push(0,3));", "execution_costs(pull(1),push(1,1));",
-                    "rule(0) { execution_costs(pull(0,3),push(1,1)); }"] {
+    let mut linked = formula::schedule::packages::core().unwrap();
+    linked.install("cpu", formula::schedule::packages::serial().unwrap()).unwrap();
+    let mut lab = formula::schedule::Library::default();
+    lab.constant("iterator", ExecutionModel::Pull).unwrap();
+    lab.constant("stream", ExecutionModel::Push).unwrap();
+    lab.constant("baseline", Price { startup: 0, per_work: 3 }).unwrap();
+    lab.constructor("model", |names, args| names.evaluate::<ExecutionModel>(args)).unwrap();
+    lab.constructor("flat", |_, args| {
+        let n = syn::parse2::<syn::LitInt>(args)?.base10_parse()?;
+        Ok(Price { startup: n, per_work: n })
+    }).unwrap();
+    linked.install("lab", lab).unwrap();
+    let custom = linked.compile(&input, "
+        cpu::execution_costs(lab::iterator => lab::baseline, lab::model(stream) => lab::flat(1));
+        cpu::execution_model(lab::model(stream));
+    ").unwrap().plan(&input, &evidence, None, Default::default()).unwrap();
+    assert_eq!(custom.pipeline, priced.pipeline);
+    assert_eq!(custom.tuning.host_rates, t.host_rates);
+    let saved = formula::native::schedule(&input, &custom).unwrap();
+    let replayed = library.compile(&input, &saved).unwrap()
+        .plan(&input, &evidence, None, Default::default()).unwrap();
+    assert_eq!(replayed.pipeline, custom.pipeline);
+    assert_eq!(replayed.tuning.host_rates, t.host_rates);
+    for invalid in [
+        "cpu::execution_costs(push => price(1,1), lab::model(stream) => lab::baseline);",
+        "cpu::execution_costs(lab::flat(1) => price(0,3), push => lab::baseline);",
+        "cpu::execution_costs(pull => lab::model(stream), push => lab::baseline);",
+        "cpu::execution_model(lab::baseline);",
+    ] {
+        assert!(linked.compile(&input, invalid).is_err(), "{invalid}");
+    }
+    for invalid in [
+        "execution_costs(push => price(1,1), push => price(0,3));",
+        "execution_costs(pull => price(1), push => price(1,1));",
+        "execution_costs(pull => price(0,3));",
+        "execution_costs(pull(0,3), push(1,1));",
+        "execution_model(push());",
+        "rule(0) { execution_costs(pull => price(0,3), push => price(1,1)); }",
+    ] {
         assert!(library.compile(&input, invalid).is_err(), "{invalid}");
     }
     assert_eq!(free.report.holes[0].decision, Decision::Changed);
@@ -695,6 +737,7 @@ fn persistent_input_indexes_are_charged_once_across_strata() {
     assert!(first.plan.demands.is_subset(&holes[1].shared_before));
     let upper = |cost: &model::LinearCost| model::bounds::upper(cost, &evidence).unwrap().unwrap().exact().unwrap();
     assert!(upper(first.cost.whole_run.as_ref().unwrap()) > upper(second.cost.whole_run.as_ref().unwrap()));
+    provider::shared_indexes(input, &evidence);
 }
 
 #[test]

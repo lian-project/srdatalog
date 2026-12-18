@@ -1,6 +1,7 @@
 //! Check compiler records and adopt cost-model proposals through production.
 use cq_cost_model::{AdviceReport, Decision, IndexDemand, Listing, Model, Space, bounds};
-use cq_cost_model::estimate::Profile;
+use cq_cost_model::estimate::{Profile, Synthesized};
+use std::rc::Rc;
 use cq_cost_model::record::{CheckedIr, ExportError, PlannerInput, Result};
 use cq_evidence::DatasetEvidence;
 use cq_lang_datalog_round as round;
@@ -24,17 +25,24 @@ pub(crate) fn dataset<'a>(input: &'a PlannerInput, evidence: &'a DatasetEvidence
     })
 }
 
-/// Supply the model with source-derived facts and keep the checked Round
-/// available to the adopter. A CQ-only record needs neither.
-fn with_model<T>(input: &PlannerInput, evidence: &DatasetEvidence, target: &str,
-    space: Space, profile: Option<&Profile>, consume: impl FnOnce(&Model<'_>, Option<&round::Program>) -> Result<T>) -> Result<T> {
+/// Only immutable facts and the checked recording may cross policy branches.
+/// Proposals, demands, exclusions and production witnesses belong to a solve.
+struct Prepared<'a> {
+    model: Model<'a>,
+    recorded: Option<Rc<round::Program>>,
+}
+
+fn prepare<'a>(
+    input: &'a PlannerInput, evidence: &'a DatasetEvidence, target: &'a str,
+    space: Space, profile: Option<&'a Profile>, synthesized: &'a mut Option<Synthesized>,
+) -> Result<Prepared<'a>> {
     input.check()?;
     let dataset = dataset(input, evidence)?;
     let recorded = match &input.checked_ir {
-        CheckedIr::Datalog { .. } => Some(advice::recorded(input)?),
+        CheckedIr::Datalog { .. } => Some(Rc::new(advice::recorded(input)?)),
         CheckedIr::Cq {} => None,
     };
-    let synthesized = profile.map(|profile| {
+    *synthesized = profile.map(|profile| {
         let program = recorded.as_ref().ok_or_else(|| error("derived-relation estimates need a recorded Datalog Round"))?;
         cq_cost_model::estimate::synthesize(input, evidence, profile, estimate::project(program, evidence)?)
     }).transpose()?;
@@ -49,7 +57,7 @@ fn with_model<T>(input: &PlannerInput, evidence: &DatasetEvidence, target: &str,
             })?;
         }
     }
-    consume(&model, recorded.as_ref())
+    Ok(Prepared { model, recorded })
 }
 
 /// Rank each hole's valuations by their estimated work, found by a search
@@ -95,7 +103,7 @@ pub fn listed(
     space: Space,
     profile: Option<&Profile>,
 ) -> Result<Vec<Listing>> {
-    with_model(input, evidence, target, space, profile, |model, _| model.listed())
+    prepare(input, evidence, target, space, profile, &mut None)?.model.listed()
 }
 
 fn analyze_inner(
@@ -105,26 +113,46 @@ fn analyze_inner(
     space: Space,
     profile: Option<&Profile>,
 ) -> Result<AdviceReport> {
-    solve(input, evidence, target, space, profile, &Default::default(), None, |report, _, _, _| Ok(report))
+    let problem = Problem { input, evidence, target, space, profile, requirements: Default::default() };
+    problem.prepare(&mut None)?.solve(None, |report, _, _, _| Ok(report))
 }
 
-/// Keep the winning valuation, its physical witness and the production
-/// compilation together. Never re-run the optimizer to recover a lost choice.
-fn solve<T>(
-    input: &PlannerInput,
-    evidence: &DatasetEvidence,
-    target: &str,
+struct Problem<'a> {
+    input: &'a PlannerInput,
+    evidence: &'a DatasetEvidence,
+    target: &'a str,
     space: Space,
-    profile: Option<&Profile>,
-    requirements: &orders::Requirements<'_>,
-    policy: Option<&dyn formula::schedule::OrderPolicy>,
-    finish: impl FnOnce(AdviceReport, &cq_cost_model::Proposals<'_>, Option<&round::Program>, Option<&advice::Compiled>) -> Result<T>,
-) -> Result<T> {
-    let mut search = requirements.search();
-    let mut valuation = None;
-    let mut finish = Some(finish);
-    loop {
-        let result = with_model(valuation.as_ref().unwrap_or(input), evidence, target, space, profile, |model, recorded| {
+    profile: Option<&'a Profile>,
+    requirements: orders::Requirements<'a>,
+}
+
+struct Solver<'a> {
+    problem: &'a Problem<'a>,
+    initial: Prepared<'a>,
+}
+
+impl Problem<'_> {
+    fn prepare<'a>(&'a self, synthesized: &'a mut Option<Synthesized>) -> Result<Solver<'a>> {
+        let initial = prepare(self.input, self.evidence, self.target, self.space, self.profile, synthesized)?;
+        Ok(Solver { problem: self, initial })
+    }
+}
+
+impl Solver<'_> {
+    /// Keep the winning valuation, its physical witness and the production
+    /// compilation together. Never re-run the optimizer to recover a lost choice.
+    fn solve<T>(
+        &self,
+        policy: Option<&dyn formula::schedule::OrderPolicy>,
+        finish: impl FnOnce(AdviceReport, &cq_cost_model::Proposals<'_>, Option<&Rc<round::Program>>, Option<advice::Compiled>) -> Result<T>,
+    ) -> Result<T> {
+        let problem = self.problem;
+        let input = problem.input;
+        let mut search = problem.requirements.search();
+        let mut finish = Some(finish);
+        let mut attempt = |prepared: &Prepared<'_>| {
+            let model = &prepared.model;
+            let recorded = prepared.recorded.as_ref();
             // Rebuild recommendations on revaluation, not on repricing.
             // Eligibility, pins, adoption and actual layouts stay here.
             let mut proposals = match policy {
@@ -149,7 +177,7 @@ fn solve<T>(
                         orders::Step::Revalue(next) => return Ok(Err(next)),
                     }
                 }
-                advice::record_admission_constraints(input, recorded, &mut report)?;
+                advice::record_admission_constraints(input, recorded.map(Rc::as_ref), &mut report)?;
             let Some(program) = recorded else { break (report, None) };
             let changed: Vec<usize> = (0..report.holes.len()).filter(|&at| report.holes[at].decision == Decision::Changed).collect();
             let compiled = match advice::compile_report(input, program, &report) {
@@ -190,11 +218,18 @@ fn solve<T>(
             report.advice = text;
             report.validation = validation;
             let finish = finish.take().expect("only the accepted solution is lowered");
-            Ok(Ok(finish(report, &proposals, recorded, compiled.as_ref())?))
-        })?;
-        match result {
-            Ok(solution) => return Ok(solution),
-            Err(next) => valuation = Some(next),
+            Ok(Ok(finish(report, &proposals, recorded, compiled)?))
+        };
+        let mut result = attempt(&self.initial)?;
+        loop {
+            match result {
+                Ok(solution) => return Ok(solution),
+                Err(next) => {
+                    // Only a changed valuation invalidates the prepared facts.
+                    result = attempt(&prepare(&next, problem.evidence, problem.target,
+                        problem.space, problem.profile, &mut None)?)?;
+                }
+            }
         }
     }
 }

@@ -16,47 +16,7 @@ pub enum ExecutionModel { Pull, Push }
 #[serde(rename_all = "snake_case")]
 pub enum ExpansionPolicy { Private, Shared, ResumePasses(u32) }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct RuleConstraints {
-    #[serde(rename = "delivery")]
-    pub execution_model: Option<ExecutionModel>,
-    #[serde(rename = "grain")]
-    pub grain_size: Option<usize>,
-    #[serde(rename = "chunks", skip_serializing_if = "Option::is_none")]
-    pub chunks_per_worker: Option<usize>,
-    #[serde(rename = "inline_below")]
-    pub sequential_threshold: Option<usize>,
-    #[serde(rename = "pool")]
-    pub expansion_pool: Option<ExpansionPolicy>,
-    #[serde(rename = "split")]
-    pub split_levels: Option<bool>,
-    #[serde(rename = "factor")]
-    pub factor_root: Option<bool>,
-    #[serde(rename = "spread")]
-    pub distribute_roots: Option<bool>,
-    #[serde(rename = "reserve_previous")]
-    pub reserve_previous_output: Option<bool>,
-}
-
-impl RuleConstraints {
-    /// Meet of partial assignments. An absent field is the unrestricted
-    /// domain; two different singleton domains have empty intersection.
-    pub(super) fn meet(mut self, other: Self, variant: usize) -> Result<Self> {
-        macro_rules! combine {
-            ($($field:ident),*) => {$(
-                if let Some(value) = other.$field {
-                    if self.$field.replace(value).is_some_and(|old| old != value) {
-                        return Err(error(format!("variant {variant}: conflicting {} constraints", stringify!($field))));
-                    }
-                }
-            )*};
-        }
-        combine!(execution_model, grain_size, chunks_per_worker, sequential_threshold, expansion_pool,
-            split_levels, factor_root, distribute_roots, reserve_previous_output);
-        Ok(self)
-    }
-}
+use super::schedule::{RuleConstraints, packages::QueryExecution};
 
 fn matching<'a>(input: &'a PlannerInput, mut includes: impl FnMut(&Origin) -> bool + 'a)
     -> impl Iterator<Item = (usize, &'a Origin)> {
@@ -91,8 +51,7 @@ pub struct Price { pub startup: u64, pub per_work: u64 }
 #[serde(deny_unknown_fields)]
 pub struct HostRates { pub pull: Price, pub push: Price }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Default, Serialize)]
 pub struct PlanConstraints {
     /// Includes the target, dataset and complete recorded compilation. A
     /// numerical variant index has no meaning outside that identity.
@@ -130,8 +89,8 @@ impl PlanConstraints {
             return Err(error("tuning belongs to another input"));
         }
         let updates = matching(input, includes).map(|(variant, _)| {
-            let old = self.variants.get(&variant).copied().unwrap_or_default();
-            Ok((variant, old.meet(constraint, variant)?))
+            let old = self.variants.get(&variant).cloned().unwrap_or_default();
+            Ok((variant, old.meet(&constraint)?))
         }).collect::<Result<Vec<_>>>()?;
         if updates.is_empty() { return Err(error("tuning matches no rule variant")); }
         self.input_hash.get_or_insert_with(|| input.input_hash.clone());
@@ -151,22 +110,10 @@ impl PlanConstraints {
         }
         let mut found = 0;
         for hole in &input.holes {
-            let Origin::Rule { variant, seed, .. } = hole.origin else { continue };
+            let Origin::Rule { variant, .. } = hole.origin else { continue };
             let Some(pin) = self.variants.get(&variant) else { continue };
             found += 1;
-            let gpu = pin.expansion_pool.is_some() || pin.split_levels.is_some() || pin.distribute_roots.is_some()
-                || pin.factor_root.is_some() || pin.reserve_previous_output.is_some();
-            if (gpu && target != Target::Gpu)
-                || (pin.execution_model.is_some() && target != Target::Cpu)
-                || ((pin.sequential_threshold.is_some() || pin.grain_size.is_some() || pin.chunks_per_worker.is_some()) && target != Target::CpuPar) {
-                return Err(error(format!("variant {variant}: tuning does not apply to this target")));
-            }
-            if matches!(pin.expansion_pool, Some(ExpansionPolicy::ResumePasses(0 | 1))) {
-                return Err(error(format!("variant {variant}: `resume_passes` needs at least two passes")));
-            }
-            if seed && pin.reserve_previous_output == Some(true) {
-                return Err(error(format!("variant {variant}: seed has no previous publication")));
-            }
+            pin.validate(target, &hole.origin)?;
         }
         if found != self.variants.len() {
             return Err(error("constraints name an unknown rule version"));
@@ -176,7 +123,8 @@ impl PlanConstraints {
 }
 
 impl ExecutionModel {
-    pub(super) fn recorded(program: &round::Program, at: usize) -> Result<Self> {
+    /// Read the incumbent by Round hole, not by Seminaive variant.
+    pub fn recorded(program: &round::Program, at: usize) -> Result<Self> {
         match program.holes.get(at).ok_or_else(|| error("missing serial rule"))?.interface {
             round::HoleInterface::Push => Ok(Self::Push),
             round::HoleInterface::Pull => Ok(Self::Pull),
@@ -194,45 +142,61 @@ pub struct SerialPlan {
     pub basis: &'static str,
 }
 
-pub(super) fn serial(env: &PlanningContext<'_, '_>) -> Result<BTreeMap<usize, SerialPlan>> {
+/// Comparable whole-run quotes, independent of any delivery pin.
+#[derive(Clone, Copy, Default)]
+pub struct SerialPrices {
+    pub pull: Option<u64>,
+    pub push: Option<u64>,
+}
+
+impl SerialPrices {
+    pub fn quote(self, model: ExecutionModel) -> Option<u64> {
+        match model { ExecutionModel::Pull => self.pull, ExecutionModel::Push => self.push }
+    }
+}
+
+/// Price both terminals against one adopted order. Per-changing-row work
+/// alone cannot establish the cost of a complete run.
+pub fn serial_prices(
+    env: &PlanningContext<'_, '_>, h: &cq_cost_model::HoleAdvice,
+) -> Result<SerialPrices> {
+    let Some(rates) = env.constraints().host_rates else { return Ok(SerialPrices::default()) };
+    let Some(work) = env.proposals.evaluation_work(h)?
+        .filter(|n| h.basis != cq_cost_model::Basis::PerRow && n.is_finite() && *n < u64::MAX as f64)
+    else { return Ok(SerialPrices::default()) };
+    let work = work.ceil() as u64;
+    let starts = if h.origin.changing() {
+        let Some(cascade) = env.proposals.realization(h).and_then(|d| d.order.cascade.as_ref())
+            .filter(|c| c.rounds.is_finite() && c.rounds > 0.0)
+        else { return Ok(SerialPrices::default()) };
+        cascade.rounds.ceil() as u64
+    } else { 1 };
+    // Shared builds are charged by the relational model, not by delivery.
+    let price = |rate: Price| {
+        Work::<std::convert::Infallible>::local(rate.startup.checked_mul(starts)?)
+            .combine(Work::local(rate.per_work.checked_mul(work)?))
+            .quote(|never| match *never {})
+    };
+    Ok(SerialPrices { pull: price(rates.pull), push: price(rates.push) })
+}
+
+/// Select serial terminals without constructing a compiler graph or queues.
+pub fn serial(env: &PlanningContext<'_, '_>) -> Result<BTreeMap<usize, SerialPlan>> {
     let mut selected = BTreeMap::new();
     let request = env.constraints();
     for h in &env.report.holes {
         let Origin::Rule { variant, .. } = h.origin else { continue };
         let incumbent = ExecutionModel::recorded(env.recorded, h.hole)?;
-        let evaluation = if request.host_rates.is_some() {
-            env.proposals.evaluation_work(h)?.filter(|n| n.is_finite() && *n < u64::MAX as f64)
-        } else { None };
-        let price = |delivery| {
-            let rates = request.host_rates?;
-            let rate = match delivery { ExecutionModel::Pull => rates.pull, ExecutionModel::Push => rates.push };
-            // No comparison between per-changing-row and whole-run costs.
-            if h.basis == cq_cost_model::Basis::PerRow { return None; }
-            let work = evaluation?.ceil() as u64;
-            let starts = if h.origin.changing() {
-                let n = env.proposals.realization(h)?.order.cascade.as_ref()?.rounds;
-                if !n.is_finite() || n <= 0.0 { return None; }
-                n.ceil() as u64
-            } else { 1 };
-            // Each invocation pays both costs. Shared builds are already
-            // charged by the relational model, not by either delivery mode.
-            Work::<std::convert::Infallible>::local(rate.startup.checked_mul(starts)?)
-                .combine(Work::local(rate.per_work.checked_mul(work)?))
-                .quote(|never| match *never {})
-        };
-        let pull_cost = price(ExecutionModel::Pull);
-        let push_cost = price(ExecutionModel::Push);
-        let pin = request.variants.get(&variant).and_then(|v| v.execution_model);
+        let prices = serial_prices(env, h)?;
+        let SerialPrices { pull: pull_cost, push: push_cost } = prices;
+        let pin = request.variants.get(&variant).and_then(|v| v.get::<QueryExecution>()).copied();
         let models = [ExecutionModel::Pull, ExecutionModel::Push];
         let candidates = Alternatives::new(incumbent).extend(
             models.into_iter().filter(|&m| m != incumbent)
         );
-        let delivery = env.alternatives::<super::schedule::packages::QueryExecution, _>(&variant, candidates)?
+        let delivery = env.alternatives::<QueryExecution, _>(&variant, candidates)?
             .pin(pin)
-            .select(|model| match model {
-                ExecutionModel::Pull => pull_cost,
-                ExecutionModel::Push => push_cost,
-            }).value;
+            .select(|&model| prices.quote(model)).value;
         let basis = if pin.is_some() { "pinned" } else if pull_cost.is_some() && push_cost.is_some() {
             "host rates × estimated work and starts"
         } else { "recorded: need host rates and comparable invocation/work estimates" };

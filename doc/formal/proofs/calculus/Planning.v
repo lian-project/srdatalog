@@ -334,6 +334,29 @@ Section Residual.
     exists c,b,x. split; [exact B|]. split; [exact L|]. split; [exact P|].
     split; [exact T|]. apply O. now rewrite F.
   Qed.
+
+  (* A wire codec need not be trusted: interpret the exact path again, test
+     eligibility again, and compare both observations of the new residual.
+     Equality here is equality of observations, not injectivity of a digest. *)
+  Context {I O : Type} (identify : A -> I * O).
+  Definition verify_receipt b i o a :=
+    exists x, Symbolic.exact (interpret ke ve t) b (inl x) /\
+      eligible x = inl true /\ emit (project x) = Some a /\ identify a = (i,o).
+
+  Theorem receipt_exact pins c b x b' i o a :
+    choose_checked pins = inl (Some (c,b,x)) -> NoDup (map fst b) ->
+    Permutation b b' ->
+    (verify_receipt b' i o a <-> emit (project x) = Some a /\ identify a = (i,o)).
+  Proof.
+    intros W N P.
+    destruct (selected_replay pins c b x W N) as [_ [L [_ R]]].
+    destruct (R b' P) as [T H]. split.
+    - intros [y [Y [_ [M D]]]]. split; [|exact D].
+      assert (F : Symbolic.exact replay b' (inl (Some a))).
+      { apply replay_exact. exists (inl y). split; [exact Y|]. cbn [emit_outcome]. now rewrite M. }
+      apply H in F. congruence.
+    - intros [M D]. exists x. auto.
+  Qed.
 End Residual.
 
 (* Small executable instances for the independent Rust comparison. *)
@@ -378,3 +401,4 @@ Print Assumptions residual_identity.
 Print Assumptions replay_exact.
 Print Assumptions selected_replay.
 Print Assumptions published_replay.
+Print Assumptions receipt_exact.

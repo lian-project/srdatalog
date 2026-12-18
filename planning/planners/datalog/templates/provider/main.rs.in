@@ -1,0 +1,19 @@
+use @crate@::plan;
+use cq_schedule::{policy::Mode, symbolic::Bindings};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = std::env::args().skip(1);
+    let rows = args.next().ok_or("expected ROWS [single|wide]")?.parse()?;
+    let mut pins = Bindings::new();
+    if let Some(arm) = args.next() {
+        pins.insert("width".into(), arm);
+    }
+    if args.next().is_some() {
+        return Err("expected ROWS [single|wide]".into());
+    }
+    let (receipt, output) = plan(rows, pins, Mode::Search { limit: 2 })?;
+    let (_, replay) = plan(rows, Bindings::new(), Mode::Replay(receipt))?;
+    assert_eq!(output, replay);
+    println!("{output:?}");
+    Ok(())
+}

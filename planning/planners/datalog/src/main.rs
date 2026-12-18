@@ -12,7 +12,11 @@ use proc_macro2::TokenStream;
 use quote::ToTokens;
 use std::{env, fs, path::Path, rc::Rc};
 
-const USAGE: &str = "cq-compile (--source QUERY | --physical PHYSICAL) --graph GRAPH --out FILE [--bind SITE=ARM ...]
+mod new_provider;
+
+const USAGE: &str = "cq-compile new-provider NAME [--out DIR] [--srdatalog CHECKOUT]
+cq-compile --inventory
+cq-compile (--source QUERY | --physical PHYSICAL) --graph GRAPH --out FILE [--bind SITE=ARM ...]
   --source: [--emit round|rust|plans|pipeline] (default round)
   plans, pipeline: --compiler-hash sha256:HEX [--target cpu|cpu-par|gpu]
   pipeline: [--schedule FILE] [--max-plans N | --replay-selection FILE]
@@ -20,7 +24,23 @@ const USAGE: &str = "cq-compile (--source QUERY | --physical PHYSICAL) --graph G
   All other modes replay exactly; supply every active binding.";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut args = env::args().skip(1);
+    let mut args = env::args().skip(1).peekable();
+    if args.next_if(|key| key == "new-provider").is_some() {
+        return new_provider::create(args);
+    }
+    if args.len() == 1 && args.peek().is_some_and(|key| key == "--inventory") {
+        use cq_cost::cost::formula::{native, schedule};
+        let compiler = Rc::new(host::compiler()?);
+        let library = cq_datalog_schedules::with_compiler(Rc::clone(&compiler))?;
+        let inventory = serde_json::json!({
+            "compiler": library.vocabulary().collect::<Vec<_>>(),
+            "prefix": compiler.stages.paths().map(|p| p.to_token_stream().to_string()).collect::<Vec<_>>(),
+            "schedule": schedule::Library::standard()?.vocabulary().collect::<Vec<_>>(),
+            "backend": native::library()?.vocabulary().collect::<Vec<_>>(),
+        });
+        println!("{}", serde_json::to_string_pretty(&inventory)?);
+        return Ok(());
+    }
     enum Input {
         Datalog(String),
         Physical(String),

@@ -51,30 +51,55 @@ first-order `fn` graphs and `return`. Packages parse their own arguments.
 
 ```text
 rule delta seed recursive original valuation join_order
-execution_model execution_costs pull push
+execution_model execution_costs pull push price
 grain_size sequential_threshold chunks_per_worker
-size_ratio recursion sweep rounds shared private expansion_pool resume_passes
+size_ratio recursion sweep rounds shared private expansion_pool frontier
 split_levels factor_root distribute_roots reserve_previous_output
 ```
 
-| Schedule statement | Meaning |
-| --- | --- |
-| `rule(Extend) { ... }`, `rule(2) { ... }` | Select by source label or zero-based rule number. |
-| `seed { ... }`, `recursive { ... }` | Select initial or recursive versions. |
-| `delta(Path@1) { ... }` | Select the version that reads new rows from this occurrence. |
-| `join_order(A, B);` | Require the listed first-read order for the reorderable positive atoms. This does not choose a join algorithm. |
-| `original(join_order);` | Match the input's first-read order. Partial reads may differ. |
-| `original(valuation);` | Match the complete input valuation, including partial reads. |
-| `original(execution_model);` | Match the input's serial CPU delivery mode, separately for each selected version. |
-| `execution_model(push);`, `execution_model(pull);` | Serial CPU: produce rows for a consumer, or let an iterator request rows. |
-| `grain_size(8);`, `sequential_threshold(32);`, `chunks_per_worker(3);` | Parallel CPU: minimum partition size, cutoff below which a scan is sequential, and desired chunks per worker. |
-| `size_ratio(Path, 4);` | GPU: size ratio for merging sorted runs of one relation. |
-| `expansion_pool(private);`, `expansion_pool(shared);`, `resume_passes(3);` | GPU: use private or shared expansion buffers, or resume unfinished expansions over several passes. |
-| `factor_root(true);`, `split_levels(true);` | GPU: factor a common root, or split expansion work across the grid. |
-| `distribute_roots(true);`, `reserve_previous_output(true);` | GPU: distribute root work, or reserve output space using the previous round's size. |
-| `recursion(rounds);`, `recursion(sweep);` | GPU: use ordinary rounds or request a sweep where legal. |
+Read each example separately. **Selectors** narrow the set of rule versions
+for their block. A **constraint** must hold for every selected version; at
+the top level that means all versions. **Program** settings belong outside
+all selectors. They may still refer to a particular relation.
 
-Scopes intersect. At the root, a rule constraint applies to every version. `size_ratio` and `recursion` are global. Equal constraints agree; conflicting constraints, ambiguous occurrences and empty selections fail. A proposal satisfying the constraint can be used directly. Otherwise the planner reuses a matching input valuation or constructs a checked whole-atom valuation from the requested permutation. It prices shared indexes again and submits the result to production compilation. Missing, repeated, ineligible or unimplementable occurrences reject. A shortlist is not the definition of legality. See the [formal semantics](formal/CONFORMANCE.md#15-implementation-constraints-and-finite-search).
+| Schedule statement | Role | Meaning |
+| --- | --- | --- |
+| `rule(Extend) { original(join_order); }` | Selector | Select all versions of the rule labeled `Extend`. |
+| `rule(2) { original(join_order); }` | Selector | Select source rule number 2, counting from zero, not version 2. |
+| `seed { original(valuation); }` | Selector | Select initial versions. |
+| `recursive { original(valuation); }` | Selector | Select recursive step versions. |
+| `delta(Path@1) { original(join_order); }` | Selector | Select versions whose delta comes from `Path` at body clause 1. This does not force it to be read first. |
+| `join_order(A, B);` | Constraint | Require the complete first-read order of reorderable positive atoms. This does not select a join algorithm. |
+| `original(join_order);` | Constraint | Preserve each version's recorded first-read order. Partial reads may differ. |
+| `original(valuation);` | Constraint | Preserve the complete recorded valuation, including partial reads, not the entire physical plan. |
+| `original(execution_model);` | Serial CPU constraint | Preserve each version's recorded delivery model. |
+| `execution_model(push);` | Serial CPU constraint | Require the producer to send rows to the consumer. |
+| `execution_model(pull);` | Serial CPU constraint | Require an iterator from which the consumer requests rows. |
+| `execution_costs(pull => price(0,3), push => price(1,1));` | Serial CPU program | Supply startup and per-work costs for both models. Prices do not force either model. |
+| `grain_size(8);` | Parallel CPU constraint | Set the scan grain to 8 rows. The runtime can widen it; the final chunk may be shorter. |
+| `sequential_threshold(32);` | Parallel CPU constraint | Run the scan inline below 32 rows. Larger scans can still run inline. |
+| `chunks_per_worker(3);` | Parallel CPU constraint | Target 3 chunks per worker, not an exact chunk count. The budget must be 1–65,535. |
+| `size_ratio(Path, 4);` | GPU program | Set the sorted-run merge ratio for `Path` to 4. The relation must own its maintenance and the ratio must be at least 2. |
+| `expansion_pool(private);` | GPU constraint | Disable work sharing through the expansion pool. |
+| `expansion_pool(shared);` | GPU constraint | Allow idle blocks to claim batches from eligible expansions. |
+| `expansion_pool(frontier(3));` | GPU constraint | Use 3 launches, including the first, to resume unfinished expansion work. Requires at least 2 launches, distributed roots and an eligible terminal. |
+| `factor_root(true);` | GPU constraint | Group an eligible delta-first read by key so the rest of the rule can run once per group. |
+| `split_levels(true);` | GPU constraint | Request separate launches for eligible first or final range expansions. |
+| `distribute_roots(true);` | GPU constraint | Spread root rows across blocks. This is separate from sharing descendant work. |
+| `reserve_previous_output(true);` | GPU constraint | Use the previous validated output count as a capacity hint. Invalid for seeds. |
+| `recursion(rounds);` | GPU program | Keep ordinary recursive rounds. |
+| `recursion(sweep);` | GPU program | Request immediate closure on eligible propagation steps. Other steps keep rounds. |
+
+Nested selectors intersect; empty selections fail. Repeated constraints
+must agree. For example, `push` and `pull` above are alternatives, not
+successive assignments. The three CPU scan constraints require a
+partitionable scan. The four GPU Boolean properties also accept `false`.
+
+For a join order, the planner can adopt a matching proposal, reuse the
+input valuation or construct a checked whole-atom valuation from the
+permutation. It reprices shared indexes and checks the result with the
+compiler. Missing, ambiguous, repeated or ineligible occurrences reject.
+See the [formal semantics](formal/CONFORMANCE.md#15-implementation-constraints-and-finite-search).
 
 Terminology follows [Soufflé rule scheduling](https://souffle-lang.github.io/handtuning), [database execution models](https://15445.courses.cs.cmu.edu/fall2025/notes/13-queryexecution1.pdf) and [compiler passes and analyses](https://mlir.llvm.org/docs/PassManagement). The syntax is SRDatalog's, not a parser for those systems.
 
@@ -185,11 +210,17 @@ let result = policy.plan(&input, &evidence, None, Default::default())?;
 `install` consumes a vocabulary. A collision rejects the entire import;
 `match` and `fn` are reserved at statement heads. `original` is an ordinary
 operation installed by `core`; `Names::extension` resolves its property argument.
-The stock provider recognizes a leading `backend(x) { ... }` definition.
+The stock provider recognizes a leading `backend(x) { ... }` function
+or a [graph strategy](#backend-choices-in-the-cli) in `backend { ... }`.
 `backend(x);` is an ordinary call if a package defines it. Namespaces are
 identifiers, not module paths loaded from disk.
 `Program::leaf`, `under` and `sequence` also construct programs
-directly. `Statement::focus` narrows the selected origins.
+directly. `Statement::focus` narrows the selected origins. For source-aware
+operations, `Statement::focus_with` tests an origin and `Statement::constrain_with`
+computes a typed value for each selected version. Both receive a read-only
+`RuleSource` with the same occurrence lookup used by `delta` and `join_order`.
+An application can register another projection operator with
+`lib.define("recorded", schedule::projection)?` without changing the parser.
 
 ### An external batch policy
 
@@ -239,7 +270,8 @@ let (plan, receipt) = planner.select(
 ```
 
 `Library::define` alone makes an operation callable, not searchable.
-Use `Library::propose` for input-dependent **schedule** alternatives and
+Use `Library::propose` for input-dependent **schedule** alternatives,
+`Library::refine` for alternatives derived from a **solved query**, and
 `Library::optimization` for alternatives discovered at an **IR** boundary.
 `Library::compile` checks just the written program. To restrict an automatic
 site use its pin, not a second contradictory assertion: a reached conflict
@@ -247,6 +279,48 @@ is a checked error, not a cheap or skipped candidate. There is no discovery
 of unlinked crates. The distributed `cq-cost` links the stock packages; a
 composition binary must link additional ones and supply an appropriate
 objective. Neither binary infers a runtime cost from a pass name.
+
+### Searching alternatives from a solved query
+
+A composition crate can inspect a checked solution before deciding which
+additional schedules to try. For a single binary join with variant 0:
+
+```rust
+use cq_cost::cost::formula::schedule::{Program, Statement, packages::JoinOrder};
+
+lab.refine("order", |env| {
+    let hole = &env.report.holes[0];
+    let order = &hole.candidates[hole.selected].plan.order;
+    let pin = |xs| Program::leaf(Statement::global::<JoinOrder>(0, xs));
+    Ok(vec![
+        ("keep".into(), pin(order.clone())),
+        ("reverse".into(), pin(order.iter().rev().copied().collect())),
+    ])
+})?;
+```
+
+Install `lab` under that name. `lab::order=reverse` pins the second arm.
+These are **first-read orders**, not frozen partial-read valuations.
+The [executable example](../planning/planners/cost/tests/support/requests.rs)
+combines two batch sizes with both orders. The application price prefers
+the opposite order to the solver's first choice. Four complete candidates
+consume the budget; the two discovery solves do not. An incompatible
+manual `join_order` still fails.
+
+Each reached parent is solved once for discovery. All installed refiners
+read the same `PlanningContext`; none receives a mutable report. They can
+inspect the solver's shortlist, checked order witnesses and shared demands.
+A nonempty family adds one named choice. Return an empty list when it does
+not apply, or an empty program as an explicit unchanged arm. Children add
+ordinary schedule statements. The planner checks the combined constraints
+on the original export and solves again, including shared-index costs and
+production checks. This is one refinement round, not a fixed point or an
+exhaustive enumeration. With no refiners there is no discovery solve.
+
+Use `Planner::select` for a custom price, `MacroPlanner::plan` for one
+recording or `MacroPlanner::plan_exports` for a graph of recordings.
+`Library::compile` still checks only what is written. The stock binaries
+do not automatically load application refiners.
 
 ### Replacing the join-order analysis
 
@@ -277,6 +351,39 @@ MiniLinq reconstructs the steps, keys and costs. A compiler provider can
 read `env.proposals.witness::<MyDecision>(hole)` only for a matching selected
 valuation. Unassigned holes use the ordinary estimate search. To run the
 stock analysis explicitly, pass `cq_cost_model::variables::measured`.
+
+### Comparing policies on one prepared model
+
+Use [`native::search_orders::<P, _>`](../planning/planners/cost/src/cost/formula/native.rs)
+when the alternatives depend on the model's statistics, not on a previous
+winner. It takes the same arguments as `native::search::<P>`, followed by
+a function from `(&Model, &Schedule)` to `Result<Search<A, ExportError>>`
+where `A` implements `OrderPolicy`. The search may borrow the model.
+This is a Rust composition API, not a new schedule statement.
+
+For example, the [cursor test](../planning/planners/cost/tests/support/provider.rs)
+offers `drive=r` and `drive=s` for a join of `R` and `S`. With no manual
+constraint the price of the finished packet can favor either order. With
+this schedule both policies must produce the same first read, even when
+the price favors `R`:
+
+```text
+join_order(S, R);
+```
+
+The generator runs once per reached rule schedule, before selection.
+Both policies see the same initial model; neither inherits exclusions or
+index charges from the other. Within **one** branch a second rule can reuse
+the first rule's index. A manual order that changes the checked valuation
+rebuilds the affected branch's model and calls that policy again. It does
+not run the generator again. Supplying a second policy via
+`Statement::order_policy` is an error.
+
+Policy and backend decisions share the receipt and `--max-plans` semantics.
+Replay reconstructs the chosen branch without pricing its siblings. This
+does not enumerate every possible join order. Use `Library::refine` instead
+when a family must inspect a solved plan; installing a refiner still incurs
+its discovery solve.
 
 ### Replacing valuation search and prices
 
@@ -498,10 +605,12 @@ check eligibility. An error aborts; `Ok(false)` excludes the plan. With
 no eligible result neither mode calls the emitter. Exact replay checks
 the receipt and skips pricing. Neither path passes a score or receipt to the
 emitter. A rejected winner is an error, not permission to try another.
-The CLI uses `Schedule::prepare_with` and `MacroProgram` for `datalog!`.
-Checking the macro ABI requires serializing and resolving every reached
-candidate before ranking; only the winner needs a hash. `Planner::select`
-also supports objectives on already fingerprinted `PhysicalPlan`s.
+With a fixed backend, the CLI uses `Schedule::prepare_with` and checks
+the macro ABI before ranking each candidate. With a backend strategy,
+it ranks checked plan/packet pairs and constructs the macro assembly
+only for the winner. Both paths check the edited assembly and resolve
+the macro ABI before publication. `Planner::select` also supports
+objectives on already fingerprinted `PhysicalPlan`s.
 
 ### Identifier meanings
 
@@ -513,6 +622,17 @@ the operation resolves `push` to a typed value, `ExecutionModel::Push`.
 The same mechanism binds recursion strategies and expansion pools. Use
 bare or qualified names in schedules, not serialized JSON enum values.
 
+The parentheses do not always denote a function call. A rule property is
+a predicate on a candidate. In scope `S`, `execution_model(push);` requires
+`model(plan, v) = Push` for every `v` in `S`. It does not execute a query,
+set a mutable variable or apply `push` to anything. A second constraint
+intersects with the first. `push` and `pull` are constants; `price(0,3)`
+is a constructor application producing a `Price`. In `execution_costs`,
+`=>` pairs each model with a price. Either side accepts a constant or a
+constructor of the corresponding type, including one from another package.
+The stock serial backend implements exactly two delivery protocols. Adding
+another name for a protocol is not the same as implementing another one.
+
 `Library::constant` binds a value, not a textual substitution. A parser
 receives `(names, args)` and can use `names.value::<T>(args)` for a single
 identifier or `names.resolve::<T>(input)` within a larger argument. Bare
@@ -523,6 +643,47 @@ A new binding `lab::stream` of type `ExecutionModel` is usable as
 `cpu::execution_model(lab::stream)`. Wrong types, undeclared values and
 using an operation as a value reject during elaboration, including in arms
 not selected. A constant does not add a variant to a closed Rust enum.
+
+`Names::evaluate::<T>` accepts a constant or a constructor application.
+For multiple terms, parse each as `cq_schedule_graph::ValueTerm` and call
+`names.evaluate_term::<T>(term)` after parsing the enclosing syntax.
+`names.table(args, domain)` checks a total map on a finite domain and
+returns values in domain order. Aliases of one key cannot cover two keys.
+The serial package supplies `[ExecutionModel::Pull, ExecutionModel::Push]`;
+the lookup API does not know these names or require a two-element domain.
+The constructor's result type is checked **before** calling its elaborator.
+Inside a constructor, bare identifiers refer to its own package, not the
+calling operation's package. An application can supply another spelling
+of the same GPU policy without changing a parser or adding a plan field:
+
+```rust
+let mut lab = Library::default();
+lab.constructor("resume", |_, args| {
+    Ok(ExpansionPolicy::ResumePasses(syn::parse2::<syn::LitInt>(args)?.base10_parse()?))
+})?;
+library.install("lab", lab)?;
+```
+
+`expansion_pool(lab::resume(3));` and `expansion_pool(frontier(3));`
+constrain the same coordinate. Saving the plan prints the latter, regardless
+of input spelling. Replace old `resume_passes(n);` statements with
+`expansion_pool(frontier(n));`. `frontier` is a constructor, not a statement.
+Numeric scan properties and Boolean rule properties also accept registered
+values of their respective types (`usize` and `bool`).
+
+For a new per-version equality on a Datalog macro result, implement
+[`RuleProperty`](../planning/planners/cost/src/cost/formula/schedule/property.rs).
+Register it with `package.rule_property::<P>(None)?` and register its
+rendering with `printer.rule_property::<P>("lab")` for the chosen namespace.
+The property supplies parsing, applicability, observation of the selected
+plan and recovery from the report. `Display` writes the argument, not the
+enclosing operation. The provider still has to implement the decision;
+recording a value in a report does not implement it. The
+[external width policy](../planning/planners/cost/tests/support/requests.rs)
+checks the emitted stage, including rejection after an incompatible edit.
+For non-equality constraints or a private result type use `Domain` and
+`Request` directly. Stock global and relation policies use those interfaces,
+not `RuleProperty`.
 
 **MiniLinq example.** The [relational package](../planning/planners/datalog/src/relational.rs)
 takes a MiniLinq `Realization` (Physical plus Structures), not a Datalog
@@ -1138,7 +1299,54 @@ views: moving atoms into helper rules can invalidate their addresses.
 Hoisting that would replace a non-default placement with the stock one
 is rejected.
 
+### Creating a provider package
+
+From an SRDatalog checkout, create an independent Cargo project. The
+generator does not edit the workspace or register a name in the compiler.
+
+```sh
+cargo run --locked -q -p cq-datalog-schedules --bin cq-compile -- \
+    new-provider row-batches
+cd row-batches
+cargo test
+cargo run -- 7
+cargo run -- 7 single
+make proofs
+```
+
+The example partitions seven ordered rows. Automatic search minimizes the
+number of batches, selecting exclusive ends `[4, 7]`. Pinning `single`
+produces `[1, 2, 3, 4, 5, 6, 7]`. Both commands replay the selected path
+and check the input and residual identities. No dataset or GPU is needed.
+
+- Edit `schedule.dl` for the alternatives. In `src/lib.rs`, `library()`
+  defines the typed passes, `plan` prices alternatives, and `Batches`
+  accepts only offsets implementing the selected width. The offsets are
+  generated only for the winner. Other applications can install the library
+  under their own namespace.
+- `Provider.v` proves the example's partition law using `ProviderV1`.
+  `make proofs` requires Cargo, Python 3, Make, `coq_makefile` and `coqc`.
+  It checks the actual Rust example's boundaries in Rocq. Replace the law
+  and test when changing semantics; a generated proof is not certification
+  of arbitrary Rust.
+- `--out DIR` specifies the **new** project directory, not its parent.
+  Existing paths are rejected. `--srdatalog CHECKOUT` selects the source
+  tree (default: the tree used to build `cq-compile`). The generated manifest
+  uses absolute path dependencies on `cq-schedule` and `cq-schedule-graph`;
+  update both paths if the checkout moves. Do not publish a local manifest
+  as a portable package.
+
 ### Scheduling compiler passes
+
+Inspect the **linked** stock packages with
+`cargo run --locked -q -p cq-datalog-schedules --bin cq-compile -- --inventory`.
+The JSON separates compiler graph names (including `cq::` and `rule::`),
+registered macro prefix paths, schedule names and backend operations. These
+are registrations, not all legal arguments, IR fields or implicit choices
+inside those operations. For example, `schedule[by_head]` invokes one
+registered operation whose package parses `by_head`. It is not a second
+planner keyword. An application can inspect its own `Library::vocabulary()`
+and `Registry::paths()` rather than copying the stock list.
 
 A rule strategy resolves selectors against **one export**. To change the program that gets exported (e.g. specialize a view before choosing indexes), use a compiler graph. You can replay a graph alone or run the same strategy on [each export it produces](#searching-across-export). The [offline package](../planning/planners/datalog/src/lib.rs) links compiler functions, not procedure names loaded from text. For example, save this as `build.dl`:
 
@@ -1289,12 +1497,17 @@ No search, receipt lookup or ranking runs in the query.
 [The CPU guard](../tools/check_schedule_expansion.py) reads both programs
 above and checks joint search against exact graph export followed by
 `cq-cost plan`. [The Rust API](../planning/planners/cost/src/selection.rs)
-does not require a macro backend: `selection::candidates` binds proposals
-to one borrowed or owned export, and its callback can use `Schedule::realize`
-with a private output type. Use `Search::bind` to attach that expression
-to each prefix, `constrain` for pins and `Mode::select` for checked replay
-or bounded selection. The caller supplies eligibility, price, emission and
-identities. See the [private read example](../planning/planners/cost/tests/support/requests.rs).
+does not require a macro backend: `selection::candidates` returns a
+dependent `Search` over one borrowed or owned export. Its callback can use
+`Schedule::realize` with a private output type. Pass the same profile and
+valuation space for discovery and the final solve. Use `selection::exports` for a sequence of
+graph exports. It validates the recording and calls the registered
+provider's replay guard before linking each export's proposals. Use
+`constrain` for pins and `Mode::select` for checked replay or bounded
+selection. Supply eligibility, price, emission and input/output identities.
+[The cursor example](../planning/planners/cost/tests/support/provider.rs)
+prices two join orders for a private instruction set. Changing its price
+changes the winner; replay reconstructs the saved bytes without repricing.
 
 ### Parallel and GPU graph results
 
@@ -1353,48 +1566,165 @@ fn(tokens) {
 ```
 
 For a private backend, supply its `Provider::check_incumbent` together
-with its selection, validation and emission functions. The default guard
-requires exact equality to the reconstructed serial program. Link the
-application vocabulary with `native::parse_with` and pass its compiler,
-rule library and strategy to `MacroPlanner::plan_exports` as in the
-[private compiler test](../planning/planners/cost/tests/support/native.rs).
+with its selection, validation and emission functions. There is no implicit
+serial replay guard. `Incumbent::reconstruct` supplies the recorded and
+reconstructed Round for comparison; a different representation can check
+`Incumbent::input()` directly. Both must account for the whole recording.
+Link with `native::parse_with`. For macro output use `MacroPlanner::plan_exports`
+as in the [private compiler test](../planning/planners/cost/tests/support/native.rs);
+for other outputs use `selection::exports` as above.
 The `cq-compile` binary enables `cq-cost/device-replay`; a library client
 using the stock GPU guard must enable it too.
 
 ### Compiler passes and analyses
 
-Only compiler authors need a graph. An optional `backend(plan) { ... }` at the beginning of a strategy defines the compiler function. It runs **after** the planner selects the physical plan. Omission uses the target's default. Analyses borrow the input; passes consume their inputs and return typed outputs. The [code generator](../planning/planners/cost/src/cost/formula/emit.rs) serializes the result for the macro.
+Only compiler authors need a graph. An optional `backend(plan) { ... }` at the beginning of a strategy defines one fixed compiler function. Omission uses the target's default. Analyses borrow the input; passes consume their inputs and return typed outputs. The [code generator](../planning/planners/cost/src/cost/formula/emit.rs) serializes the result for the macro.
 
 #### Stock compiler vocabulary
 
 ```text
-find_push_rules compile_serial chunks_per_worker partition_scans plan_expansion compile_gpu
+find_push_rules compile_serial assemble_serial chunks_per_worker partition_scans plan_expansion compile_gpu
 ```
 
 | Target | Analysis | Pass | Result |
 | --- | --- | --- | --- |
 | Serial CPU | `find_push_rules` | `compile_serial` | Per-rule push evaluators and the pull fallback |
+| Serial CPU | Fused into the pass | `assemble_serial` | Same evaluator queue without an intermediate graph binding |
 | Parallel CPU | `chunks_per_worker` | `partition_scans` | Chunk counts paired with the corresponding scans |
 | GPU | `plan_expansion` | `compile_gpu` | Expansion buffers, recursive evaluation and per-rule execution settings |
 
-These names belong to a [linked library](../planning/planners/cost/src/cost/formula/native.rs), not to the grammar. Extend `native::library()` with `analysis`, `pass` or `binary_pass`, then use `native::Compiler::new(target, &library, graph_source)` and `policy.plan_with(..., |env| compiler.compose(env))`. The graph's endpoint types are `Rc<SerialPlans> → SerialProgram`, `Rc<ParallelPlan> → ParallelProgram` or `Rc<GpuPlan> → GpuProgram`. The graph receives the selected plan, not evidence or candidate prices; its output must implement that selection. For other endpoints use `Library::backend` below. A component needs a name describing its effect, typed ports and a checkable obligation. It does not need a new field in the language. Linked Rust implementations are trusted; the graph checker does not prove their meaning.
+These names belong to a [linked library](../planning/planners/cost/src/cost/formula/native.rs), not the grammar. Start with an empty `Library`, install only `native::serial_operations()`, `parallel_operations()` or `device_operations()` as needed, or use `native::library()` for all three. Add operations with `analysis`, `pass` or `binary_pass`. The compiler graph receives the selected plan, not evidence or candidate prices. The [independent serial implementation](../planning/planners/cost/tests/support/stock.rs) uses `tuning::serial_prices` and `emit::serial_base` without calling the stock selector or terminal emitter.
 
-The three defaults implement `native::Provider`. For different selection
-and packet types, implement that same trait and pass `native::register::<P>()`
+A compiler can also replace the two-operation graph with a single
+[checked pass](../planning/planners/cost/tests/support/fused.rs) in an
+empty library. The [parallel](../planning/planners/cost/tests/parallel_formula.rs)
+and [GPU](../planning/planners/cost/tests/partition.rs) consumers construct
+partition budgets and expansion packets independently, keeping the stock
+selector and macro emitter. Both compare the serialized pipelines.
+
+For an independent compiler, implement [`cq_schedule_graph::Backend`](../planning/schedule-graph/src/lib.rs).
+`library.compile_backend::<P>(P::GRAPH)` links a function from a borrowed
+emission context and an owned, validated `Rc<P::Plan>` to `P::Output`.
+The caller establishes plan validity. The library checks the actual graph
+packet against that plan, rejects retained owners, then calls the emitter.
+No Datalog export, evidence schema or stock cost model is involved.
+`cq_schedule::policy::plan_with_receipt` ranks or replays a checked space
+with application-supplied eligibility, price, emission and identities.
+[The private layout test](../planning/schedule-graph/tests/private.rs)
+uses neither engine.
+
+### Backend choices in the CLI
+
+Put a graph strategy before the rule schedule in the same `--schedule`
+file for `cq-cost plan` or `cq-compile --emit pipeline`. This CPU example
+compares two ways of implementing the **same** rule decisions:
+
+```text
+backend {
+    assembly <- {split, fused};
+    match assembly {
+        split => {
+            fn(plan) {
+                ids <- find_push_rules(&plan);
+                packet <- compile_serial(plan, ids);
+                return packet;
+            }
+        }
+        fused => {
+            fn(plan) {
+                packet <- assemble_serial(plan);
+                return packet;
+            }
+        }
+    }
+}
+```
+
+`backend` is the provider's `ENTRY` name. Its body is a regular graph
+strategy, so a registered optimization may also generate alternatives
+from the actual solved plan. `--bind assembly=fused` fixes just that choice.
+Without the pin, two exports × two rule plans × two backend arms count
+as eight complete paths under one `--max-plans` bound. Save the receipt
+with `cq-cost --save-selection` or capture the JSON printed by `cq-compile`.
+Replay it with the original strategy and `--replay-selection`. An editable
+`--save-schedule` records query decisions, not compiler definitions.
+
+The stock score is the report's estimated work, not compiler time. Both
+arms tie here and must generate identical Rust. For a packet-specific
+price use `native::search` in a composition crate. Every reached packet
+must agree with its selected plan. Only the winning packet is emitted,
+edited and checked against output requests and the macro ABI. Failure
+stops publication; there is no fallback to a different arm.
+
+### Searching backend implementations
+
+Use `library.search_backend::<P>(source)` instead of `compile_backend`
+when the compiler can make further choices. It links a reusable function
+from a validated `Rc<P::Plan>` to a search over checked programs. For
+example, this [executable graph](../planning/schedule-graph/tests/backend.rs)
+fills twelve cells without crossing a row boundary:
+
+```text
+fn(row) {
+    stores <- unroll(row);
+    return stores;
+}
+```
+
+`unroll` is a registered optimization, not a built-in. It introduces a
+private loop IR and offers `lanes` only up to the selected row length.
+For `row=2` the widths are 1 and 2; for `row=4` they are 1, 2 and 4.
+In Rust, bind the linked function **before** ranking:
+
+```rust
+let compile = library.search_backend::<Fill>(source)?;
+let plans = rows().bind(compile).constrain(pins);
+```
+
+Price `candidate.plan()` and `candidate.program()` together. With the
+example price `row length + store count`, row 2 costs at least 8 and row
+4 costs 7 with four lanes. Choosing the smaller row first would lose the
+best plan. The budget covers five complete paths, not two separate searches.
+Pin `row=4, lanes=2` to force six stores, or replay the saved bindings
+without pricing. Call `candidate.emit(context)` on the winner only.
+A graph that changes the plan fails before eligibility or pricing; a
+retained plan owner prevents emission.
+
+### Using a Datalog recording
+
+To use the Datalog solver, also implement `native::Provider` with
+`Context<'a> = LoweringContext<'a>` and `Error = ExportError` on the backend.
+The three defaults use this API. Pass `native::register::<P>()`
 in place of the target to `native::parse_with` or `Compiler::new`. `select`
 proposes a plan; `validate` checks it against the solved query. The linked
 `GRAPH` maps `Rc<P::Plan>` to `P::Program`. `check` compares the result
 against the same decision before `emit` receives ownership. `ENTRY` names
 the optional source definition. See the [private packet example](../planning/planners/cost/tests/support/native.rs).
+For backend alternatives, pass a graph and a rule strategy separately to
+[`native::search::<P>`](../planning/planners/cost/src/cost/formula/native.rs).
+It joins exported inputs, rule choices and graph choices into one `Search`.
+[Refiners](#searching-alternatives-from-a-solved-query) can open additional
+rule choices before the graph runs. Here edits target `P::Plan`
+before validation. Output requests check `P::Output` after winner emission;
+failure stops publication, not a retry. [The cursor consumer](../planning/planners/cost/tests/support/provider.rs)
+checks both rule orders, pins the graph and replays both decisions.
+`MacroPlanner::plan_exports` accepts either the fixed compiler or a linked
+graph strategy from `native::parse_with`. Its edits target `CodegenPlan`,
+not the provider's private plan.
+
 Use `native::printer::Printer::standard()` and add `global` or `rule`
 renderers to include application choices in an editable schedule. Renderers
 run in registration order; they must print names the intended reader links.
 
-This boundary still targets a Datalog export and a `CodegenPlan`. The
-stock targets, cost estimator, numeric request, report and macro packet
-are concrete contracts. A new optimizer fitting those contracts needs no
-new language production. A new hardware target, wire field or runtime
-protocol is not implemented by registering a name.
+`P::Goal` specializes the operations at `P::GOAL`. `P::Output` is the
+result of `Compiler::compose`, not necessarily a macro packet. `check_input`
+determines which recordings the provider accepts. `Target` describes a
+stock recording family and chooses defaults for the stock CLI; it is not
+a registry of all compiler implementations. A new provider can consume an
+existing Datalog recording without changing that enum. The evidence wire
+format, Datalog solver, stock report, macro ABI and runtime protocols are
+still concrete. A new field in one of those contracts needs a reader and
+a writer; registering a name cannot extend a wire format.
 
 In particular, do **not** model `decompose`, `grade` and `print` as universal compiler stages. These are names in the existing macro ABI:
 
@@ -1439,12 +1769,17 @@ fn(x) {
 
 In a schedule, `fn(q) { ... }` acts on the focused CQ queue and uses
 `RuleContext`. In a composition crate, `library.backend::<A, B>(&input,
-&program, graph_source)` checks the graph against `TargetContext` and binds
+&program, goal, graph_source)` checks the graph against the supplied goal and binds
 it to the export. `backend.plan_with(&input, &evidence, profile, space,
 lower)` runs the existing solver, calls `lower(&PlanningContext)` once for
 the initial `A`, then returns the planner's report and the graph's `B`.
-Neither port must be a CQ queue. If the program contains assembly edits,
-`A` must be `CodegenPlan`; the policy applies those edits before the graph.
+Neither port must be a CQ queue. `Statement::edit::<A>` registers an
+assembly edit; `edit_with` can specialize it using the focused variants
+and bound facts. Its `EditContext` exposes the input and `request::<R>()`,
+not the solver's proposals. Every edit must accept `A` **before** lowering begins.
+Edits run in source order, then the graph produces `B`, then requests
+check that final result. Only a macro-specific edit requires `CodegenPlan`.
+See the [vector-to-byte example](../planning/planners/cost/tests/support/requests.rs).
 
 `Schedule::realize` is the equivalent interface for a Rust transformation
 instead of a parsed graph. Read `env.request::<R>()` for a linked request.
@@ -1456,6 +1791,14 @@ Use `Schedule::plan` for the normal `PhysicalPlan` and replay pipeline.
 See [graph ownership](formal/CONFORMANCE.md#14-graph-ownership).
 
 ### Proof and code-generation boundary
+
+[ProviderV1.v](formal/proofs/calculus/ProviderV1.v) states the obligations
+for checked transformations, backend composition and typed edits.
+[Cursor.v](formal/proofs/calculus/Cursor.v) instantiates the backend law:
+accepted instruction bytes decode to exactly the solved occurrence order.
+Run `make -C doc/formal proofs provider` to check the proofs and compare
+the Rust consumer's two outputs and reversed packets with Rocq. These are
+checks of a traversal encoding, not proofs of query evaluation or timing.
 
 [Schedule.v](formal/proofs/routes/Schedule.v) proves replay and selection sound **assuming each local rule is sound**, preservation of old derivations under disjoint extension, and context transport for related total deterministic components. [Policy.v](formal/proofs/routes/Policy.v) proves intersection semantics for focused pins and impossibility of satisfying a conflict. These are proofs about the mathematical interpreter, not verified extraction of the Rust implementation or proofs about arbitrary callbacks, effects or CUDA. Run `bash doc/formal/proofs/check.sh` with Rocq.
 
@@ -1677,7 +2020,12 @@ the executable assignment is in `pipeline`.
 
 Use `--phased 0` for whole-atom orders, or `--phased N` to allow up to `N` occurrences to be read in phases (default `1`). `--partial-reads rows` charges visits per matching row; `distinct` asserts that the implementation actually visits each distinct retained value once. It does not enable such an implementation.
 
-For [manual tuning](../README.md#tune-one-decision-and-compare), edit `--save-schedule` output and regenerate with `--schedule`. The former `--tuning` JSON input is retired. For serial prices, `execution_costs(pull(0,3), push(1,1));` supplies each model's startup and per-work costs. Both models are required, in either order. A pin restricts a choice; it cannot make an illegal plan legal. The report's `.tuning` fields below describe the resulting constraints, not an input language.
+For [manual tuning](../README.md#tune-one-decision-and-compare), edit `--save-schedule` output and regenerate with `--schedule`. The former `--tuning` JSON input is retired. In older schedules, replace `execution_costs(pull(0,3), push(1,1));` with `execution_costs(pull => price(0,3), push => price(1,1));`. Both models are required, in either order. A pin restricts a choice; it cannot make an illegal plan legal. The report's `.tuning` fields below describe the resulting constraints, not an input language.
+
+Only constrained rule properties are present in `variants`. Unconstrained
+properties are omitted rather than filled with `null`. An application
+property needs a report key distinct from other properties on the same
+variant. Reports are output only; replay the saved schedule, not this map.
 
 | JSON field | Scope and meaning |
 | --- | --- |
@@ -1703,7 +2051,7 @@ use cq_cost::cost::formula;
 use cq_cost_model::record::Origin;
 let mut pins = formula::PlanConstraints::default();
 pins.restrict(&input, |o| matches!(o, Origin::Rule { variant: 0, .. }),
-    formula::RuleConstraints { chunks_per_worker: Some(3), ..Default::default() })?;
+    formula::RuleConstraints::one::<formula::schedule::packages::ChunksPerWorker>(3))?;
 let result = formula::plan_constrained(&input, &evidence, None, Default::default(),
     &pins, |env| env.standard())?;
 ```

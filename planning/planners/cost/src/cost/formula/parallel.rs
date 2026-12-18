@@ -5,7 +5,7 @@ use super::{Origin, PlanningContext, Result, error, round, schedule::Domain};
 use cq_cost_model::{HoleAdvice, record::Version, skew, variables::Cascade};
 use cq_datalog_partition::{self as partition, CHUNKS_PER_WORKER, DEFAULT_GRAIN, ScanPolicy, StorageReplay, storage_replay};
 use cq_evidence::{Claim, DegreeRequest, RationalFact};
-use cq_schedule::policy::Alternatives;
+use cq_schedule::policy::{Alternatives, Ranked};
 use cq_syntax::{declared_evidence::EvidenceView, symbol_name};
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -192,7 +192,8 @@ pub fn check_incumbent(original: &round::Program, serial: &round::Program) -> Re
 }
 
 impl ParallelPlan {
-    pub(super) fn budgets(&self) -> impl Iterator<Item = cq_datalog_partition::ChunkBudget> + '_ {
+    /// The partition packet's owners and chunk counts in canonical order.
+    pub fn budgets(&self) -> impl Iterator<Item = cq_datalog_partition::ChunkBudget> + '_ {
         self.variants.iter().map(|(&variant, scan)| cq_datalog_partition::ChunkBudget {
             variant, per_worker: scan.chunks_per_worker,
         })
@@ -399,48 +400,55 @@ impl Load<'_> {
     }
 }
 
-fn choose(
-    env: &PlanningContext<'_, '_>,
-    variant: usize,
-    load: Option<&Load<'_>>,
-    machine: Option<&Machine>,
-    incumbent: ScanSettings,
-) -> Result<Scan> {
-    let measured = load.zip(machine);
-    // Planning.stable_rank: offer the recorded scan first, then inline at the
-    // predicted size and compare one, two and four chunks per worker.
-    // Later offers must beat this ordered family at the same invocation.
-    let stock = Alternatives::new(incumbent)
-        .extend(measured.map(|(l, _)| ScanSettings {
-            sequential_threshold: l.rows.saturating_add(1),
-            ..incumbent
-        }))
-        .extend(measured.into_iter().flat_map(|(l, m)| {
-            [1, 2, CHUNKS_PER_WORKER].map(|chunks_per_worker| ScanSettings {
-                grain_size: l.rows.div_ceil(m.workers.saturating_mul(chunks_per_worker)).max(1),
-                chunks_per_worker,
-                sequential_threshold: 0,
-            })
-        }));
-    let best = env.alternatives::<ParallelScan, _>(&variant, stock)?
-        .try_select(|settings| -> Result<_> {
-            check_budget(settings.chunks_per_worker)?;
-            check_grain(settings.grain_size)?;
-            Ok(measured.and_then(|(l, m)| l.price(m, settings)))
-        })?;
-    Ok(Scan {
-        grain_size: best.value.grain_size,
-        chunks_per_worker: best.value.chunks_per_worker,
-        sequential_threshold: best.value.sequential_threshold,
-        driver_rows_per_call: load.map(|l| l.rows),
-        work_per_call: load.map(|l| l.work),
-        incumbent_cost: best.incumbent_cost,
-        cost: best.cost,
-        manual: false,
+/// One adopted physical scan and its pricing evidence. No per-candidate
+/// lookup of relation sizes or reconstruction of the selected cascade.
+pub struct ScanOptions<'a> {
+    pub incumbent: ScanSettings,
+    load: Option<Load<'a>>,
+    machine: Option<&'a Machine>,
+}
+
+impl ScanOptions<'_> {
+    /// Recorded policy, inline at the predicted size, then one, two and
+    /// four chunks per worker. Linked offers may extend this stable order.
+    pub fn candidates(&self) -> Alternatives<ScanSettings, impl Iterator<Item = ScanSettings> + '_> {
+        let measured = self.load.as_ref().zip(self.machine);
+        Alternatives::new(self.incumbent)
+            .extend(measured.map(|(l, _)| ScanSettings {
+                sequential_threshold: l.rows.saturating_add(1),
+                ..self.incumbent
+            }))
+            .extend(measured.into_iter().flat_map(|(l, m)| {
+                [1, 2, CHUNKS_PER_WORKER].map(|chunks_per_worker| ScanSettings {
+                    grain_size: l.rows.div_ceil(m.workers.saturating_mul(chunks_per_worker)).max(1),
+                    chunks_per_worker,
+                    sequential_threshold: 0,
+                })
+            }))
+    }
+
+    /// Invalid settings are errors even if no price can be established.
+    pub fn quote(&self, settings: &ScanSettings) -> Result<Option<f64>> {
+        check_budget(settings.chunks_per_worker)?;
+        check_grain(settings.grain_size)?;
+        Ok(self.load.as_ref().zip(self.machine).and_then(|(l, m)| l.price(m, settings)))
+    }
+}
+
+/// Select scan policies without constructing a compiler graph or queues.
+pub fn select(env: &PlanningContext<'_, '_>) -> Result<ParallelPlan> {
+    select_with(env, |variant, options| {
+        env.alternatives::<ParallelScan, _>(&variant, options.candidates())?
+            .try_select(|settings| options.quote(settings))
     })
 }
 
-pub(super) fn select(env: &PlanningContext<'_, '_>) -> Result<ParallelPlan> {
+/// Replace the local ranking while retaining layout replay, variant identity,
+/// scan accounting and the projection of manual coordinates onto the winner.
+pub fn select_with(
+    env: &PlanningContext<'_, '_>,
+    mut choose: impl FnMut(usize, &ScanOptions<'_>) -> Result<Ranked<ScanSettings, f64>>,
+) -> Result<ParallelPlan> {
     let recorded = env.recorded;
     let storage = storage_replay(&recorded.storage, &env.planned.storage)?;
     // The exported Round owns scan policy, not the outer shard certificate.
@@ -476,26 +484,40 @@ pub(super) fn select(env: &PlanningContext<'_, '_>) -> Result<ParallelPlan> {
                     None => env.proposals.evaluation_work(h)?,
                 };
                 let cascade = decided.and_then(|d| d.order.cascade.as_ref());
-                let selected = choose(
-                    env, variant, load(env, h, scan, &sizes, cascade, total).as_ref(), machine.as_ref(),
-                    ScanSettings {
+                let options = ScanOptions {
+                    load: load(env, h, scan, &sizes, cascade, total),
+                    machine: machine.as_ref(),
+                    incumbent: ScanSettings {
                         grain_size: prior.and_then(|p| p.grain).unwrap_or(grain),
                         chunks_per_worker: CHUNKS_PER_WORKER,
                         sequential_threshold: prior.and_then(|p| p.inline_below).unwrap_or(threshold),
                     },
-                )?;
-                policy.variants.insert(variant, selected);
+                };
+                let best = choose(variant, &options)?;
+                policy.variants.insert(variant, Scan {
+                    grain_size: best.value.grain_size,
+                    chunks_per_worker: best.value.chunks_per_worker,
+                    sequential_threshold: best.value.sequential_threshold,
+                    driver_rows_per_call: options.load.as_ref().map(|l| l.rows),
+                    work_per_call: options.load.as_ref().map(|l| l.work),
+                    incumbent_cost: best.incumbent_cost,
+                    cost: best.cost,
+                    manual: false,
+                });
             }
         }
     }
     // Policy.v: projects fixes only the requested coordinates. Complete
     // partial pins from the joint winner, never reuse its price after a pin.
     for (&variant, pin) in &env.constraints().variants {
-        if let Some(chunks) = pin.chunks_per_worker {
+        use super::schedule::packages::{ChunksPerWorker, GrainSize, SequentialThreshold};
+        if let Some(&chunks) = pin.get::<ChunksPerWorker>() {
             policy.set_chunks(variant, chunks)?;
         }
-        if pin.grain_size.is_some() || pin.sequential_threshold.is_some() {
-            policy.set_scan(variant, pin.grain_size, pin.sequential_threshold)?;
+        let grain = pin.get::<GrainSize>().copied();
+        let threshold = pin.get::<SequentialThreshold>().copied();
+        if grain.is_some() || threshold.is_some() {
+            policy.set_scan(variant, grain, threshold)?;
         }
     }
     Ok(policy)
