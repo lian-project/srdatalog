@@ -69,6 +69,8 @@ Input declarations bind Rust collections of tuples. The first rule seeds `Reach`
 
 **Search compiler and rule choices together:** `cq-compile --emit pipeline` combines the compiler graph and rule strategy in [one bounded search](doc/pipeline.md#searching-across-export). `--emit plans` instead exports one exact graph for inspection with `cq-cost`. See [parallel CPU and GPU graph results](doc/pipeline.md#parallel-and-gpu-graph-results) for target-specific requirements. Neither option is required to run a query.
 
+**Tune a physical decision without writing a schedule:** add `--explore delivery:0` to `cq-cost plan` or `cq-compile --emit pipeline`. Add `--bind delivery:0=push` to force the streaming implementation. The [physical search guide](doc/pipeline.md#physical-search-from-the-cli) explains variant numbers, parallel scans, GPU plans, and replay on DDisasm.
+
 **Control compilation directly:** the planner emits the same `pipeline { ... }` language you can write before `struct` in `datalog!`. For example, to prioritize the changing input in recursive rules and stream results into admission, insert this block before `struct Reachability;`:
 
 ```rust

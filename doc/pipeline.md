@@ -433,7 +433,7 @@ defines the coordinates accepted by `site`:
 
 | `DeviceChoice` | Exposed family |
 | --- | --- |
-| `Rule(v)` | Eligible root factorizations and compatible placements for variant `v`. Each realization uses its own cuts and prices. |
+| `Rule(v)` | Eligible root factorizations, expansions and compatible placements for variant `v`, including package offers. Each realization uses its own cuts and prices. |
 | `Maintenance(name)` | Recorded, stock and application merge ratios for one storage owner. For example `ratio_3` selects a ratio of three. |
 | `Cycle(v)` | The existing driver or `cycle_members` for a recognized recursive step, after checking the seed and step implementations. |
 
@@ -445,6 +445,54 @@ values outside that shortlist.
 
 Without `with_plans`, the provider keeps its normal selection. The stock
 CLI does not enable a product of every physical decision automatically.
+
+### Physical search from the CLI
+
+For an exported CPU query, look up `report.holes[].origin.variant` for the
+rule and delta of interest. It is not the hole number. With `plans.json`
+and its matching evidence, compare two implementations of variant zero:
+
+```sh
+cq-cost plan --plans plans.json --evidence facts.json --explore delivery:0 \
+  --max-plans 2 --out report.json --pipeline auto.rs --save-selection auto.json
+cq-cost plan --plans plans.json --evidence facts.json --explore delivery:0 \
+  --bind delivery:0=push --out tuned.json --pipeline tuned.rs \
+  --save-selection saved.json --save-schedule editable.dl
+cq-cost plan --plans plans.json --evidence facts.json --explore delivery:0 \
+  --replay-selection saved.json --out replay.json --pipeline replay.rs
+```
+
+`cq-compile --emit pipeline` takes the same `--explore` and `--bind`
+arguments and writes its selection to stdout. Repeat `--explore` to
+compare combinations. The stock providers publish these names:
+
+| Provider | Coordinate | Alternatives |
+| --- | --- | --- |
+| Serial | `delivery:V` | `pull` and `push` |
+| Parallel | `scan:V` | Complete grain, worker budget and inline cutoff for a partitionable scan |
+| GPU | `expansion:V` | Coupled expansion choices for one rule variant |
+| GPU | `maintenance:R` | Merge ratios for storage owner `R` |
+| GPU | `cycle:V` | Drivers for a recognized diagonal closure |
+
+These are provider-defined receipt keys. `Provider::alternatives` links
+them against the solved program, not the schedule parser. Misspelled or
+unavailable coordinates fail. A schedule that already fixes a coordinate
+may leave a singleton: it needs no binding. Replay must use the same
+exploration and the same active choices. `--save-schedule` instead records
+an editable fixed implementation, which can be planned without exploration.
+
+The CLI compares the whole-run relational bound first (known before
+unknown), then the provider's ordinal preference, then the receipt. Stock
+providers prefer fewer rule or storage-owner changes from their local
+selection. This keeps the incumbent when physical prices are absent;
+it is not a conversion from scan work or GPU traffic to seconds. Use
+`PlanSearch` to supply a different complete-program price. An over-budget
+search fails rather than silently returning a partial winner.
+
+Run `python3 tools/check_ddisasm_planning.py target/debug/cq-cost` for the
+generated DDisasm analysis. It binds one empty input and declared prices,
+checks automatic and pinned plans, then compares the complete tuned,
+replayed and editable pipelines. It does not measure DDisasm throughput.
 
 ### Replacing valuation search and prices
 
@@ -573,8 +621,16 @@ schedule from this page, recompiles it, and checks the emitted partition
 certificate. Grain 8 and threshold 3 survive. The old joint price no
 longer applies. A pin is not a performance prediction.
 
-The same API works for the serial `packages::QueryExecution` and device
-`packages::SizeRatio` comparisons. Supplying a value not supported by the
+The same API works for serial `packages::QueryExecution` and device
+`packages::SizeRatio`. For a GPU rule variant, offer `device::Expansion`
+to vary the factor, split and pool together or `device::RuleCandidate`
+to include root distribution, reservation and a compatible driver.
+Pins still restrict these alternatives. A package cannot authorize a
+sweep independently of the program or bypass the two-writer closure
+check. A changed expansion cannot inherit an unrelated price.
+See the [coupled offer tests](../planning/planners/cost/tests/partition.rs).
+
+Supplying a value not supported by the
 owning compiler cannot add a runtime protocol. A new decision needs its
 own domain and a consumer: call `env.alternatives::<D, _>(&key, stock)?`
 in a provider and validate each offered implementation. Rank with
@@ -1778,6 +1834,10 @@ rule choices before the graph runs. Here edits target `P::Plan`
 before validation. Output requests check `P::Output` after winner emission;
 failure stops publication, not a retry. [The cursor consumer](../planning/planners/cost/tests/support/provider.rs)
 checks both rule orders, pins the graph and replays both decisions.
+For a typed provider returning `CodegenPlan`, use `winner.emit_macro()`
+to obtain a replayable Datalog pipeline. `winner.emit()` returns the raw
+assembly: serializing its `program` field alone would discard per-variant
+routes held separately until encoding.
 `MacroPlanner::plan_exports` accepts either the fixed compiler or a linked
 graph strategy from `native::parse_with`. Its edits target `CodegenPlan`,
 not the provider's private plan.
@@ -1795,6 +1855,24 @@ existing Datalog recording without changing that enum. The evidence wire
 format, Datalog solver, stock report, macro ABI and runtime protocols are
 still concrete. A new field in one of those contracts needs a reader and
 a writer; registering a name cannot extend a wire format.
+
+To add data without changing those formats, use `PlanSearch::from_records`
+with an application-owned recording implementing `Borrow<PlannerInput>`.
+Only the solver projection is borrowed. The generator, post-edit validator
+and price can inspect the private facts. `Candidate::emit_with` returns the
+owned record, solver report and checked output to the application's encoder.
+Identify the **entire** input in `plan_with_receipt`, not just its Datalog
+hash. The [versioned cursor example](../planning/planners/cost/tests/support/provider.rs)
+rejects a changed snapshot even though the Datalog record is identical.
+
+A different language need not implement that projection. The
+[neighbor-join package](../planning/schedule-graph/tests/representation.rs)
+defines its own input, report, instructions and runtime, with sorted
+adjacency lists or bitmap intersections independently per probe. It uses
+only the two scheduling crates and Rust syntax dependencies. Its automatic
+price charges shared builds once; manual choices and replay must still fit
+the current bitmap budget. `make -C doc/formal new-provider` compiles the
+same source outside this workspace in a generated package.
 
 In particular, do **not** model `decompose`, `grade` and `print` as universal compiler stages. These are names in the existing macro ABI:
 

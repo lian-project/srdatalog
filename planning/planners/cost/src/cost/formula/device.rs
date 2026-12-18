@@ -1,11 +1,11 @@
 //! GPU composition. The generic path algebra knows neither this refinement
 //! nor the producer's cut model. A cut suggestion is not a frontier proof.
-//! Structural choices use singleton suggestions or ordinal preferences.
-//! Bind their dependent continuations before ranking root placement.
+//! Bind stock suggestions and application expansions to their dependent
+//! continuations before comparing complete rules.
 use super::{ExpansionPolicy, Origin, PlanningContext, Result, RuleConstraints, error, round};
-use super::schedule::packages::{DistributeRoots, ExpansionPool, FactorRoot, ReservePreviousOutput, SplitLevels};
+use super::schedule::{Domain, RuleProperty, packages::{DistributeRoots, ExpansionPool, FactorRoot, ReservePreviousOutput, SplitLevels}};
 use std::collections::BTreeMap;
-use cq_cost_model::{Basis, HoleAdvice, record::ExportError, variables::Decided};
+use cq_cost_model::{Basis, HoleAdvice, record::{ExportError, Target}, variables::Decided};
 use cq_evidence::{Admission, Claim, RationalFact, RoundObservations};
 use cq_schedule::{policy::Alternatives, symbolic::{Expression, Search}};
 use cq_syntax::{declared_evidence::EvidenceView, symbol_name};
@@ -118,26 +118,40 @@ pub struct Expansion {
     pub pool: ExpansionPolicy,
 }
 
+/// `Library::offer::<Expansion>` supplies a coupled implementation for
+/// one Incremental variant. The provider supplies its legal continuations.
+impl Domain for Expansion {
+    type Key = usize;
+    type Value = Self;
+}
+
 /// Use only cuts witnessed for this factorization. In particular, pinning
 /// against the valuation discards both its cuts and its cascade price.
 pub fn expansions(
     factor_root: bool, cuts: &[usize], levels: usize, pin: &RuleConstraints,
 ) -> Alternatives<Expansion, impl Iterator<Item = Expansion>> {
-    let split = cuts.iter().any(|&k| k == 1 || k + 1 == levels);
-    let pool = if cuts.iter().any(|&k| k > 1 && k + 1 < levels) {
-        ExpansionPolicy::Shared
-    } else {
-        ExpansionPolicy::Private
-    };
-    let pinned_pool = pin.get::<ExpansionPool>().copied();
-    Alternatives::new(split).pin(pin.get::<SplitLevels>().copied()).bind(move |split_levels| {
-        Alternatives::new(pool).pin(pinned_pool).map(move |pool| {
-            Expansion { factor_root, split_levels, pool }
-        })
-    })
+    Alternatives::new(Expansion::suggested(factor_root, cuts, levels).pinned(pin))
 }
 
 impl Expansion {
+    fn suggested(factor_root: bool, cuts: &[usize], levels: usize) -> Self {
+        let split_levels = cuts.iter().any(|&k| k == 1 || k + 1 == levels);
+        let pool = if cuts.iter().any(|&k| k > 1 && k + 1 < levels) {
+            ExpansionPolicy::Shared
+        } else {
+            ExpansionPolicy::Private
+        };
+        Self { factor_root, split_levels, pool }
+    }
+
+    fn pinned(self, pin: &RuleConstraints) -> Self {
+        Self {
+            split_levels: pin.get::<SplitLevels>().copied().unwrap_or(self.split_levels),
+            pool: pin.get::<ExpansionPool>().copied().unwrap_or(self.pool),
+            ..self
+        }
+    }
+
     /// An expanded step cannot also use an immediate recursive driver.
     pub fn scheduled(self) -> bool {
         self.factor_root || self.split_levels || matches!(self.pool, ExpansionPolicy::Frontier(_))
@@ -154,15 +168,16 @@ impl Expansion {
     pub fn recursions(
         self, seed: bool, shape: Propagation, sweep: Option<bool>,
     ) -> Alternatives<Option<Recursion>, impl Iterator<Item = Option<Recursion>>> {
-        let available = !seed && !self.scheduled() && !matches!(shape, Propagation::Ordinary);
-        let automatic = if available && matches!(shape, Propagation::Guarded) {
-            Recursion::Adaptive
-        } else {
-            Recursion::Rounds
-        };
-        Alternatives::new((!seed).then_some(automatic)).pin(sweep.map(|force| {
-            (!seed).then_some(if available && force { Recursion::Sweep } else { Recursion::Rounds })
-        }))
+        Alternatives::new(self.driver(seed, shape, sweep))
+    }
+
+    fn driver(self, seed: bool, shape: Propagation, sweep: Option<bool>) -> Option<Recursion> {
+        if seed { return None; }
+        Some(match (self.scheduled(), shape, sweep) {
+            (false, Propagation::Guarded, None) => Recursion::Adaptive,
+            (false, Propagation::Guarded | Propagation::Linear, Some(true)) => Recursion::Sweep,
+            _ => Recursion::Rounds,
+        })
     }
 }
 
@@ -179,6 +194,14 @@ pub struct RuleCandidate {
     pub recursion: Option<Recursion>,
     pub reserve_previous: bool,
     pub spread: bool,
+}
+
+/// `Library::offer::<RuleCandidate>` adds a complete policy, not the
+/// Cartesian product of its fields. Sweep is a global request; diagonal
+/// replacement is a separate decision made only after both writers exist.
+impl Domain for RuleCandidate {
+    type Key = usize;
+    type Value = Self;
 }
 
 /// Planning.bind_order: the continuation sees the actual pool and split,
@@ -219,7 +242,7 @@ fn prices(env: &PlanningContext<'_, '_>, h: &HoleAdvice, d: Option<&Decided>, ev
 }
 
 /// The same pair of quotes is reported even when placement is pinned.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct RootPrices {
     pub declared: Option<f64>,
     pub spread: Option<f64>,
@@ -240,8 +263,9 @@ impl RootPrices {
 pub fn root_prices(
     env: &PlanningContext<'_, '_>, h: &HoleAdvice, d: Option<&Decided>,
 ) -> Result<RootPrices> {
-    let evaluation = if d.and_then(|x| x.cuts.as_ref()).is_none()
-        && !h.origin.changing() && env.report.target_constants.partition.is_some() {
+    let evaluation = if d.and_then(|x| x.cuts.as_ref()).is_none() && h.basis != Basis::PerRow
+        && !h.origin.changing() && env.report.target_constants.partition.is_some()
+        && h.candidates[h.selected].unit.is_some() {
         env.proposals.evaluation_work(h)?
     } else { None };
     let pair = prices(env, h, d, evaluation);
@@ -258,6 +282,8 @@ pub struct RuleOptions<'a> {
     /// Cascade depth and root realization to which the quoted cuts apply.
     pub levels: usize,
     pub factor: bool,
+    suggested: Expansion,
+    eligible: bool,
     seed: bool,
     pin: std::borrow::Cow<'a, RuleConstraints>,
     sweep: Option<bool>,
@@ -272,7 +298,62 @@ impl RuleOptions<'_> {
             .bind(move |expansion| rule_candidates(expansion, self.seed, shape, self.sweep, &self.pin))
     }
 
-    fn plan(&self, chosen: RuleCandidate) -> GpuRulePlan {
+    // Open each domain once per variant, not once per root. Pins restrict
+    // complete offers; never splice parts of incompatible proposals together.
+    fn offered<'a>(
+        &'a self, env: &PlanningContext<'_, '_>, other: Option<&'a Self>, shape: Propagation,
+    ) -> Result<Alternatives<RuleCandidate, impl Iterator<Item = RuleCandidate> + 'a>> {
+        let pin = &*self.pin;
+        let stock = Alternatives::new(self.suggested.pinned(pin))
+            .extend(other.map(|root| root.suggested.pinned(pin)));
+        let expansions = env.alternatives::<Expansion, _>(&self.variant, stock)?;
+        let rules = expansions.bind(move |e| rule_candidates(e, self.seed, shape, self.sweep, pin));
+        let mut rows = env.alternatives::<RuleCandidate, _>(&self.variant, rules)?.into_iter();
+        // Keep the incumbent even for contradictory pins: the implementation
+        // check must diagnose them, not turn an empty family into a fallback.
+        let first = rows.next().unwrap();
+        // Local ranking has already fixed the preferred eligible root.
+        // Without that choice or a pin, an illegal factor must reach the
+        // implementation check rather than silently disappear.
+        let factor = pin.get::<FactorRoot>().copied().or_else(|| {
+            (self.eligible && other.is_none()).then_some(self.factor)
+        });
+        let split = pin.get::<SplitLevels>().copied();
+        let pool = pin.get::<ExpansionPool>().copied();
+        let reserve = pin.get::<ReservePreviousOutput>().copied();
+        let spread = pin.get::<DistributeRoots>().copied();
+        let rest = rows.filter(move |r| {
+            let e = r.expansion;
+            factor.is_none_or(|b| b == e.factor_root)
+                && split.is_none_or(|b| b == e.split_levels)
+                && pool.is_none_or(|p| p == e.pool)
+                && reserve.is_none_or(|b| b == r.reserve_previous)
+                && spread.is_none_or(|b| b == r.spread && (b || !matches!(e.pool, ExpansionPolicy::Frontier(_))))
+                && (self.sweep.is_none() || e.driver(self.seed, shape, self.sweep) == r.recursion)
+        });
+        Ok(Alternatives::new(first).extend(rest))
+    }
+
+    fn checked_prices(&self, h: &HoleAdvice, shape: Propagation, r: &RuleCandidate) -> Result<RootPrices> {
+        let variant = self.variant;
+        if r.expansion.factor_root != self.factor {
+            return Err(error(format!("variant {variant}: ineligible factor root")));
+        }
+        ExpansionPool::validate(Target::Gpu, &h.origin, &r.expansion.pool)?;
+        ReservePreviousOutput::validate(Target::Gpu, &h.origin, &r.reserve_previous)?;
+        let driver = r.expansion.driver(self.seed, shape, self.sweep);
+        if r.recursion != driver && !(self.sweep.is_none() && !self.seed && r.recursion == Some(Recursion::Rounds)) {
+            return Err(error(format!("variant {variant}: incompatible recursive driver")));
+        }
+        // A placement quote is not a price for another expansion or driver.
+        Ok(if r.expansion == self.suggested && r.recursion == driver && r.reserve_previous != self.seed {
+            self.prices
+        } else {
+            RootPrices::default()
+        })
+    }
+
+    fn plan(&self, chosen: RuleCandidate, prices: RootPrices) -> GpuRulePlan {
         GpuRulePlan {
             recursion: chosen.recursion,
             factor_root: chosen.expansion.factor_root,
@@ -281,8 +362,8 @@ impl RuleOptions<'_> {
             distribute_roots: chosen.spread,
             reserve_previous_output: chosen.reserve_previous,
             suggested_cuts: self.cuts.to_vec(),
-            declared_cost: self.prices.declared,
-            spread_cost: self.prices.spread,
+            declared_cost: prices.declared,
+            spread_cost: prices.spread,
         }
     }
 }
@@ -322,12 +403,20 @@ fn realizations<'a>(
         let preferred = d.map_or(old.factor, |d| d.factor.is_some());
         (factors.select(|&factor| Some(factor != preferred)).value, None)
     };
-    let realize = |factor| -> Result<_> {
-        let d = d.filter(|d| d.factor.is_some() == factor);
+    let realize = |factor: bool| -> Result<_> {
+        let compatible = d.map_or(!factor, |d| d.factor.is_some() == factor);
+        let d = d.filter(|_| compatible);
         let cuts = d.and_then(|d| d.cuts.as_ref()).map_or(&[][..], |cuts| cuts.at.as_slice());
         let levels = d.and_then(|d| d.order.cascade.as_ref()).map_or(0, |c| c.levels.len());
+        let suggested = Expansion::suggested(factor, cuts, levels);
+        let prices = if compatible && suggested.pinned(&pin) == suggested
+            && pin.get::<ReservePreviousOutput>().is_none_or(|&reserve| reserve != seed) {
+            root_prices(env, h, d)?
+        } else {
+            RootPrices::default()
+        };
         Ok(RuleOptions {
-            variant, cuts, prices: root_prices(env, h, d)?, levels, factor, seed, pin: pin.clone(),
+            variant, cuts, prices, levels, factor, suggested, eligible, seed, pin: pin.clone(),
             sweep: constraints.sweep,
         })
     };
@@ -343,6 +432,9 @@ pub fn cycle_recursions(
     let cycle = round::cycle::recognize(planned, stratum)?;
     let seed = planned.context.strata[stratum].seeds[0].variant;
     let current = scheduling.get(&cycle.variant)?.recursion?;
+    // The recognized diagonal recurrence is unguarded. Never replace an
+    // already selected immediate driver or add its ID to the packet twice.
+    if current != Recursion::Rounds { return None; }
     let eligible = [seed, cycle.variant].iter().all(|v| scheduling.get(v).is_some_and(|r| {
         let expansion = Expansion {
             factor_root: r.factor_root, split_levels: r.split_levels, pool: r.expansion_pool,
@@ -403,23 +495,21 @@ impl<'s> PartialPlan<'s> {
             let (first, other) = realizations(env, h, variant, seed, name.is_some())?;
             let shape = shapes[variant];
             self.fixed.order.push(variant);
+            let candidates = first.offered(env, other.as_ref(), shape)?;
             if let Some(name) = name {
-                let candidates = first.candidates(shape)
-                    .extend(other.iter().flat_map(|root| root.candidates(shape)))
-                    .named(name, rule_label).map_err(ExportError)?;
+                let candidates = candidates.named(name, rule_label).map_err(ExportError)?;
                 self.open.push(candidates.then(move |chosen| {
-                    let root = if chosen.expansion.factor_root == first.factor {
-                        &first
-                    } else {
-                        other.as_ref().unwrap()
-                    };
-                    root.prices.quote(variant, &chosen)?;
-                    Ok(Decision::Rule(variant, root.plan(chosen)))
+                    let root = other.as_ref().filter(|r| r.factor == chosen.expansion.factor_root).unwrap_or(&first);
+                    let prices = root.checked_prices(h, shape, &chosen)?;
+                    prices.quote(variant, &chosen)?;
+                    Ok(Decision::Rule(variant, root.plan(chosen, prices)))
                 }));
             } else {
-                let chosen = first.candidates(shape)
-                    .try_select(|candidate| first.prices.quote(variant, candidate))?.value;
-                self.fixed.scheduling.insert(variant, first.plan(chosen));
+                let chosen = candidates.try_select(|candidate| {
+                    first.checked_prices(h, shape, candidate)?.quote(variant, candidate)
+                })?;
+                let prices = if chosen.cost.is_some() { first.prices } else { RootPrices::default() };
+                self.fixed.scheduling.insert(variant, first.plan(chosen.value, prices));
             }
         }
         Ok(())
@@ -671,9 +761,9 @@ pub fn select_maintenance(env: &PlanningContext<'_, '_>) -> Result<BTreeMap<Stri
     Ok(plan.fixed.maintenance)
 }
 
-impl PartialPlan<'_> {
+impl<'s> PartialPlan<'s> {
     fn maintenance(
-        &mut self, env: &PlanningContext<'_, '_>, site: &impl Fn(DeviceChoice<'_>) -> Option<String>,
+        &mut self, env: &'s PlanningContext<'_, '_>, site: &impl Fn(DeviceChoice<'_>) -> Option<String>,
     ) -> Result<()> {
         let pins = &env.constraints().ratios;
         let source = &env.recorded.storage.incremental.strata.source;
@@ -690,12 +780,12 @@ impl PartialPlan<'_> {
             let prices = if pin.is_none() { maintenance_prices(env, &key, baseline) } else { None };
             let options = env.alternatives::<super::schedule::packages::SizeRatio, _>(
                 &key, ratios(baseline),
-            )?.pin(pin).map(|ratio| (ratio, prices.as_ref().and_then(|p| p.quote(ratio))));
-            let checked = |&(ratio, cost): &(usize, Option<f64>)| {
+            )?.pin(pin);
+            let checked = |ratio: usize| {
                 if ratio < 2 {
                     return Err(error("device maintenance ratio must be at least two"));
                 }
-                Ok(cost)
+                Ok(())
             };
             let basis = |prices: Option<MaintenancePrices<'_>>| match prices {
                 Some(p) => p.basis,
@@ -704,15 +794,24 @@ impl PartialPlan<'_> {
             };
             let exposed = if pin.is_none() { site(DeviceChoice::Maintenance(&key)) } else { None };
             if let Some(name) = exposed {
-                let family = options.named(name, |(ratio, _)| format!("ratio_{ratio}")).map_err(ExportError)?;
-                let basis = prices.map_or_else(|| "whole-plan selection: unpriced".into(), |p| p.basis);
-                self.open.push(family.then(move |choice| {
-                    let cost = checked(&choice)?;
-                    Ok(Decision::Maintenance(key.clone(), MergePolicy { ratio: choice.0, basis: basis.clone(), cost }))
+                let family = options.named(name, |ratio| format!("ratio_{ratio}")).map_err(ExportError)?;
+                // A history may be long. Replay touches only its chosen ratio;
+                // exploration shares that quote across the other coordinates.
+                let quotes = std::cell::RefCell::new(BTreeMap::new());
+                self.open.push(family.then(move |ratio| {
+                    checked(ratio)?;
+                    let cost = prices.as_ref().and_then(|p| {
+                        *quotes.borrow_mut().entry(ratio).or_insert_with(|| p.quote(ratio))
+                    });
+                    let basis = prices.as_ref().map_or_else(|| "whole-plan selection: unpriced".into(), |p| p.basis.clone());
+                    Ok(Decision::Maintenance(key.clone(), MergePolicy { ratio, basis, cost }))
                 }));
             } else {
-                let best = options.try_select(checked)?;
-                self.fixed.maintenance.insert(key, MergePolicy { ratio: best.value.0, basis: basis(prices), cost: best.cost });
+                let best = options.try_select(|&ratio| {
+                    checked(ratio)?;
+                    Ok::<_, ExportError>(prices.as_ref().and_then(|p| p.quote(ratio)))
+                })?;
+                self.fixed.maintenance.insert(key, MergePolicy { ratio: best.value, basis: basis(prices), cost: best.cost });
             }
         }
         for name in pins.keys() {

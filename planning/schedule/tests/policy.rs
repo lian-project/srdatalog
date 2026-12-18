@@ -456,6 +456,36 @@ fn planning_correspondence() {
         let xs = format!("{domain:?}").replace(',', ";");
         writeln!(proof, "Example named_{i} : Parameters.paths (Planning.named 7 (fun x => x) (fun x => x) {xs}) = [{}]. Proof. reflexivity. Qed.", rows.join(";")).unwrap();
     }
+    // Pass the *raw* offers, including collisions, to the executable model.
+    // 0 denotes the empty identifier. Positive one-digit names preserve
+    // Rust's lexical order without asking Rocq to model UTF-8 strings.
+    for (case, (site, pairs)) in [
+        (7, vec![(3, 2), (3, 2)]),
+        (7, vec![(2, 4), (1, 2), (2, 4)]),
+        (7, vec![(1, 2), (2, 3), (1, 4)]),
+        (7, vec![(1, 2), (2, 2)]),
+        (0, vec![(1, 2)]),
+        (7, vec![(1, 0)]),
+        (7, vec![(1, 1), (2, 0)]),
+        (7, vec![(1, 3), (2, 1), (3, 2), (1, 3)]),
+    ].into_iter().enumerate() {
+        let name = |n: usize| if n == 0 { String::new() } else { n.to_string() };
+        let mut labels = pairs.iter().map(|&(_, label)| name(label));
+        let offers = Alternatives::new(pairs[0].0).extend(pairs[1..].iter().map(|&(v, _)| v));
+        let actual = match offers.named::<()>(name(site), |_| labels.next().unwrap()) {
+            Err(_) => "None".to_string(),
+            Ok(family) => {
+                let space = family.constrain(Bindings::new()).unwrap();
+                let rows = space.candidates().map(|b| {
+                    let path = b.iter().map(|(k, v)| format!("({k},{v})")).collect::<Vec<_>>().join(";");
+                    format!("([{path}],{})", space.replay(&b).unwrap())
+                }).collect::<Vec<_>>().join(";");
+                format!("Some [{rows}]")
+            }
+        };
+        let suffix = pairs[1..].iter().map(|p| format!("{p:?}")).collect::<Vec<_>>().join(";");
+        writeln!(proof, "Example offers_{case} : Planning.named_rows {site} {:?} [{suffix}] = {actual}. Proof. vm_compute. reflexivity. Qed.", pairs[0]).unwrap();
+    }
     let dependent = Alternatives::new(1)
         .extend([2])
         .bind(|n| Alternatives::new(10 * n).extend([10 * n + 1]))

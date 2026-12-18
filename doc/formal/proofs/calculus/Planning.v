@@ -1,4 +1,4 @@
-From Stdlib Require Import List PeanoNat Lia Sorting.Permutation.
+From Stdlib Require Import List PeanoNat Lia Sorting.Permutation Sorting.Sorted.
 From Calculus Require Import Alternatives Symbolic Parameters Outcomes Requests.
 Import ListNotations.
 Unset Implicit Arguments.
@@ -134,6 +134,336 @@ Section Named.
         cbn. rewrite (inverse x X). auto.
   Qed.
 End Named.
+
+(* One row per iterator occurrence, including the result of that call to
+   FnMut. A function A -> V as input would assume away inconsistent labels.
+   The same lookup supplies the two directions of the checked table. *)
+Section Lookup.
+  Context {T X : Type} (key : T -> X) (eq : forall a b : X, {a=b}+{a<>b}).
+  Definition consistent (xs : list T) :=
+    forall p q, In p xs -> In q xs -> key p = key q -> p = q.
+  Definition lookup_row x (xs : list T) :=
+    find (fun p => if eq (key p) x then true else false) xs.
+  Lemma lookup_hit x xs p : lookup_row x xs = Some p -> In p xs /\ key p = x.
+  Proof.
+    unfold lookup_row. intro H. apply find_some in H as [I H].
+    destruct (eq (key p) x); [now split|discriminate].
+  Qed.
+  Lemma lookup_miss x xs : lookup_row x xs = None -> ~ In x (map key xs).
+  Proof.
+    unfold lookup_row. intros H I. apply in_map_iff in I as [p [<- I]].
+    apply (find_none _ _ H) in I. destruct (eq (key p) (key p)); congruence.
+  Qed.
+  Lemma lookup_exact xs : NoDup (map key xs) ->
+    forall p, In p xs -> lookup_row (key p) xs = Some p.
+  Proof.
+    unfold lookup_row. induction xs as [|q xs IH]; [intros _ p []|].
+    intros N p I. inversion_clear N as [|? ? F U]. cbn [find].
+    destruct (eq (key q) (key p)) as [E|E]; destruct I as [D|I].
+    - now rewrite D.
+    - exfalso. apply F. rewrite E. now apply in_map.
+    - congruence.
+    - now apply IH.
+  Qed.
+  Lemma unique_keys xs : NoDup (map key xs) -> consistent xs.
+  Proof.
+    intros N p q P Q E. pose proof (lookup_exact xs N p P) as H.
+    now rewrite E, (lookup_exact xs N q Q) in H; injection H.
+  Qed.
+  Lemma consistent_keys xs : NoDup xs -> consistent xs -> NoDup (map key xs).
+  Proof.
+    induction 1 as [|p xs F U IH]; intro C; [constructor|]. constructor.
+    - intro H. apply in_map_iff in H as [q [E I]].
+      assert (D : q = p) by (apply C; auto using in_eq, in_cons). now subst.
+    - apply IH. intros a b A B. apply C; now right.
+  Qed.
+End Lookup.
+
+Section NamedOffers.
+  Context {A V K : Type} (ae : forall a b : A, {a=b}+{a<>b})
+    (ve : forall a b : V, {a=b}+{a<>b}) (le : V -> V -> bool)
+    (site_ok : K -> bool) (label_ok : V -> bool) (site : K).
+  Local Notation Row := (A * V)%type.
+
+  (* Scan left to right. The table of first occurrences is kept in reverse
+     until canonicalization; lookup by value is unique at every step. *)
+  Fixpoint gather (seen xs : list Row) : option (list Row) :=
+    match xs with
+    | [] => Some seen
+    | p :: rest =>
+        if label_ok (snd p) then
+          match lookup_row fst ae (fst p) seen with
+          | None => gather (p::seen) rest
+          | Some old => if ve (snd old) (snd p) then gather seen rest else None
+          end
+        else None
+    end.
+
+  Lemma gather_sound xs seen d : NoDup (map fst seen) -> gather seen xs = Some d ->
+    NoDup (map fst d) /\ (forall p, In p d <-> In p seen \/ In p xs) /\
+    (forall p, In p xs -> label_ok (snd p) = true).
+  Proof.
+    revert seen. induction xs as [|p xs IH]; intros seen N H; cbn [gather] in H.
+    - injection H as <-. split; [exact N|]. cbn. tauto.
+    - destruct (label_ok (snd p)) eqn:L; [|discriminate].
+      destruct (lookup_row fst ae (fst p) seen) as [q|] eqn:F.
+      + destruct (ve (snd q) (snd p)) as [E|]; [|discriminate].
+        apply lookup_hit in F as [I D]. assert (q = p) by (destruct p,q; cbn in *; congruence).
+        subst q. destruct (IH seen N H) as [U [M O]]. split; [exact U|]. split.
+        * intro a. rewrite M. cbn [In]. intuition congruence.
+        * intros a [<-|J]; auto.
+      + apply lookup_miss in F. assert (U : NoDup (map fst (p::seen))) by now constructor.
+        destruct (IH _ U H) as [D [M O]]. split; [exact D|]. split.
+        * intro a. rewrite M. cbn [In]. tauto.
+        * intros a [<-|J]; auto.
+  Qed.
+
+  Lemma gather_complete (rows : list Row) :
+    (forall p, In p rows -> label_ok (snd p) = true) -> consistent fst rows ->
+    forall xs seen, incl xs rows -> incl seen rows -> exists d, gather seen xs = Some d.
+  Proof.
+    intros L C xs. induction xs as [|p xs IH]; intros seen X S; [now exists seen|].
+    assert (P : In p rows) by (apply X; now left).
+    assert (T : incl xs rows) by (intros a I; apply X; now right).
+    cbn [gather]. rewrite (L p P). destruct (lookup_row fst ae (fst p) seen) as [q|] eqn:F.
+    - apply lookup_hit in F as [I D]. assert (q = p) by (apply C; auto).
+      subst q. destruct (ve (snd p) (snd p)); [now apply IH|contradiction].
+    - apply IH; [exact T|]. intros a [<-|I]; auto.
+  Qed.
+
+  (* A BTreeMap's observable operations here are key count and ordered
+     traversal. Count distinct labels only AFTER collapsing equal offers. *)
+  Definition distinct (vs : list V) := length (nodup ve vs) =? length vs.
+  Lemma distinct_exact vs : distinct vs = true <-> NoDup vs.
+  Proof.
+    unfold distinct. rewrite Nat.eqb_eq. split.
+    - intro H. apply NoDup_incl_NoDup with (l:=nodup ve vs); [apply NoDup_nodup|lia|].
+      intros x I. now apply nodup_In in I.
+    - intro H. now rewrite (nodup_fixed_point ve H).
+  Qed.
+  Fixpoint place (p : Row) (d : list Row) :=
+    match d with
+    | [] => [p]
+    | q::qs => if le (snd p) (snd q) then p::d else q::place p qs
+    end.
+  Definition canonical := fold_right place [].
+  Lemma place_perm p d : Permutation (p::d) (place p d).
+  Proof.
+    induction d as [|q qs IH]; [reflexivity|]. cbn [place].
+    destruct (le (snd p) (snd q)); [reflexivity|].
+    eapply Permutation_trans; [apply perm_swap|now apply perm_skip].
+  Qed.
+  Lemma canonical_perm d : Permutation d (canonical d).
+  Proof.
+    induction d as [|p d IH]; [reflexivity|].
+    eapply Permutation_trans; [apply perm_skip; exact IH|apply place_perm].
+  Qed.
+  Definition precedes (p q : Row) := le (snd p) (snd q) = true.
+  Lemma canonical_sorted
+    (total : forall a b, le a b = false -> le b a = true)
+    (trans : forall a b c, le a b = true -> le b c = true -> le a c = true) d :
+    StronglySorted precedes (canonical d).
+  Proof.
+    unfold canonical. induction d as [|p d IH]; [constructor|]. cbn [fold_right].
+    induction IH as [|q qs S IH F]; [repeat constructor|]. cbn [place].
+    destruct (le (snd p) (snd q)) eqn:E.
+    - constructor; [now constructor|]. constructor; [exact E|].
+      eapply Forall_impl; [|exact F]. intros a H. eapply trans; eauto.
+    - constructor; [exact IH|]. apply Forall_forall. intros a H.
+      apply (Permutation_in _ (Permutation_sym (place_perm p qs))) in H.
+      destruct H as [<-|I]; [now apply total|now apply Forall_forall with (x:=a) in F].
+  Qed.
+
+  Definition prepare (s : Choices Row) :=
+    if site_ok site then
+      match gather [] (leaves s) with
+      | Some d => if distinct (map snd d) then Some (canonical d) else None
+      | None => None
+      end
+    else None.
+  Definition admissible (s : Choices Row) :=
+    site_ok site = true /\ (forall p, In p (leaves s) -> label_ok (snd p) = true) /\
+    consistent fst (leaves s) /\ consistent snd (leaves s).
+
+  Theorem prepare_sound s d : prepare s = Some d ->
+    d <> [] /\ (forall p, In p d <-> In p (leaves s)) /\
+    NoDup (map fst d) /\ NoDup (map snd d).
+  Proof.
+    unfold prepare. destruct (site_ok site); [|discriminate].
+    destruct (gather [] (leaves s)) as [xs|] eqn:G; [|discriminate].
+    destruct (distinct (map snd xs)) eqn:D; [|discriminate]. intro H. injection H as <-.
+    destruct (gather_sound _ [] _ (NoDup_nil _) G) as [U [M _]].
+    pose proof (canonical_perm xs) as P.
+    assert (E : forall p, In p (canonical xs) <-> In p (leaves s)).
+    { intro p. rewrite <- P, M. cbn [In]. tauto. }
+    split; [|split; [exact E|]].
+    - intro Z. pose proof (E (first s)) as F. rewrite Z, (nonempty s) in F. cbn in F. tauto.
+    - split; [exact (Permutation_NoDup (Permutation_map fst P) U)|].
+      exact (Permutation_NoDup (Permutation_map snd P) (proj1 (distinct_exact _) D)).
+  Qed.
+
+  Theorem prepare_exact s : (exists d, prepare s = Some d) <-> admissible s.
+  Proof.
+    split.
+    - intros [d H]. destruct (prepare_sound _ _ H) as [_ [M [U N]]].
+      unfold prepare in H. destruct (site_ok site) eqn:S; [|discriminate].
+      destruct (gather [] (leaves s)) as [xs|] eqn:G; [|discriminate].
+      destruct (gather_sound _ [] _ (NoDup_nil _) G) as [_ [_ L]].
+      split; [exact S|]. split; [exact L|]. split; intros p q P Q.
+      + apply (unique_keys fst ae d U); now apply M.
+      + apply (unique_keys snd ve d N); now apply M.
+    - intros [S [L [C J]]].
+      destruct (gather_complete _ L C (leaves s) [] (incl_refl _) (incl_nil_l _)) as [d G].
+      destruct (gather_sound _ [] _ (NoDup_nil _) G) as [U [M _]].
+      assert (D : distinct (map snd d) = true).
+      { apply distinct_exact, consistent_keys; [exact (NoDup_map_inv fst d U)|].
+        intros p q P Q. apply M in P, Q. apply J; cbn in P,Q; tauto. }
+      exists (canonical d). unfold prepare. now rewrite S, G, D.
+  Qed.
+
+  Theorem prepare_ordered
+    (total : forall a b, le a b = false -> le b a = true)
+    (trans : forall a b c, le a b = true -> le b c = true -> le a c = true) s d :
+    prepare s = Some d -> StronglySorted precedes d.
+  Proof.
+    unfold prepare. destruct (site_ok site), (gather [] (leaves s)) as [xs|]; try discriminate.
+    destruct (distinct (map snd xs)); [|discriminate].
+    intro H. injection H as <-. now apply canonical_sorted.
+  Qed.
+
+  (* Default values only totalize functions off the finite domain. *)
+  Definition encode (s : Choices Row) d x :=
+    snd (match lookup_row fst ae x d with Some p => p | None => first s end).
+  Definition decode_row (s : Choices Row) d v :=
+    fst (match lookup_row snd ve v d with Some p => p | None => first s end).
+  Definition expose s d := named site (encode s d) (decode_row s d) (map fst d).
+  Definition checked_named s := option_map (expose s) (prepare s).
+
+  Theorem named_accepts s : (exists t, checked_named s = Some t) <-> admissible s.
+  Proof.
+    unfold checked_named. rewrite <- prepare_exact.
+    destruct (prepare s); cbn; split; intros [x H]; try discriminate; eauto.
+  Qed.
+
+  Theorem named_label_law s t x v y w :
+    checked_named s = Some t -> In (x,v) (leaves s) -> In (y,w) (leaves s) ->
+    (x = y <-> v = w).
+  Proof.
+    intros H P Q. destruct (proj1 (named_accepts s) (ex_intro _ t H)) as [_ [_ [C J]]].
+    split; intro E; [pose proof (C _ _ P Q E)|pose proof (J _ _ P Q E)]; congruence.
+  Qed.
+
+  Theorem named_conflict s x v y w :
+    In (x,v) (leaves s) -> In (y,w) (leaves s) ->
+    (x = y /\ v <> w \/ x <> y /\ v = w) -> checked_named s = None.
+  Proof.
+    intros P Q C. destruct (checked_named s) as [t|] eqn:H; [|reflexivity].
+    pose proof (named_label_law s t x v y w H P Q). tauto.
+  Qed.
+
+  Theorem named_repeated s x v :
+    site_ok site = true -> label_ok v = true ->
+    (forall p, In p (leaves s) -> p = (x,v)) -> checked_named s = Some (result x).
+  Proof.
+    intros S L R. assert (A' : admissible s).
+    { split; [exact S|]. split; [intros p I; now rewrite (R p I)|].
+      split; intros p q P Q _; now rewrite (R p P), (R q Q). }
+    destruct (proj2 (prepare_exact s) A') as [d H].
+    destruct (prepare_sound _ _ H) as [B [M [U _]]].
+    unfold checked_named. rewrite H. destruct d as [|a d]; [contradiction|].
+    assert (D : a = (x,v)) by (apply R, M; now left).
+    destruct d as [|b d]; [now rewrite D|].
+    assert (E : b = (x,v)) by (apply R, M; now right; left).
+    inversion_clear U as [|? ? F _]. exfalso. apply F. left. now rewrite D, E.
+  Qed.
+
+  (* The ordered result, not just membership: one path per prepared row,
+     with the value paired to its own label, not its position in the input. *)
+  Theorem prepared_paths s d : prepare s = Some d ->
+    paths (expose s d) =
+      match d with
+      | [p] => [([],fst p)]
+      | _ => map (fun p => ([(site,snd p)],fst p)) d
+      end.
+  Proof.
+    intro H. destruct (prepare_sound _ _ H) as [B [_ [U N]]].
+    assert (R : forall xs, incl xs d ->
+      flat_map (fun v => [([(site,v)],decode_row s d v)]) (map (encode s d) (map fst xs)) =
+      map (fun p => ([(site,snd p)],fst p)) xs).
+    { induction xs as [|p xs IH]; intro I; [reflexivity|].
+      assert (P : In p d) by (apply I; now left).
+      cbn [flat_map map app]. rewrite IH; [|intros q Q; apply I; now right].
+      unfold encode, decode_row. rewrite (lookup_exact fst ae d U p P).
+      cbn [snd]. now rewrite (lookup_exact snd ve d N p P). }
+    specialize (R d (incl_refl _)).
+    destruct d as [|p [|q xs]]; [contradiction|reflexivity|exact R].
+  Qed.
+
+  Definition values (s : Choices Row) := flatMap s (fun p => offer (fst p)).
+  Lemma values_order s : leaves (values s) = map fst (leaves s).
+  Proof. unfold values. induction s; cbn; [reflexivity|now rewrite IHs1, IHs2, map_app]. Qed.
+
+  (* Discharge all the premises of named_valid and named_exact from
+     the actual occurrence trace, without an externally supplied codec. *)
+  Lemma prepared_codec s d : prepare s = Some d ->
+    (forall x, In x (map fst d) <-> In x (leaves (values s))) /\
+    NoDup (map (encode s d) (map fst d)) /\
+    (forall x, In x (map fst d) -> decode_row s d (encode s d x) = x).
+  Proof.
+    intro H. destruct (prepare_sound _ _ H) as [_ [M [U N]]].
+    assert (E : forall p, In p d -> encode s d (fst p) = snd p).
+    { intros p P. unfold encode. now rewrite (lookup_exact fst ae d U p P). }
+    split.
+    - intro x. rewrite values_order, !in_map_iff. setoid_rewrite M. reflexivity.
+    - split.
+      + rewrite map_map. replace (map (fun p => encode s d (fst p)) d) with (map snd d); [exact N|].
+        apply map_ext_in. intros p I. symmetry. now apply E.
+      + intros x I. apply in_map_iff in I as [p [<- P]]. rewrite (E _ P).
+        unfold decode_row. now rewrite (lookup_exact snd ve d N p P).
+  Qed.
+
+  Theorem checked_named_valid s t : checked_named s = Some t -> valid t.
+  Proof.
+    unfold checked_named. destruct (prepare s) as [d|] eqn:H; [|discriminate].
+    intro T. injection T as <-. destruct (prepared_codec _ _ H) as [M [U I]].
+    exact (named_valid site (encode s d) (decode_row s d) (values s) (map fst d) M U I).
+  Qed.
+
+  Theorem checked_named_exact s t r x : checked_named s = Some t ->
+    (In (r,x) (paths t) <-> exists v, In (x,v) (leaves s) /\
+      ((r = [] /\ forall p, In p (leaves s) -> fst p = x) \/
+       (r = [(site,v)] /\ exists p, In p (leaves s) /\ fst p <> x))).
+  Proof.
+    unfold checked_named. destruct (prepare s) as [d|] eqn:H; [|discriminate].
+    intro T. injection T as <-. destruct (prepared_codec _ _ H) as [M [N I]].
+    destruct (prepare_sound _ _ H) as [B [P [U _]]].
+    unfold expose. rewrite (named_exact site (encode s d) (decode_row s d)
+      (values s) (map fst d) M N I), <- M.
+    assert (E : forall v, In (x,v) (leaves s) -> encode s d x = v).
+    { intros v V'. unfold encode. apply P in V'.
+      pose proof (lookup_exact fst ae d U (x,v) V') as L. cbn [fst] in L. now rewrite L. }
+    assert (R : In x (map fst d) <-> exists v, In (x,v) (leaves s)).
+    { rewrite in_map_iff. split.
+      - intros [[a v] [D Q]]. cbn in D. subst. exists v. now apply P.
+      - intros [v Q]. exists (x,v). split; [reflexivity|now apply P]. }
+    rewrite R. split.
+    - intros [[v V'] ->]. exists v. split; [exact V'|]. unfold address. rewrite (E v V').
+      destruct d as [|a [|b d]]; [contradiction| |].
+      + left. split; [reflexivity|]. intros p Q. apply P in Q, V'.
+        destruct Q as [<-|[]], V' as [D|[]]. now rewrite D.
+      + right. split; [reflexivity|]. inversion_clear U as [|? ? F _].
+        destruct (ae (fst a) x) as [D|D].
+        * exists b. split; [apply P; now right; left|].
+          intro J. apply F. left. congruence.
+        * exists a. split; [apply P; now left|exact D].
+    - intros [v [V' D]]. split; [now exists v|]. unfold address. rewrite (E v V').
+      destruct d as [|a [|b d]]; [contradiction| |].
+      + destruct D as [[-> _]|[_ [p [Q F]]]]; [reflexivity|].
+        apply P in Q, V'. destruct Q as [<-|[]], V' as [D|[]]. now rewrite D in F.
+      + destruct D as [[_ F]|[-> _]]; [|reflexivity]. inversion_clear U as [|? ? J _].
+        exfalso. apply J. left. rewrite (F b), (F a); [reflexivity|apply P; now left|apply P; now right; left].
+  Qed.
+End NamedOffers.
 
 (* A local policy is NOT Outcomes.minimum: a missing estimate cannot be
    ordered against a known one. Fold left over the entire enumeration;
@@ -412,6 +742,10 @@ End Residual.
 Definition bill (xs : list (nat * list nat)) := total Nat.eq_dec S (fold_right combine zero xs).
 Fixpoint offers {A} (x : A) (xs : list A) :=
   match xs with [] => offer x | y::ys => either (offer x) (offers y ys) end.
+(* Zero encodes an empty site or label; positive labels are lexical ranks. *)
+Definition named_rows (site : nat) (x : nat * nat) (xs : list (nat * nat)) :=
+  option_map paths (checked_named Nat.eq_dec Nat.eq_dec Nat.leb
+    (Nat.ltb 0) (Nat.ltb 0) site (offers x xs)).
 Definition winner (x : nat * option nat) (xs : list (nat * option nat)) :=
   fst (select snd (offers x xs)).
 Definition dependent := leaves (flatMap (either (offer 1) (offer 2))
@@ -430,6 +764,20 @@ Print Assumptions bind_order.
 Print Assumptions bind_laws.
 Print Assumptions named_valid.
 Print Assumptions named_exact.
+Print Assumptions gather_sound.
+Print Assumptions gather_complete.
+Print Assumptions distinct_exact.
+Print Assumptions prepare_sound.
+Print Assumptions prepare_exact.
+Print Assumptions prepare_ordered.
+Print Assumptions named_accepts.
+Print Assumptions named_label_law.
+Print Assumptions named_conflict.
+Print Assumptions named_repeated.
+Print Assumptions prepared_paths.
+Print Assumptions prepared_codec.
+Print Assumptions checked_named_valid.
+Print Assumptions checked_named_exact.
 Print Assumptions pinned.
 Print Assumptions unknown_incumbent.
 Print Assumptions unknown_alternative.

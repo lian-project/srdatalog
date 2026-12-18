@@ -250,15 +250,16 @@ pub struct MacroPlanner<'a> {
 }
 
 impl<'a> MacroPlanner<'a> {
-    fn link(
+    pub fn link(
         provider: impl Into<native::Registration<CodegenPlan>>,
         evidence: &'a DatasetEvidence,
         profile: Option<&'a Profile>,
         space: Space,
         source: &str,
+        sites: native::Exploration,
     ) -> Result<(Self, schedule::Strategy)> {
         let library = schedule::Library::standard()?;
-        let (compiler, strategy) = native::parse_with(provider, source, &library, &native::library()?)?;
+        let (compiler, strategy) = native::parse_exploring(provider, source, &library, &native::library()?, sites)?;
         Ok((Self { evidence, profile, space, library, compiler }, strategy))
     }
 
@@ -278,15 +279,15 @@ impl<'a> MacroPlanner<'a> {
         if let Some(backend) = self.compiler.alternatives() {
             let plans = backend.plans(input, self.evidence, self.profile, self.space, &self.library, manual)?;
             return self.select(plans.constrain(pins.0), mode,
-                native::MacroCandidate::report, native::MacroCandidate::finish);
+                native::MacroCandidate::score, native::MacroCandidate::finish);
         }
         let prepare = |input: &PlannerInput, term| self.prepare(input, term);
         if self.library.has_refinements() {
             let plans = candidates(input, self.evidence, self.profile, self.space, &self.library, manual, prepare)?;
-            return self.select(plans.constrain(pins.0), mode, |p| &p.report, Ok);
+            return self.select(plans.constrain(pins.0), mode, |p| (&p.report, 0), Ok);
         }
         let plans = fixed(input, self.evidence, &self.library, manual, prepare)?;
-        self.select(plans.constrain(pins.0)?, mode, |p| &p.report, Ok)
+        self.select(plans.constrain(pins.0)?, mode, |p| (&p.report, 0), Ok)
     }
 
     /// One invocation of the provider's replay guard per export, before
@@ -311,28 +312,29 @@ impl<'a> MacroPlanner<'a> {
                 }
             });
             return self.select(plans.constrain(pins.0), mode,
-                native::MacroCandidate::report, native::MacroCandidate::finish);
+                native::MacroCandidate::score, native::MacroCandidate::finish);
         }
         let plans = exports(inputs, &self.compiler, self.evidence, self.profile, self.space, &self.library, manual,
             |input, term, _| self.prepare(input, term));
-        self.select(plans.constrain(pins.0), mode, |p| &p.report, Ok)
+        self.select(plans.constrain(pins.0), mode, |p| (&p.report, 0), Ok)
     }
 
     fn select<T>(
         &self,
         plans: impl policy::PlanSpace<T, ExportError>,
         mode: Mode,
-        report: fn(&T) -> &cq_cost_model::AdviceReport,
+        score: fn(&T) -> (&cq_cost_model::AdviceReport, usize),
         finish: fn(T) -> Result<MacroProgram, ExportError>,
     ) -> Result<(PhysicalPlan, Selection)> {
         mode.select(
             plans,
             |_| Ok(true),
             |f| {
-                let bound = report(f).whole_run.as_ref()
+                let (report, preference) = score(f);
+                let bound = report.whole_run.as_ref()
                     .map(|cost| bounds::upper(cost, self.evidence)).transpose()?.flatten();
                 let score = bound.map(|q| q.exact().map_err(|e| ExportError(e.to_string()))).transpose()?;
-                Ok((score.is_none(), score))
+                Ok((score.is_none(), score, preference))
             },
             |winner| finish(winner)?.residualize(),
             identity,
@@ -349,7 +351,7 @@ pub fn plan(
     pins: Pins,
     mode: Mode,
 ) -> Result<(PhysicalPlan, Selection)> {
-    let (planner, manual) = MacroPlanner::link(input.configuration.target, evidence, profile, space, source)?;
+    let (planner, manual) = MacroPlanner::link(input.configuration.target, evidence, profile, space, source, Default::default())?;
     planner.plan(input, manual, pins, mode)
 }
 
@@ -367,6 +369,6 @@ pub fn plan_exports(
     pins: Pins,
     mode: Mode,
 ) -> Result<(PhysicalPlan, Selection)> {
-    let (planner, manual) = MacroPlanner::link(provider, evidence, profile, space, source)?;
+    let (planner, manual) = MacroPlanner::link(provider, evidence, profile, space, source, Default::default())?;
     planner.plan_exports(inputs, manual, pins, mode)
 }

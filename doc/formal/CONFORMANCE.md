@@ -1722,6 +1722,21 @@ The proof does not identify equality of values with semantic equivalence of
 programs. Providers must supply lawful equality and stable labels. The
 [comparison](../../planning/schedule/tests/policy.rs) checks concrete paths
 with duplicates, permuted offers and singleton erasure.
+`Planning.prepare_exact` now characterizes acceptance of raw observations;
+`prepare_ordered`, `prepared_codec` and `checked_named_exact` derive
+canonical ordering, decoding and path coverage. The comparison also feeds
+raw duplicate, empty and conflicting observations to `named_rows`.
+Positive numbers are lexical ranks; zero models an empty identifier.
+Neither callback effects nor the internal Rust map implementation are modeled.
+
+`PlanSearch::from_records` adds a private predicate to the plan admission
+test. It assumes an invariant solver projection, a lawful private decoder
+and an identity covering every relevant field. `Candidate::emit_with`
+transfers that recording to the encoder. Changing a snapshot version while
+holding the solver projection fixed is tested in the cursor example.
+`Provider::alternatives` supplies the CLI's secondary rank. The existing
+selection theorem applies to the resulting total lexicographic order,
+not to the accuracy of the rank as a predictor of elapsed time.
 
 `Backend.selected_joint` composes `PolicySearch.shared_exact` with
 `Backend.alternatives` for `PlanSearch::with_plans`. It factors the winning
@@ -1735,6 +1750,10 @@ check. Its frame retains the exact solved order until emission. The
 [private consumer](../../planning/planners/cost/tests/support/provider.rs)
 rejects a well-typed but reordered plan before pricing. The stock default
 is a singleton, not a claim that local ranking always minimizes global cost.
+The [device offer tests](../../planning/planners/cost/tests/partition.rs)
+check whole-rule versus expansion offers, shape restrictions and stale
+quotes after an override. These are concrete admission checks; validity of
+the device implementations remains an assumption in `selected_joint`.
 
 The separate `ProviderV1.Backend` module models lowering one solved input
 `x`. The provider chooses a graph goal `g : G`, a private plan stage `A`,
@@ -1779,6 +1798,14 @@ an unchanged selected plan. Rust additionally checks provider and solution
 identity and reclaims ownership; it does not prove `Backend.Laws`. Equal
 specifications alone do not imply identical generated Rust (see
 `Contracts.identical_emission`).
+
+[Neighbors.v](proofs/calculus/Neighbors.v) proves membership equivalence of
+the sorted cursor merge and bit intersection on strictly increasing rows.
+`make neighbors` checks the [external implementation](../../planning/schedule-graph/tests/representation.rs)
+on concrete rows, including bit 63, against the two executable definitions.
+The Rust admission test checks the word bound and ordered unique inputs;
+the proof uses unbounded natural-number masks. It does not verify machine
+instructions, memory accounting, or extraction from Rocq.
 
 ### 31. Parallel storage replay
 

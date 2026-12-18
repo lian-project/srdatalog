@@ -339,9 +339,7 @@ fn private_diagonal_requires_both_writers_and_preserves_the_rounds_control() {
     }
 }
 
-#[test]
-fn guarded_step_can_be_pinned_without_changing_its_seed_or_expansion_policy() {
-    use cq_cost::cost::formula::{self, Recursion, PlanConstraints};
+fn guarded() -> (PlannerInput, DatasetEvidence, String) {
     let mut p = program();
     p.rules[1] = rule(atom("R", &[Var("a"), Var("c")]), &[
         atom("R", &[Var("a"), Var("b")]),
@@ -353,7 +351,140 @@ fn guarded_step_can_be_pinned_without_changing_its_seed_or_expansion_policy() {
         ("E", (1..8).map(|i| vec![i, i + 1]).collect()),
         ("F", (1..8).map(|i| vec![i + 1, 0]).collect()),
     ]);
-    let (input, evidence, plain) = gpu_input(&p, &db);
+    gpu_input(&p, &db)
+}
+
+#[cfg(feature = "device-replay")]
+#[test]
+fn offered_rules_keep_coupled_fields_and_bind_the_driver_after_expansion() {
+    use cq_cost::cost::formula::{
+        ExpansionPolicy, Recursion, device::{self, DeviceChoice, Expansion, RuleCandidate},
+        native::{self, Gpu, PlanSearch}, schedule::Library,
+    };
+    use cq_schedule::symbolic::Search;
+    use cq_schedule_graph::Backend;
+
+    let (input, evidence, plain) = guarded();
+    let mut library = Library::standard().unwrap();
+    let mut application = Library::default();
+    application.offer::<Expansion>(|_, &v| {
+        let split = Expansion { factor_root: false, split_levels: true, pool: ExpansionPolicy::Shared };
+        let frontier = Expansion { split_levels: false, pool: ExpansionPolicy::Frontier(3), ..split };
+        Ok(if v == 1 { vec![split, frontier, split] } else { vec![] })
+    });
+    application.offer::<RuleCandidate>(|_, &v| {
+        let small = RuleCandidate {
+            expansion: Expansion { factor_root: false, split_levels: false, pool: ExpansionPolicy::Private },
+            recursion: Some(Recursion::Rounds), reserve_previous: false, spread: false,
+        };
+        Ok(if v == 1 { vec![small, small] } else { vec![] })
+    });
+    library.install("lab", application).unwrap();
+    let builder = PlanSearch::<Gpu>::new(&native::device_operations().unwrap(), Gpu::GRAPH).unwrap()
+        .with_plans(|env| device::plans(env, |choice| {
+            (choice == DeviceChoice::Rule(1)).then(|| "step".into())
+        }));
+    let plans = |extra: &str| {
+        let source = format!("recursive {{ factor_root(false); }} {extra}");
+        builder.search(Search::pure(input.clone()), &evidence, None, Default::default(),
+            &library, library.strategy(&source).unwrap())
+    };
+    let mut seen = Vec::new();
+    let (receipt, winner) = plans("").select(&Default::default(), |candidate| {
+        let plan = candidate.plan();
+        let step = &plan.scheduling[&1];
+        let driver = step.recursion.unwrap();
+        assert_eq!(plan.order, [0, 1]);
+        if driver == Recursion::Adaptive {
+            assert_eq!(plan.adaptive, [1]);
+        } else {
+            assert!(plan.adaptive.is_empty());
+        }
+        seen.push((step.expansion_pool, step.split_levels, driver, step.reserve_previous_output, step.distribute_roots));
+        Ok(step.reserve_previous_output)
+    }).unwrap();
+    // Stock and the split admit two placements each; the frontier admits
+    // one. The complete offer must not create a product of its fields.
+    assert_eq!(seen.len(), 6);
+    assert!(seen.contains(&(ExpansionPolicy::Frontier(3), false, Recursion::Rounds, true, true)));
+    for spread in [true, false] {
+        assert!(seen.contains(&(ExpansionPolicy::Private, false, Recursion::Adaptive, true, spread)));
+        assert!(seen.contains(&(ExpansionPolicy::Shared, true, Recursion::Rounds, true, spread)));
+    }
+    assert!(seen.contains(&(ExpansionPolicy::Private, false, Recursion::Rounds, false, false)));
+    assert!(winner.program().overrides.contains(&1));
+    let replay = plans("").replay(&receipt).unwrap();
+    let chosen = replay.emit_macro().unwrap();
+    let round = device_round(&plain, syn::parse_str(&chosen.pipeline).unwrap()).unwrap();
+    let step = chosen.report.holes.iter().find(|h| matches!(h.origin,
+        cq_cost_model::record::Origin::Rule { variant: 1, .. })).unwrap();
+    let route = &round.holes[step.hole].pipeline.passes;
+    assert!(!route.iter().any(|p| p.path.segments.last().unwrap().ident == "output"));
+    assert_eq!(chosen.scheduling[&1].recursion, Some(Recursion::Rounds));
+    assert!(plans("recursion(sweep);").replay(&receipt).is_err());
+    assert!(plans("recursive { reserve_previous_output(true); }").replay(&receipt).is_err());
+    let mut local_roots = 0;
+    plans("recursive { distribute_roots(false); }").select(&Default::default(), |candidate| {
+        local_roots += 1;
+        assert!(!candidate.plan().scheduling[&1].distribute_roots);
+        Ok(())
+    }).unwrap();
+    assert_eq!(local_roots, 3);
+    let fixed = plans("recursive { expansion_pool(private); distribute_roots(true); }")
+        .replay(&Default::default()).unwrap();
+    assert_eq!(fixed.plan().adaptive, [1]);
+
+    let (split, _) = plans("").select(&Default::default(), |candidate| {
+        Ok(!candidate.plan().scheduling[&1].split_levels)
+    }).unwrap();
+    let replay = plans("").replay(&split).unwrap();
+    assert_eq!(replay.program().expansion.splits, [1]);
+    assert_eq!(replay.program().expansion.shares, [1]);
+    let local = library.compile(&input, "").unwrap().plan(&input, &evidence, None, Default::default()).unwrap();
+    assert_eq!(local.scheduling[&1].recursion, Some(Recursion::Adaptive));
+    // The single input scan is priced, unlike the cold recursive step.
+    // Its quote cannot be transferred to a manually split implementation.
+    assert!(local.scheduling[&0].declared_cost.is_some());
+    let manual = library.compile(&input, "seed { split_levels(true); }").unwrap()
+        .plan(&input, &evidence, None, Default::default()).unwrap();
+    assert!(manual.scheduling[&0].declared_cost.is_none());
+    assert!(manual.scheduling[&0].spread_cost.is_none());
+}
+
+#[test]
+fn device_offers_cannot_authorize_an_unimplemented_rule() {
+    use cq_cost::cost::formula::{
+        ExpansionPolicy, Recursion, device::{Expansion, RuleCandidate}, schedule::Library,
+    };
+    let (input, evidence, _) = guarded();
+    let seed = RuleCandidate {
+        expansion: Expansion { factor_root: false, split_levels: false, pool: ExpansionPolicy::Private },
+        recursion: None, reserve_previous: false, spread: true,
+    };
+    let step = RuleCandidate { recursion: Some(Recursion::Adaptive), ..seed };
+    for (variant, candidate, reason) in [
+        (0, RuleCandidate { reserve_previous: true, ..seed }, "seed has no previous"),
+        (0, RuleCandidate { expansion: Expansion { factor_root: true, ..seed.expansion }, ..seed }, "ineligible factor root"),
+        (1, RuleCandidate { expansion: Expansion { split_levels: true, ..step.expansion }, ..step }, "incompatible recursive driver"),
+        (1, RuleCandidate { recursion: Some(Recursion::CycleMembers), ..step }, "incompatible recursive driver"),
+        (1, RuleCandidate { expansion: Expansion { pool: ExpansionPolicy::Frontier(1), ..step.expansion }, ..step }, "at least two passes"),
+        (1, RuleCandidate {
+            expansion: Expansion { pool: ExpansionPolicy::Frontier(3), ..step.expansion },
+            recursion: Some(Recursion::Rounds), spread: false, ..step
+        }, "frontier requires spread"),
+    ] {
+        let mut library = Library::default();
+        library.offer::<RuleCandidate>(move |_, &v| Ok(if v == variant { vec![candidate] } else { vec![] }));
+        let failure = library.compile(&input, "").unwrap().plan(&input, &evidence, None, Default::default())
+            .err().expect("accepted an invalid GPU offer");
+        assert!(failure.to_string().contains(reason), "{failure}");
+    }
+}
+
+#[test]
+fn guarded_step_can_be_pinned_without_changing_its_seed_or_expansion_policy() {
+    use cq_cost::cost::formula::{self, Recursion, PlanConstraints};
+    let (input, evidence, plain) = guarded();
     let mut hashes = std::collections::BTreeSet::new();
     for (pin, expected) in [(None, Recursion::Adaptive), (Some(false), Recursion::Rounds), (Some(true), Recursion::Sweep)] {
         let tuning = PlanConstraints { sweep: pin, input_hash: Some(input.input_hash.clone()), ..Default::default() };

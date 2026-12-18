@@ -110,6 +110,55 @@ fn emit_cursor(winner: native::Candidate<Cursor>) -> Result<(String, String, Vec
     Ok((report.input_hash, sha256(&code.0), code.0))
 }
 
+#[test]
+fn private_record_identity_and_post_edit_limits_survive_the_solver_projection() {
+    use cq_schedule::policy::{self, PlanError};
+
+    // This input has no Clone implementation. Neither its private version
+    // nor the runtime instruction budget is a field in PlannerInput.
+    struct Snapshot { query: PlannerInput, version: u32, capacity: usize }
+    impl std::borrow::Borrow<PlannerInput> for Snapshot {
+        fn borrow(&self) -> &PlannerInput { &self.query }
+    }
+    struct Report { identity: (String, u32, usize), instructions: Vec<u8> }
+
+    let files = Fixture::new();
+    let facts = evidence(&files);
+    let input = program(&facts);
+    let rules = packages::core().unwrap();
+    let planner = native::PlanSearch::<Cursor, Snapshot>::from_records(
+        &instructions(false).unwrap(), Cursor::GRAPH,
+        |record, env| {
+            assert!(std::ptr::eq(&record.query, env.input));
+            Ok(Search::pure(Cursor::select(env)?))
+        },
+        |record, order| {
+            if order.len() > record.capacity { return Err(ExportError("cursor does not fit".into())); }
+            Ok(())
+        },
+    ).unwrap();
+    let run = |version, capacity, mode| {
+        let record = Snapshot { query: input.clone(), version, capacity };
+        let plans = planner.search(Search::pure(record), &facts, None, Default::default(),
+            &rules, rules.strategy("join_order(R,S);").unwrap());
+        policy::plan_with_receipt(plans.constrain(Default::default()), mode,
+            |p| Ok(p.recording().version == version),
+            |p| { assert!(capacity >= 2); Ok(p.program().0.len()) },
+            |winner| winner.emit_with(|record, report, output| Ok(Report {
+                identity: (report.input_hash, record.version, record.capacity), instructions: output.0,
+            })),
+            |r| (&r.identity, &r.instructions),
+        )
+    };
+    let (saved, output) = run(3, 2, policy::Mode::Search { limit: 1 }).unwrap();
+    assert_eq!(output.instructions, [128, 129]);
+    let replay = || policy::Mode::Replay(saved.clone());
+    assert_eq!(run(3, 2, replay()).unwrap().1.instructions, output.instructions);
+    assert!(matches!(run(4, 2, replay()), Err(PlanError::InputMismatch)));
+    assert!(matches!(run(3, 1, replay()), Err(PlanError::Search(_))));
+    assert!(matches!(run(3, 1, policy::Mode::Search { limit: 1 }), Err(PlanError::Search(_))));
+}
+
 struct Reads([usize; 2]);
 impl OrderDecision for Reads {
     fn order(&self) -> &[usize] { &self.0 }

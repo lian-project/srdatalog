@@ -19,7 +19,7 @@ cq-compile --inventory
 cq-compile (--source QUERY | --physical PHYSICAL) --graph GRAPH --out FILE [--bind SITE=ARM ...]
   --source: [--emit round|rust|plans|pipeline] (default round)
   plans, pipeline: --compiler-hash sha256:HEX [--target cpu|cpu-par|gpu]
-  pipeline: [--schedule FILE] [--max-plans N | --replay-selection FILE]
+  pipeline: [--schedule FILE] [--explore SITE ...] [--max-plans N | --replay-selection FILE]
             Reads the query's declared evidence; writes the selection JSON to stdout.
   All other modes replay exactly; supply every active binding.";
 
@@ -49,6 +49,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (mut emit, mut hash, mut schedule, mut limit, mut replay) = (None, None, None, None, None);
     let mut target = None;
     let mut pins = Pins::default();
+    let mut sites = cq_cost::cost::formula::native::Exploration::default();
     while let Some(key) = args.next() {
         if key == "--help" || key == "-h" {
             println!("{USAGE}");
@@ -62,6 +63,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--graph" if graph.is_none() => graph = Some(value),
             "--out" if out.is_none() => out = Some(value),
             "--bind" => pins.bind(&value)?,
+            "--explore" => sites.request(value)?,
             "--compiler-hash" if hash.is_none() => hash = Some(value),
             "--target" if target.is_none() => target = Some(match value.as_str() {
                 "cpu" => Target::Cpu,
@@ -78,7 +80,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let emit = emit.as_deref();
     if matches!(emit, Some("plans" | "pipeline")) != hash.is_some()
         || (target.is_some() && hash.is_none())
-        || (emit != Some("pipeline") && (schedule.is_some() || limit.is_some() || replay.is_some()))
+        || (emit != Some("pipeline") && (schedule.is_some() || limit.is_some() || replay.is_some() || !sites.is_empty()))
     {
         return Err(USAGE.into());
     }
@@ -125,9 +127,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let manual = schedule.map(fs::read_to_string).transpose()?.unwrap_or_default();
                     let query: source::Program = syn::parse_str(&source)?;
                     let evidence = query.declared_evidence.ok_or("pipeline requires declared_evidence")?;
-                    let (plan, receipt) = selection::plan_exports(
-                        target, inputs, &evidence.document, None, Default::default(), &manual, pins, mode,
+                    let (planner, strategy) = selection::MacroPlanner::link(
+                        target, &evidence.document, None, Default::default(), &manual, sites,
                     )?;
+                    let (plan, receipt) = planner.plan_exports(inputs, strategy, pins, mode)?;
                     let json = serde_json::to_string_pretty(&receipt)?;
                     publish_new(path, plan.pipeline.as_bytes())?;
                     println!("{json}");

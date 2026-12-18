@@ -21,7 +21,7 @@ fn run() -> Result<()> {
         println!("cq-cost profile --plans plans.json --evidence evidence.json [--observed observed.json] [--calibrated facts.json] --out profile.json [--into profile0.json]\n  Add one example to a profile: what a completed run produced, beside the structural bounds of the same dataset.\n  --calibrated: the degree facts that run measured (the facts a calibrated run writes); advise --profile carries\n  them to a dataset it holds none of and plans its variable orders from them.\ncq-cost advise ... --profile profile.json\n  Read derived relations the evidence does not bind through estimates: this dataset's structural bound times the\n  profile's median observed/bound ratio. Decisions that rest on an estimate are marked predicted.");
         println!("cq-cost orders --plans plans.json --evidence facts.json [--advice orders.dl] [--requests requests.json]\n  Plan every rule as a variable order from the evidence's degree facts and print the directives production accepts;\n  --requests lists the degree facts planning this program asks for (a calibrated run collects them).");
         println!("cq-cost plan --plans plans.json --evidence evidence.json [--profile history.json] [--schedule strategy.dl] [--save-schedule selected.dl] --out decisions.json --pipeline pipeline.rs\n  --save-schedule writes editable rule execution plans for --schedule.\n  Replay pipeline.rs with the authored Source.\n  Example schedule: rule(Transitive) {{ delta(Reach@1) {{ execution_model(push); }} }}");
-        println!("  With --schedule: [--bind SITE=ARM ...] [--max-plans N] [--save-selection FILE] [--replay-selection FILE]\n  extend::execution_model <- {{stream, pull}}; match extend::execution_model {{ stream => {{ execution_model(push); }} pull => {{ execution_model(pull); }} }}\n  Exhaustive search is limited to 64 plans by default. Exact replay checks input and pipeline identities.");
+        println!("  With --schedule or --explore SITE: [--bind SITE=ARM ...] [--max-plans N] [--save-selection FILE] [--replay-selection FILE]\n  Repeat --explore for provider families, e.g. --explore delivery:0 --bind delivery:0=push.\n  Exhaustive search is limited to 64 plans by default. Exact replay checks input and pipeline identities.");
         return Ok(());
     }
     if command == "check" {
@@ -168,8 +168,13 @@ fn compare(mut args: impl Iterator<Item = String>) -> Result<()> {
 
 fn advise(mut args: impl Iterator<Item = String>, emit_plan: bool) -> Result<()> {
     let mut flags = BTreeMap::new();
+    let mut sites = cost::formula::native::Exploration::default();
     let mut pins = selection::Pins::default();
     while let Some(flag) = args.next() {
+        if emit_plan && flag == "--explore" {
+            sites.request(args.next().ok_or("missing SITE for --explore")?)?;
+            continue;
+        }
         if emit_plan && flag == "--bind" {
             let value = args.next().ok_or("missing SITE=ARM for --bind")?;
             pins.bind(&value)?;
@@ -185,8 +190,9 @@ fn advise(mut args: impl Iterator<Item = String>, emit_plan: bool) -> Result<()>
     let required = |flag: &str| -> Result<&str> {
         flags.get(flag).map(String::as_str).ok_or_else(|| format!("missing {flag}").into())
     };
-    pins.validate(flags.contains_key("--schedule"))?;
-    if !flags.contains_key("--schedule")
+    let searching = flags.contains_key("--schedule") || !sites.is_empty();
+    pins.validate(searching)?;
+    if !searching
         && ["--save-selection", "--replay-selection", "--max-plans"].iter().any(|k| flags.contains_key(*k)) {
         return Err("selection options require --schedule".into());
     }
@@ -236,9 +242,10 @@ fn advise(mut args: impl Iterator<Item = String>, emit_plan: bool) -> Result<()>
                 limit: flags.get("--max-plans").map_or(Ok(DEFAULT_MAX_PLANS), |n| n.parse())?,
             },
         };
-        let (result, receipt) = selection::plan(
-            &input, &evidence, profile.as_ref(), space, &source, pins, mode,
+        let (planner, manual) = selection::MacroPlanner::link(
+            input.configuration.target, &evidence, profile.as_ref(), space, &source, sites,
         )?;
+        let (result, receipt) = planner.plan(&input, manual, pins, mode)?;
         if let Some(path) = flags.get("--save-selection") {
             publish(Path::new(path), &serde_json::to_vec_pretty(&receipt)?)?;
         }

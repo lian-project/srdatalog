@@ -346,6 +346,21 @@ def joint_selection(work, outputs, compiler, backend):
     if 'more than 7 plans' not in reject(pipeline, *first, '--max-plans', '7'):
         raise SystemExit('Joint plan limit did not cover all three stages')
     best = select('best.rs', *first, '--max-plans', '8')
+    # The guide already pins the seed in each rule arm. Reopening its
+    # singleton creates no choice; open a recursive variant instead.
+    fixed = select('fixed.rs', *first, '--explore', 'delivery:0', '--max-plans', '8')
+    if fixed != best:
+        raise SystemExit('Opening an already pinned family changed its receipt')
+    opened = ['--explore', 'delivery:1']
+    if 'more than 15 plans' not in reject(pipeline, *first, *opened, '--max-plans', '15'):
+        raise SystemExit('Physical decisions must share the export, rule and graph budget')
+    joint = select('opened.rs', *first, *opened, '--max-plans', '16')
+    if dict(joint['bindings']).get('delivery:1') != 'pull' or joint['pipeline_hash'] != best['pipeline_hash']:
+        raise SystemExit(f'Unpriced physical alternatives changed the incumbent: {joint}')
+    (work / 'opened.json').write_text(json.dumps(joint))
+    if select('again.rs', *opened, '--replay-selection', 'opened.json') != joint:
+        raise SystemExit('Replay lost a physical decision')
+    reject(plans, *opened)
     choices = dict(best['bindings'])
     if (set(choices) != {left, right, 'delivery', 'assembly'}
             or choices[left] != 'materialize' or choices['assembly'] != 'fused'):
@@ -425,6 +440,19 @@ def target_selection(work, outputs, compiler):
                         '--out', 'report.json', '--pipeline', 'separate.rs'], cwd=directory, check=True)
         if len({(directory / path).read_bytes() for path in ('joint.rs', 'replay.rs', 'separate.rs')}) != 1:
             raise SystemExit(f'{target} replay changed macro configuration')
+        report = json.loads((directory / 'report.json').read_text())
+        if target == 'cpu-par':
+            site = 'scan:' + next(iter(report['parallel']['variants']))
+        else:
+            site = 'maintenance:' + next(iter(report['maintenance']))
+        opened = ['--explore', site]
+        chosen = run('pipeline', 'opened.rs', *opened, '--max-plans', '256')
+        (directory / 'opened.json').write_bytes(chosen)
+        if site not in dict(json.loads(chosen)['bindings']):
+            raise SystemExit(f'{target} did not expose {site}')
+        run('pipeline', 'opened-again.rs', *opened, '--replay-selection', 'opened.json')
+        if len({(directory / path).read_bytes() for path in ('joint.rs', 'opened.rs', 'opened-again.rs')}) != 1:
+            raise SystemExit(f'{target} exploration changed the local winner or replay')
         print(f'{target}: direct and joint planning and replay produced identical macro configurations.')
 
 
@@ -477,10 +505,10 @@ def verify(work, outputs, check_policy):
     command = rustc(outputs, source, 'cq_datalog', 'mini_linq', 'cq_storage')
     expected = [(x, y) for x in range(len(EDGES)) for y in range(x + 1, len(EDGES) + 1)]
 
-    def expand(result, first, second):
+    def expand(result, first, second, basis='pinned'):
         for delta, delivery in enumerate((first, second)):
             decision = result['serial'][variants[delta]]
-            if decision['delivery'] != delivery or decision['basis'] != 'pinned':
+            if decision['delivery'] != delivery or decision['basis'] != basis:
                 raise SystemExit(f'Expected pinned delta({delta}) {delivery}, got {decision}')
         pipeline = (work / 'pipeline.rs').read_text()
         source.write_text(f'''#![recursion_limit = "512"]
@@ -541,6 +569,20 @@ fn main() {{
             raise SystemExit(f'Invalid selection published an artifact: {flags}')
         return result.stderr.decode()
 
+    # Physical decisions are provided by the backend after order solving.
+    # No hand-written parameter, match or rule schedule is needed.
+    left, right = (f'delivery:{variants[i]}' for i in (0, 1))
+    physical = ('--explore', left, '--explore', right)
+    opened = formula(*physical, '--bind', right + '=push', '--save-selection', 'physical.json')
+    if expand(opened, 'pull', 'push', 'whole-plan selection') != reference:
+        raise SystemExit('Physical search changed the reference expansion')
+    if formula(*physical, '--replay-selection', 'physical.json') != opened:
+        raise SystemExit('Physical replay changed the selected implementation')
+    reject(*physical, '--max-plans', '3')
+    reject(*physical, '--explore', left)
+    reject('--explore', 'delivery:999999')
+    reject('--explore', 'scan:0')
+    reject('--explore', right, '--replay-selection', 'physical.json')
     reject('--tuning', 'tuning.json')
     reject(*named, '--max-plans', '3')
     reject(*named, '--bind', 'reach::left=iter', '--bind', 'reach::left=stream')

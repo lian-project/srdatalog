@@ -59,6 +59,14 @@ pub trait Provider: for<'a> Backend<Context<'a> = LoweringContext<'a>, Error = E
     fn check_incumbent(record: Incumbent<'_>) -> Result<()>;
 
     fn select(env: &PlanningContext<'_, '_>) -> Result<Self::Plan>;
+    /// The optional macro front end asks the provider for named families.
+    /// The ordinal is a secondary preference, not a cross-machine time.
+    /// Private objectives and packets can use `PlanSearch` directly.
+    fn alternatives<'s>(
+        _env: &'s PlanningContext<'_, '_>, _sites: &'s Exploration,
+    ) -> Result<Search<'s, (Self::Plan, usize), ExportError>> {
+        Err(error("this provider has no registered physical families"))
+    }
     fn validate(env: &PlanningContext<'_, '_>, plan: &Self::Plan) -> Result<()>;
 }
 
@@ -149,6 +157,41 @@ fn recording(input: &PlannerInput, target: Target) -> Result<()> {
     Ok(())
 }
 
+/// Requested coordinates are provider names, not grammar productions.
+/// Each reached solver validates its own namespace, independently of pins.
+#[derive(Default)]
+pub struct Exploration(BTreeSet<String>);
+
+impl Exploration {
+    pub fn request(&mut self, name: String) -> Result<()> {
+        if name.is_empty() || name.contains('=') || !self.0.insert(name.clone()) {
+            return Err(error(format!("empty, invalid or duplicate physical site `{name}`")));
+        }
+        Ok(())
+    }
+
+    pub fn is_empty(&self) -> bool { self.0.is_empty() }
+
+    pub fn site(&self, name: String) -> Option<String> {
+        self.0.contains(&name).then_some(name)
+    }
+
+    pub fn validate(&self, mut accepts: impl FnMut(&str) -> bool) -> Result<()> {
+        for name in &self.0 {
+            if !accepts(name) {
+                return Err(error(format!("unknown physical site `{name}`")));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn coordinate(site: &str, prefix: &str) -> Option<usize> {
+    let suffix = site.strip_prefix(prefix)?;
+    let id: usize = suffix.parse().ok()?;
+    (suffix == id.to_string()).then_some(id)
+}
+
 pub struct Serial;
 
 impl Provider for Serial {
@@ -167,6 +210,19 @@ impl Provider for Serial {
 
     fn select(env: &PlanningContext<'_, '_>) -> Result<SerialPlans> {
         tuning::serial(env)
+    }
+
+    fn alternatives<'s>(
+        env: &'s PlanningContext<'_, '_>, sites: &'s Exploration,
+    ) -> Result<Search<'s, (SerialPlans, usize), ExportError>> {
+        let local = Self::select(env)?;
+        sites.validate(|s| coordinate(s, "delivery:").is_some_and(|v| local.contains_key(&v)))?;
+        Ok(tuning::serial_plans(env, |v| sites.site(format!("delivery:{v}")))?.then(move |plan| {
+            let distance = plan.iter().filter(|(v, row)| {
+                local[v].execution_model != row.execution_model
+            }).count();
+            Ok((plan, distance))
+        }))
     }
 
     fn validate(env: &PlanningContext<'_, '_>, variants: &SerialPlans) -> Result<()> {
@@ -219,6 +275,21 @@ impl Provider for Parallel {
 
     fn select(env: &PlanningContext<'_, '_>) -> Result<ParallelPlan> {
         parallel::select(env)
+    }
+
+    fn alternatives<'s>(
+        env: &'s PlanningContext<'_, '_>, sites: &'s Exploration,
+    ) -> Result<Search<'s, (ParallelPlan, usize), ExportError>> {
+        let local = Self::select(env)?;
+        sites.validate(|s| coordinate(s, "scan:").is_some_and(|v| local.variants.contains_key(&v)))?;
+        Ok(parallel::plans(env, |v| sites.site(format!("scan:{v}")))?.then(move |plan| {
+            let distance = plan.variants.iter().filter(|(v, row)| {
+                let old = &local.variants[v];
+                old.grain_size != row.grain_size || old.chunks_per_worker != row.chunks_per_worker
+                    || old.sequential_threshold != row.sequential_threshold
+            }).count();
+            Ok((plan, distance))
+        }))
     }
 
     fn validate(env: &PlanningContext<'_, '_>, policy: &ParallelPlan) -> Result<()> {
@@ -274,6 +345,40 @@ impl Backend for Parallel {
 pub struct Gpu;
 
 impl Provider for Gpu {
+    fn alternatives<'s>(
+        env: &'s PlanningContext<'_, '_>, sites: &'s Exploration,
+    ) -> Result<Search<'s, (GpuPlan, usize), ExportError>> {
+        use device::DeviceChoice;
+        let local = Self::select(env)?;
+        sites.validate(|s| {
+            coordinate(s, "expansion:").is_some_and(|v| local.scheduling.contains_key(&v))
+                || s.strip_prefix("maintenance:").is_some_and(|k| local.maintenance.contains_key(k))
+                || coordinate(s, "cycle:").is_some_and(|v| {
+                    (0..env.planned.context.strata.len()).any(|i| {
+                        round::cycle::recognize(env.planned, i).is_some_and(|c| c.variant == v)
+                    })
+                })
+        })?;
+        let plans = device::plans(env, |choice| sites.site(match choice {
+            DeviceChoice::Rule(v) => format!("expansion:{v}"),
+            DeviceChoice::Cycle(v) => format!("cycle:{v}"),
+            DeviceChoice::Maintenance(k) => format!("maintenance:{k}"),
+        }))?;
+        Ok(plans.then(move |plan| {
+            let rules = plan.scheduling.iter().filter(|(v, row)| {
+                let old = &local.scheduling[v];
+                old.factor_root != row.factor_root || old.split_levels != row.split_levels
+                    || old.expansion_pool != row.expansion_pool || old.recursion != row.recursion
+                    || old.distribute_roots != row.distribute_roots
+                    || old.reserve_previous_output != row.reserve_previous_output
+            }).count();
+            let owners = plan.maintenance.iter().filter(|(k, row)| {
+                local.maintenance[*k].ratio != row.ratio
+            }).count();
+            Ok((plan, rules + owners))
+        }))
+    }
+
     fn check_input(input: &PlannerInput) -> Result<()> {
         recording(input, Self::GOAL.target)
     }
@@ -723,6 +828,8 @@ pub fn device_operations() -> Result<Library> {
 }
 
 type Select = fn(&PlanningContext<'_, '_>) -> Result<Resolved>;
+type Families = for<'s> fn(&'s PlanningContext<'_, '_>, &'s Exploration)
+    -> Result<Search<'s, (Resolved, usize), ExportError>>;
 type Lower<O> = dyn Fn(&LoweringContext<'_>, Resolved) -> Result<O>;
 // Erase a checked packet only after pairing it with its own consuming
 // emitter. Neither a raw plan nor an unchecked packet can be substituted.
@@ -735,7 +842,8 @@ enum Implementation<O> {
 }
 
 pub(crate) struct BackendSearch<O> {
-    select: Select,
+    sites: Exploration,
+    families: Families,
     explore: Box<Explore<O>>,
 }
 
@@ -746,6 +854,7 @@ pub struct Registration<O> {
     graph: &'static str,
     entry: &'static str,
     select: Select,
+    families: Families,
     compile: fn(&Library, &str) -> Result<Box<Lower<O>>>,
     search: fn(&Library, &str) -> Result<Box<Explore<O>>>,
 }
@@ -771,6 +880,15 @@ pub fn register<P: Provider>() -> Registration<P::Output> {
         graph: P::GRAPH,
         entry: P::ENTRY,
         select: |env| Resolved::resolve::<P>(env, P::select),
+        families: |env, sites| {
+            if sites.is_empty() {
+                return Ok(Search::pure((Resolved::resolve::<P>(env, P::select)?, 0)));
+            }
+            P::check_input(env.input)?;
+            Ok(P::alternatives(env, sites)?.then(|(plan, rank)| {
+                Ok((Resolved::new::<P>(env, plan)?, rank))
+            }))
+        },
         search: |lib, source| {
             let explore = lib.search_backend::<P>(source)?;
             Ok(Box::new(move |plan| {
@@ -885,13 +1003,14 @@ impl<I: Borrow<PlannerInput>, T> Frame<I, T> {
 /// Unlike a typed provider, the macro adapter edits the emitted assembly.
 /// Keep those edits and output checks with the solved input until selection.
 pub(crate) struct MacroCandidate<I> {
-    frame: Rc<Frame<I, super::schedule::Schedule>>,
+    frame: Rc<Frame<I, Rc<Schedule>>>,
     emit: Emit<CodegenPlan>,
+    preference: usize,
 }
 
 impl<I: Borrow<PlannerInput>> MacroCandidate<I> {
-    pub(crate) fn report(&self) -> &cq_cost_model::AdviceReport {
-        &self.frame.solution.report
+    pub(crate) fn score(&self) -> (&cq_cost_model::AdviceReport, usize) {
+        (&self.frame.solution.report, self.preference)
     }
 
     pub(crate) fn finish(self) -> Result<super::MacroProgram> {
@@ -918,28 +1037,87 @@ impl BackendSearch<CodegenPlan> {
         let terms = crate::selection::candidates(
             input.clone(), evidence, profile, space, rules, manual, move |record, term| {
                 term.check_input::<CodegenPlan>(record)?;
-                let (solution, selected) = super::solve_with(
-                    record, evidence, profile, space, super::Inputs::Linked(&term), self.select,
-                )?;
-                let packets = (self.explore)(selected)?;
-                let frame = Rc::new(Frame { input: input.clone(), solution, checks: term });
-                Ok(packets.then(move |emit| Ok(MacroCandidate { frame: Rc::clone(&frame), emit })))
+                let input = input.clone();
+                Ok(Search::scoped(move |scope| {
+                    let term = Rc::new(term);
+                    let inputs = super::Inputs::Linked(&term);
+                    let policy = term.request::<super::schedule::OrderSearch>().and_then(|s| s.policy());
+                    let problem = match super::problem(input.borrow(), evidence, profile, space, &inputs) {
+                        Ok(problem) => problem,
+                        Err(e) => return scope.run(Search::lift(Err(e))),
+                    };
+                    let mut history = None;
+                    let solver = match problem.prepare(&mut history) {
+                        Ok(solver) => solver,
+                        Err(e) => return scope.run(Search::lift(Err(e))),
+                    };
+                    solve_scoped(&solver, policy, scope, |solution, proposals, scope| {
+                        let frame = Rc::new(Frame { input: input.clone(), solution, checks: Rc::clone(&term) });
+                        let env = frame.solution.context(frame.input.borrow(),
+                            super::Inputs::Linked(&frame.checks), proposals);
+                        let plans = match (self.families)(&env, &self.sites) {
+                            Ok(tree) => tree,
+                            Err(e) => return scope.run(Search::invalid(e.0)),
+                        };
+                        scope.run(plans.bind(|(plan, preference)| {
+                            let frame = Rc::clone(&frame);
+                            match (self.explore)(plan) {
+                                Ok(packets) => packets.then(move |emit| Ok(MacroCandidate {
+                                    frame: Rc::clone(&frame), emit, preference,
+                                })),
+                                Err(e) => Search::lift(Err(e)),
+                            }
+                        }))
+                    })
+                }))
             },
         )?;
         Ok(terms.bind(|packets| packets))
     }
 }
 
-type CheckedFrame = Rc<Frame<Rc<PlannerInput>, Rc<Schedule>>>;
+// The solver lends proposals only to its success continuation. Transfer
+// the scope exactly once, either there or on setup error. Both the typed
+// and macro front ends thus share one valuation across physical choices.
+fn solve_scoped<'s, T>(
+    solver: &super::Solver<'_>, policy: Option<&dyn OrderPolicy>,
+    scope: Scope<'s, T, ExportError>,
+    run: impl FnOnce(super::Solution, &super::Proposals<'_>, Scope<'s, T, ExportError>)
+        -> Completed<'s, ExportError>,
+) -> Completed<'s, ExportError> {
+    let mut pending = Some(scope);
+    match super::solve_using(solver, policy, |solution, proposals| {
+        Ok(run(solution, proposals, pending.take().unwrap()))
+    }) {
+        Ok(done) => done,
+        Err(e) => pending.unwrap().run(Search::lift(Err(e))),
+    }
+}
+
+// Preserve the entire application recording while lending just the
+// relational projection to the Datalog solver. No Clone bound on R.
+struct Recording<R>(Rc<R>);
+
+impl<R: Borrow<PlannerInput>> Borrow<PlannerInput> for Recording<R> {
+    fn borrow(&self) -> &PlannerInput { self.0.as_ref().borrow() }
+}
+
+impl<R> Clone for Recording<R> {
+    fn clone(&self) -> Self { Self(Rc::clone(&self.0)) }
+}
+
+type CheckedFrame<R> = Rc<Frame<Recording<R>, Rc<Schedule>>>;
 
 /// A complete, priced-as-one candidate. Its recorded and planned programs
 /// cannot be swapped for another solution when the winner is emitted.
-pub struct Candidate<P: Provider> {
-    frame: CheckedFrame,
+pub struct Candidate<P: Provider, R = PlannerInput> {
+    frame: CheckedFrame<R>,
     packet: CheckedProgram<P>,
 }
 
-impl<P: Provider> Candidate<P> {
+impl<P: Provider, R: Borrow<PlannerInput>> Candidate<P, R> {
+    pub fn recording(&self) -> &R { &self.frame.input.0 }
+
     pub fn report(&self) -> &cq_cost_model::AdviceReport {
         &self.frame.solution.report
     }
@@ -952,23 +1130,50 @@ impl<P: Provider> Candidate<P> {
         self.packet.program()
     }
 
-    /// Output requests are postconditions, not a reason to silently choose
-    /// another packet. A failed emitter or predicate aborts publication.
-    pub fn emit(self) -> Result<(cq_cost_model::AdviceReport, P::Output)> {
+    /// Return the original recording, solver evidence and checked output to
+    /// the application's report encoder. Never serialize a stock projection
+    /// in place of the identity of a richer input.
+    pub fn emit_with<O>(
+        self, encode: impl FnOnce(R, cq_cost_model::AdviceReport, P::Output) -> Result<O>,
+    ) -> Result<O> {
         let frame = Frame::take(self.frame)?;
         let output = self.packet.emit(&frame.lowering())?;
         frame.checks.check_output(&output)?;
-        Ok((frame.solution.report, output))
+        let record = Rc::try_unwrap(frame.input.0)
+            .map_err(|_| error("recording is still shared after selection"))?;
+        encode(record, frame.solution.report, output)
     }
 }
 
-type Plans<'a, A> = dyn for<'s> Fn(&'s PlanningContext<'_, '_>)
+impl<P: Provider> Candidate<P> {
+    pub fn emit(self) -> Result<(cq_cost_model::AdviceReport, P::Output)> {
+        self.emit_with(|_, report, output| Ok((report, output)))
+    }
+}
+
+impl<P: Provider<Output = CodegenPlan>> Candidate<P> {
+    /// Encode the complete macro ABI, including variant routes which do
+    /// not live in `CodegenPlan::program` until residualization. The typed
+    /// search already applied its edits before validating the physical plan.
+    pub fn emit_macro(self) -> Result<PhysicalPlan> {
+        use cq_schedule::policy::Residualize;
+        let variants = self.frame.solution.compiled.1.storage.incremental.variants.len();
+        let checks = Rc::clone(&self.frame.checks);
+        self.emit_with(|record, report, code| {
+            super::macro_plan(report, code, variants, checks.request(), Some(&record.input_hash))?
+                .residualize()
+        })
+    }
+}
+
+type Plans<'a, R, A> = dyn for<'s> Fn(&'s R, &'s PlanningContext<'_, '_>)
     -> Result<Search<'s, A, ExportError>> + 'a;
 
 /// A linked backend with a replaceable physical plan generator. The generator
 /// sees the solved order, not pins on later graph choices or the price.
-pub struct PlanSearch<'a, P: Provider> {
-    plans: Box<Plans<'a, P::Plan>>,
+pub struct PlanSearch<'a, P: Provider, R = PlannerInput> {
+    plans: Box<Plans<'a, R, P::Plan>>,
+    validate: Option<fn(&R, &P::Plan) -> Result<()>>,
     compile: Box<dyn Fn(Rc<P::Plan>) -> Search<'static, CheckedProgram<P>, ExportError>>,
 }
 
@@ -976,7 +1181,8 @@ impl<'a, P: Provider> PlanSearch<'a, P> {
     /// Without an explicit generator retain the provider's local selection.
     pub fn new(operations: &Library, graph: &str) -> Result<Self> {
         Ok(Self {
-            plans: Box::new(|env| Ok(Search::lift(P::select(env)))),
+            plans: Box::new(|_, env| Ok(Search::lift(P::select(env)))),
+            validate: None,
             compile: Box::new(operations.search_backend::<P>(graph)?),
         })
     }
@@ -988,19 +1194,38 @@ impl<'a, P: Provider> PlanSearch<'a, P> {
         generate: impl for<'s> Fn(&'s PlanningContext<'_, '_>)
             -> Result<Search<'s, P::Plan, ExportError>> + 'a,
     ) -> Self {
-        self.plans = Box::new(generate);
+        self.plans = Box::new(move |_, env| generate(env));
         self
+    }
+}
+
+impl<'a, P: Provider, R: Borrow<PlannerInput> + 'a> PlanSearch<'a, P, R> {
+    /// The decoder must check the private wire format before yielding R.
+    /// `Borrow` supplies a stable checked Datalog projection; this adapter
+    /// retains R, including any private facts not present in that projection.
+    /// Check private plan invariants *after* schedule edits, before lowering.
+    pub fn from_records(
+        operations: &Library,
+        graph: &str,
+        generate: impl for<'s> Fn(&'s R, &'s PlanningContext<'_, '_>)
+            -> Result<Search<'s, P::Plan, ExportError>> + 'a,
+        validate: fn(&R, &P::Plan) -> Result<()>,
+    ) -> Result<Self> {
+        Ok(Self {
+            plans: Box::new(generate), validate: Some(validate),
+            compile: Box::new(operations.search_backend::<P>(graph)?),
+        })
     }
 
     pub fn search<'b>(
         &'b self,
-        inputs: Search<'b, PlannerInput, ExportError>,
+        inputs: Search<'b, R, ExportError>,
         evidence: &'b cq_evidence::DatasetEvidence,
         profile: Option<&'b super::Profile>,
         space: super::Space,
         rules: &'b Library,
         manual: Strategy,
-    ) -> Search<'b, Candidate<P>, ExportError> {
+    ) -> Search<'b, Candidate<P, R>, ExportError> {
         self.search_by(inputs, evidence, profile, space, rules, manual, |solver, input, term, scope| {
             let policy = term.request::<super::schedule::OrderSearch>().and_then(|s| s.policy());
             self.physical(solver, input, term, policy, scope)
@@ -1012,7 +1237,7 @@ impl<'a, P: Provider> PlanSearch<'a, P> {
     /// reached policy. Two owners of the same policy slot are a conflict.
     pub fn search_orders<'b, A: OrderPolicy>(
         &'b self,
-        inputs: Search<'b, PlannerInput, ExportError>,
+        inputs: Search<'b, R, ExportError>,
         evidence: &'b cq_evidence::DatasetEvidence,
         profile: Option<&'b super::Profile>,
         space: super::Space,
@@ -1020,7 +1245,7 @@ impl<'a, P: Provider> PlanSearch<'a, P> {
         manual: Strategy,
         generate: impl for<'s> Fn(&'s cq_cost_model::Model<'_>, &'s Schedule)
             -> Result<Search<'s, A, ExportError>> + 'b,
-    ) -> Search<'b, Candidate<P>, ExportError> {
+    ) -> Search<'b, Candidate<P, R>, ExportError> {
         self.search_by(inputs, evidence, profile, space, rules, manual, move |solver, input, term, scope| {
             if term.request::<super::schedule::OrderSearch>().is_some() {
                 return scope.run(Search::lift(Err(error("conflicting order policies"))));
@@ -1031,7 +1256,7 @@ impl<'a, P: Provider> PlanSearch<'a, P> {
             };
             // PolicySearch.shared_exact: never feed a policy its sibling's
             // exclusions, charges or valuation.
-            scope.run(policies.bind(|policy| match policy.validate(input) {
+            scope.run(policies.bind(|policy| match policy.validate(input.borrow()) {
                 Err(e) => Search::lift(Err(e)),
                 Ok(()) => Search::scoped(move |branch| {
                     self.physical(solver, input, term, Some(&policy), branch)
@@ -1042,35 +1267,35 @@ impl<'a, P: Provider> PlanSearch<'a, P> {
 
     fn search_by<'b>(
         &'b self,
-        inputs: Search<'b, PlannerInput, ExportError>,
+        inputs: Search<'b, R, ExportError>,
         evidence: &'b cq_evidence::DatasetEvidence,
         profile: Option<&'b super::Profile>,
         space: super::Space,
         rules: &'b Library,
         manual: Strategy,
         resolve: impl for<'s> Fn(
-            &super::Solver<'_>, &Rc<PlannerInput>, &Rc<Schedule>, Scope<'s, Candidate<P>, ExportError>,
+            &super::Solver<'_>, &Recording<R>, &Rc<Schedule>, Scope<'s, Candidate<P, R>, ExportError>,
         ) -> Completed<'s, ExportError> + 'b,
-    ) -> Search<'b, Candidate<P>, ExportError> {
+    ) -> Search<'b, Candidate<P, R>, ExportError> {
         let manual = manual.reusable();
         let provider = register::<P>();
         let resolve = Rc::new(resolve);
         inputs.bind(move |input| {
-            if let Err(e) = provider.check_record(&input) {
+            if let Err(e) = provider.check_record(input.borrow()) {
                 return Search::invalid(e.0);
             }
-            let input = Rc::new(input);
+            let input = Recording(Rc::new(input));
             let resolve = Rc::clone(&resolve);
             let terms = crate::selection::candidates(
-                Rc::clone(&input), evidence, profile, space, rules, manual(),
+                input.clone(), evidence, profile, space, rules, manual(),
                 move |record, term| {
                     term.check_input::<P::Plan>(record)?;
-                    let input = Rc::clone(&input);
+                    let input = input.clone();
                     let resolve = Rc::clone(&resolve);
                     Ok(Search::scoped(move |scope| {
                         let term = Rc::new(term);
                         let inputs = super::Inputs::Linked(&term);
-                        let problem = match super::problem(&input, evidence, profile, space, &inputs) {
+                        let problem = match super::problem(input.borrow(), evidence, profile, space, &inputs) {
                             Ok(p) => p,
                             Err(e) => return scope.run(Search::lift(Err(e))),
                         };
@@ -1092,38 +1317,34 @@ impl<'a, P: Provider> PlanSearch<'a, P> {
     fn physical<'s>(
         &self,
         solver: &super::Solver<'_>,
-        input: &Rc<PlannerInput>,
+        input: &Recording<R>,
         term: &Rc<Schedule>,
         policy: Option<&dyn OrderPolicy>,
-        scope: Scope<'s, Candidate<P>, ExportError>,
+        scope: Scope<'s, Candidate<P, R>, ExportError>,
     ) -> Completed<'s, ExportError> {
-        // The solver lends proposals only to its success continuation.
-        // Transfer the scope exactly once, either there or on setup error.
-        let mut pending = Some(scope);
-        let result = super::solve_using(solver, policy, |solution, proposals| {
+        solve_scoped(solver, policy, scope, |solution, proposals, scope| {
             let frame = Rc::new(Frame {
-                input: Rc::clone(input), solution, checks: Rc::clone(term),
+                input: input.clone(), solution, checks: Rc::clone(term),
             });
-            let env = frame.solution.context(input, super::Inputs::Linked(term), proposals);
-            let plans = match (self.plans)(&env) {
+            let env = frame.solution.context(input.borrow(), super::Inputs::Linked(term), proposals);
+            let plans = match (self.plans)(&input.0, &env) {
                 Ok(plans) => plans,
                 Err(e) => Search::invalid(e.0),
             };
             // Backend.alternatives_exact: edits and validation apply to
             // every reached physical plan, before branching on the graph.
             let checked = plans.then(|mut plan| {
-                term.apply(input, &mut plan)?;
+                term.apply(input.borrow(), &mut plan)?;
                 P::validate(&env, &plan)?;
+                if let Some(validate) = self.validate {
+                    validate(&input.0, &plan)?;
+                }
                 Ok(Rc::new(plan))
             });
             let candidates = checked.bind(|plan| (self.compile)(plan)
                 .then(|packet| Ok(Candidate { frame: Rc::clone(&frame), packet })));
-            Ok(pending.take().unwrap().run(candidates))
-        });
-        match result {
-            Ok(done) => done,
-            Err(e) => pending.unwrap().run(Search::lift(Err(e))),
-        }
+            scope.run(candidates)
+        })
     }
 }
 
@@ -1139,6 +1360,18 @@ pub fn parse_with<O>(
     source: &str,
     rules: &Library,
     operations: &Library,
+) -> Result<(Compiler<O>, Strategy)> {
+    parse_exploring(provider, source, rules, operations, Exploration::default())
+}
+
+/// Physical decisions use the same continuation as a graph strategy, even
+/// when the author supplied only one graph or omitted the default graph.
+pub fn parse_exploring<O>(
+    provider: impl Into<Registration<O>>,
+    source: &str,
+    rules: &Library,
+    operations: &Library,
+    sites: Exploration,
 ) -> Result<(Compiler<O>, Strategy)> {
     let provider = provider.into();
     let entry = syn::parse_str::<syn::Ident>(provider.entry)?;
@@ -1174,16 +1407,18 @@ pub fn parse_with<O>(
         Ok((backend, rules.block(p, 0, &[])?))
     })
     .parse_str(source)?;
-    let compiler = match backend {
-        Some((true, graph)) => Compiler {
+    let (branching, graph) = backend.as_ref().map_or((false, provider.graph),
+        |(branching, graph)| (*branching, graph.as_str()));
+    let compiler = if branching || !sites.is_empty() {
+        Compiler {
             provider,
             implementation: Implementation::Search(BackendSearch {
-                select: provider.select,
-                explore: (provider.search)(operations, &graph)?,
+                families: provider.families, sites,
+                explore: (provider.search)(operations, graph)?,
             }),
-        },
-        Some((false, graph)) => Compiler::new(provider, operations, &graph)?,
-        None => Compiler::new(provider, operations, provider.graph)?,
+        }
+    } else {
+        Compiler::new(provider, operations, graph)?
     };
     Ok((compiler, strategy))
 }
