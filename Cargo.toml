@@ -17,6 +17,7 @@ members = [
     "applications/codeql-blocks/ascent",
     "applications/ddisasm",
     "applications/ddisasm-full",
+    "applications/ingest",
     "applications/doop",
     "applications/doop/engines/ascent",
     "applications/doop/engines/mini",

@@ -53,19 +53,46 @@ impl Interner {
     }
 }
 
+/// Names of one chunk that the table does not hold yet, in first-sight order.
+#[derive(Default)]
+struct Proposed<'a> {
+    seen: std::collections::HashSet<&'a str>,
+    order: Vec<&'a str>,
+    interns: bool,
+}
+
+/// A file is read in two parallel passes: the first proposes its unseen names,
+/// which are published in file order, and the second finds every name.
+enum Symbols<'a, 'i> {
+    Propose(&'i Interner, &'i mut Proposed<'a>),
+    Find(&'i Interner),
+}
+
 /// One TSV row of a Souffle `.facts` file.
 pub struct Row<'a, 'i> {
-    fields: Vec<&'a str>,
-    interner: &'i mut Interner,
+    fields: &'i [&'a str],
+    symbols: Symbols<'a, 'i>,
 }
 
 impl<'a> Row<'a, '_> {
     fn field(&self, i: usize) -> Result<&'a str> {
         self.fields.get(i).copied().ok_or_else(|| format!("missing column {i}").into())
     }
+    fn intern(&mut self, text: &'a str) -> Result<u32> {
+        match &mut self.symbols {
+            Symbols::Find(interner) => interner.ids.get(text).copied().ok_or_else(|| format!("unpublished symbol {text:?}").into()),
+            Symbols::Propose(interner, proposed) => {
+                proposed.interns = true;
+                if !interner.ids.contains_key(text) && proposed.seen.insert(text) {
+                    proposed.order.push(text);
+                }
+                Ok(0)
+            }
+        }
+    }
     pub fn symbol(&mut self, i: usize) -> Result<u32> {
         let text = self.field(i)?;
-        Ok(self.interner.intern(text))
+        self.intern(text)
     }
     pub fn unsigned(&self, i: usize) -> Result<u64> {
         let text = self.field(i)?;
@@ -79,8 +106,17 @@ impl<'a> Row<'a, '_> {
     pub fn record(&mut self, i: usize) -> Result<(u32, i64)> {
         let text = self.field(i)?;
         let (reg, pos) = parse_record(text).ok_or_else(|| format!("column {i}: bad record {text:?}"))?;
-        Ok((self.interner.intern(reg), pos))
+        Ok((self.intern(reg)?, pos))
     }
+}
+
+fn split<'a>(line: &'a str, arity: usize, fields: &mut Vec<&'a str>) -> Result<()> {
+    fields.clear();
+    fields.extend(line.split('\t'));
+    if fields.len() != arity {
+        return Err(format!("{} columns, expected {arity}", fields.len()).into());
+    }
+    Ok(())
 }
 
 fn parse_record(text: &str) -> Option<(&str, i64)> {
@@ -89,27 +125,49 @@ fn parse_record(text: &str) -> Option<(&str, i64)> {
     Some((reg, pos.parse().ok()?))
 }
 
+/// The names of each chunk of `bytes` that `interner` does not hold, in file order.
+fn proposals<'a, T>(
+    bytes: &'a [u8],
+    arity: usize,
+    parse: &(impl Fn(&mut Row<'_, '_>) -> Result<T> + Sync),
+    interner: &Interner,
+) -> std::result::Result<Vec<Proposed<'a>>, fact_ingest::LineError> {
+    let parts = fact_ingest::lines(bytes, Default::default, |(proposed, fields): &mut (Proposed<'a>, Vec<&'a str>), line| {
+        split(line, arity, fields)?;
+        parse(&mut Row { fields: &fields[..], symbols: Symbols::Propose(interner, proposed) })?;
+        Ok(None::<()>)
+    })?;
+    Ok(parts.into_iter().map(|((proposed, _), _)| proposed).collect())
+}
+
 /// Read a Souffle TSV fact file into a deduplicated, sorted relation
 /// (CQ inputs are sets of distinct complete rows).
-pub fn read_facts<T: Ord>(
+pub fn read_facts<T: Ord + Send>(
     path: &Path,
     arity: usize,
-    mut parse: impl FnMut(&mut Row<'_, '_>) -> Result<T>,
+    parse: impl Fn(&mut Row<'_, '_>) -> Result<T> + Sync,
     interner: &mut Interner,
 ) -> Result<Vec<T>> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut rows = Vec::new();
-    for (n, line) in text.lines().enumerate() {
-        let fields: Vec<&str> = line.split('\t').collect();
-        if fields.len() != arity {
-            return Err(format!("{}:{}: {} columns, expected {arity}", path.display(), n + 1, fields.len()).into());
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let located = |e: fact_ingest::LineError| format!("{}:{e}", path.display());
+    // A row format reads the same columns on every line: one line tells
+    // whether the file names symbols at all.
+    let first = &bytes[..bytes.iter().position(|&byte| byte == b'\n').unwrap_or(bytes.len())];
+    let numeric = proposals(first, arity, &parse, interner).is_ok_and(|parts| parts.iter().all(|proposed| !proposed.interns));
+    if !numeric {
+        for proposed in proposals(&bytes, arity, &parse, interner).map_err(located)? {
+            for name in proposed.order {
+                interner.intern(name);
+            }
         }
-        let mut row = Row { fields, interner };
-        rows.push(parse(&mut row).map_err(|e| format!("{}:{}: {e}", path.display(), n + 1))?);
     }
-    rows.sort_unstable();
-    rows.dedup();
-    Ok(rows)
+    let interner = &*interner;
+    let parts = fact_ingest::lines(&bytes, Vec::new, |fields, line| {
+        split(line, arity, fields)?;
+        Ok(Some(parse(&mut Row { fields: &fields[..], symbols: Symbols::Find(interner) })?))
+    })
+    .map_err(located)?;
+    Ok(fact_ingest::set(parts.into_iter().map(|(_, rows)| rows)))
 }
 
 /// Host memory image `ea\twidth\tunsigned\tsigned`, one row per valid read.
@@ -147,7 +205,8 @@ pub fn load(facts_dir: &Path, memory: &Path, interner: &mut Interner) -> Result<
 
 /// Build the static word dictionary of `facts` and encode them.
 pub fn encode_inputs(facts: Facts) -> Result<(Coded, cq_word::Dictionary)> {
-    let words = cq_word::Dictionary::new(|set| input_words(&facts, |word| set.add(word)))?;
+    let distinct = input_words(&facts);
+    let words = cq_word::Dictionary::new(|set| distinct.iter().for_each(|&word| set.add(word)))?;
     Ok((encode(facts, &words), words))
 }
 
@@ -210,6 +269,35 @@ mod tests {
         assert_eq!(rows.len(), 2);
         let names: Vec<_> = rows.iter().map(|r| (r.0, interner.name(r.1), r.2, interner.name(r.3))).collect();
         assert_eq!(names, [(1, "RBP", 3, "RAX"), (5, "RSP", -8, "NONE")]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn parallel_reads_assign_first_sight_identities_and_locate_bad_rows() {
+        let dir = std::env::temp_dir().join(format!("ddisasm-full-order-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("x.facts");
+        let name = |i: usize| format!("n{}", i * 7919 % 4001);
+        let lines = 60_000;
+        let text: String = (0..lines).map(|i| format!("{i}\t{}\t[{}, -8]\n", name(i), name(i + 13))).collect();
+        std::fs::write(&path, &text).unwrap();
+        let mut expected = Interner::default();
+        expected.intern("n5");
+        for i in 0..lines {
+            expected.intern(&name(i));
+            expected.intern(&name(i + 13));
+        }
+        let mut interner = Interner::default();
+        interner.intern("n5");
+        let rows =
+            read_facts(&path, 3, |row| Ok((row.unsigned(0)?, row.symbol(1)?, row.record(2)?.0)), &mut interner).unwrap();
+        assert_eq!(interner.names, expected.names);
+        assert_eq!(rows.len(), lines);
+        assert!(rows.iter().all(|&(i, a, b)| interner.name(a) == name(i as usize) && interner.name(b) == name(i as usize + 13)));
+
+        std::fs::write(&path, text.replacen("\n50000\t", "\nfifty\t", 1)).unwrap();
+        let error = read_facts(&path, 3, |row| Ok((row.unsigned(0)?, row.symbol(1)?)), &mut Interner::default()).unwrap_err();
+        assert!(error.to_string().contains("x.facts:50001: column 0"), "{error}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

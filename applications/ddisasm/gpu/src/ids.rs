@@ -1,7 +1,6 @@
 //! The device radix provider accepts up to 32 bits per column; the host's
 //! interned identities (including offsets) occupy the full i64 domain.
 use datalog_ddisasm::{Facts, Meta};
-use std::collections::HashSet;
 
 pub(super) struct Dictionary(Vec<i64>);
 
@@ -12,15 +11,15 @@ impl Dictionary {
         macro_rules! encode {
             ($($relation:ident ($($column:tt),+)),+ $(,)?) => {{
                 let Facts { meta: Meta { load, none, pc_relative, store }, $($relation),+ } = facts;
-                let mut ids = HashSet::from([load, none, pc_relative, store]);
-                $(for row in &$relation { $(ids.insert(row.$column);)+ })+
-                u32::try_from(ids.len() - 1).map_err(|_| "ddisasm exceeds 2^32 distinct identities")?;
-                let mut sorted: Vec<_> = ids.into_iter().collect();
-                sorted.sort_unstable();
+                let sorted = fact_ingest::set([
+                    vec![load, none, pc_relative, store],
+                    $(fact_ingest::words(&$relation, |row, ids: &mut Vec<i64>| { $(ids.push(row.$column);)+ })),+
+                ]);
+                u32::try_from(sorted.len() - 1).map_err(|_| "ddisasm exceeds 2^32 distinct identities")?;
                 let code = |id| sorted.binary_search(&id).expect("scanned ddisasm identity") as u32;
                 Ok((Facts {
                     meta: Meta { load: code(load), none: code(none), pc_relative: code(pc_relative), store: code(store) },
-                    $($relation: $relation.into_iter().map(|row| ($(code(row.$column),)+)).collect()),+
+                    $($relation: fact_ingest::map($relation, |row| ($(code(row.$column),)+))),+
                 }, Dictionary(sorted)))
             }};
         }
