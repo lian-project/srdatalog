@@ -1,6 +1,10 @@
 // Restrict only the seeds. Every subsequent hop still sees all parents,
 // including ancestors outside the output window, as in the Ascent control.
-closure!(linear,@window_arguments@ {}, {
+closure!(linear,@window_arguments@ {
+    evidence from "CodeQL immediate (post)dominators on the 29 retained FFmpeg and Linux v6.12 inputs: one parent per node, except leaves with several parents on 10 of them" {
+        key Parent [n];
+    }
+}, {
     Strict(n,d) :- Parent(n,d)@seed_filter@;
     Strict(n,d) :- Strict(n,p), Parent(p,d);
 });

@@ -123,10 +123,12 @@ pub mod dominance {
         Ok(ranges)
     }
 
-    /// In an ordered forest output every run must start at the immediate
-    /// parent, follow real edges, and finish at a root. Checking each
-    /// adjacent pair independently lets verification stream at memory speed.
-    pub fn verify_ordered(edges: &[Edge], pairs: Vec<Edge>, sources: Range<usize>) -> Result<()> {
+    /// Whether `pairs` lists, by increasing source, each source's whole path:
+    /// every run starts at the immediate parent, follows real edges and
+    /// finishes at a root. Checking each adjacent pair independently streams
+    /// at memory speed. It proves a single-parent answer exact; any other
+    /// answer or order is left to the oracle below.
+    fn ordered_paths(edges: &[Edge], pairs: &[Edge], sources: &Range<usize>) -> bool {
         let count = edges
             .iter()
             .map(|&(a, b)| a.max(b) as usize + 1)
@@ -136,17 +138,16 @@ pub mod dominance {
         let mut expected = 0;
         for &(n, d) in edges {
             if std::mem::replace(&mut parent[n as usize], d) != u32::MAX {
-                return verify(edges, pairs, sources);
+                return false;
             }
             expected += usize::from(sources.contains(&(n as usize)));
         }
-        let workers = std::thread::available_parallelism()?.get();
+        let workers = std::thread::available_parallelism().map_or(1, usize::from);
         let chunk = pairs.len().div_ceil(workers).max(1);
         let runs = std::thread::scope(|scope| {
             let mut tasks = Vec::new();
             for (index, slice) in pairs.chunks(chunk).enumerate() {
                 let mut prev = (index * chunk).checked_sub(1).map(|i| pairs[i]);
-                let sources = &sources;
                 let parent = &parent;
                 tasks.push(scope.spawn(move || {
                     let mut starts = 0;
@@ -178,14 +179,18 @@ pub mod dominance {
                 .map(|task| task.join().unwrap())
                 .sum::<Option<usize>>()
         });
-        if runs != Some(expected)
-            || pairs
+        runs == Some(expected)
+            && pairs
                 .last()
-                .is_some_and(|&(_, a)| parent[a as usize] != u32::MAX)
-        {
-            return Err("incomplete or incorrect ordered ancestor paths".into());
+                .is_none_or(|&(_, a)| parent[a as usize] == u32::MAX)
+    }
+
+    /// `verify`, at memory speed when the rows come as ordered paths.
+    pub fn verify_paths(edges: &[Edge], result: Vec<Edge>, sources: Range<usize>) -> Result<()> {
+        if ordered_paths(edges, &result, &sources) {
+            return Ok(());
         }
-        Ok(())
+        verify(edges, result, sources)
     }
 
     // Independent positive reachability oracle: bucket the candidate output by node,

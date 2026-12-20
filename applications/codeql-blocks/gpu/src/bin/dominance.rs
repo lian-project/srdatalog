@@ -4,14 +4,15 @@
 #![allow(non_snake_case, unused_variables)]
 use datalog_codeql_blocks::{
     Result,
-    dominance::{Edge, load, verify, verify_ordered, windows},
+    dominance::{Edge, load, verify_paths, windows},
 };
 use std::{env, path::Path};
 
-mod forest;
-
 include!(concat!(env!("OUT_DIR"), "/closure.rs"));
 
+// The source program. Key evidence on `Parent` proposes pointer jumping
+// (DL-PointerJumping); the runtime checks every input and otherwise runs the
+// rounds, one per edge of the longest path.
 include!(concat!(env!("OUT_DIR"), "/linear.rs"));
 
 // Any positive path length has the unique form 8k + r, 1 <= r <= 8.
