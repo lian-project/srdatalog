@@ -4,7 +4,7 @@
 //! `src/generated.rs` is produced by `translate.py` from the pinned source;
 //! do not edit it by hand. Logical values: symbols are interned `u32`
 //! identities, `unsigned`/`address` are `u64`, `number` is `i64`, and the
-//! `stack_var` record is two columns. Stored columns hold W31B word codes
+//! `stack_var` record is two columns. Stored columns hold PatchedWindow32 word codes
 //! (`cq_word`, `u32`/`i32`): [`encode_inputs`] ranks every out-of-window input
 //! word into the static dictionary, rules decode/lookup/intern explicitly, and
 //! [`Results::write`] decodes. Byte-reading functors are joins on the

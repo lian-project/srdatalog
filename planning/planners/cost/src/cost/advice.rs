@@ -4,7 +4,7 @@ use cq_cost_model::{AdmissionHint, AdmissionOwner, AdviceReport, Candidate, Deci
 use cq_cost_model::record::{self, CheckedIr, Origin, PlannerInput, Result};
 use cq_cost_model::variables::Planner;
 use crate::export::CheckInput;
-use cq_datalog_seminaive::{Known, OrderAtom, RulePlan};
+use cq_datalog_seminaive::{Difference, OrderAtom, RulePlan};
 use cq_lang_datalog_round as round;
 use round::seminaive::strata;
 use cq_syntax::symbol_name;
@@ -122,9 +122,9 @@ fn expected_admission(program: &round::Program, origin: &Origin) -> Result<Fixed
         "in_plan" => AdmissionOwner::InPlan,
         _ => return Err(error("admission constraint has no checked input owner")),
     };
-    let hint = match variant_record.known {
-        Some(Known::Admit) => AdmissionHint::Admit {},
-        Some(Known::At(level)) => AdmissionHint::At { level },
+    let hint = match variant_record.difference {
+        Some(Difference::AtMerge) => AdmissionHint::Admit {},
+        Some(Difference::At(level)) => AdmissionHint::At { level },
         None if owner == AdmissionOwner::Admit => AdmissionHint::Admit {},
         None => {
             // The original automatic InPlan fact proves the head is available
@@ -139,7 +139,7 @@ fn expected_admission(program: &round::Program, origin: &Origin) -> Result<Fixed
         }
     };
     if (owner == AdmissionOwner::Admit) != matches!(hint, AdmissionHint::Admit {}) {
-        return Err(error("recorded known advice disagrees with the hole's admission owner"));
+        return Err(error("recorded difference advice disagrees with the hole's admission owner"));
     }
     Ok(FixedAdmission {
         held_fixed: true, owner, hint, source_variant: *variant,
@@ -186,8 +186,8 @@ pub fn check_admission_constraints(input: &PlannerInput, report: &AdviceReport) 
     }
 }
 
-fn known(hint: AdmissionHint) -> Known {
-    match hint { AdmissionHint::Admit {} => Known::Admit, AdmissionHint::At { level } => Known::At(level) }
+fn difference(hint: AdmissionHint) -> Difference {
+    match hint { AdmissionHint::Admit {} => Difference::AtMerge, AdmissionHint::At { level } => Difference::At(level) }
 }
 
 /// Preserve all existing authored phase/site/admission directives while replacing
@@ -200,10 +200,10 @@ pub fn datalog_plans(input: &PlannerInput, report: &AdviceReport) -> Result<Vec<
 
 /// The directive of one variant: a selected valuation with its admission
 /// constraint, or else the variant's own authored directives, if any.
-fn variant_plan(program: &round::Program, erased: Option<&strata::Program>, index: usize, replacement: Option<(&Candidate, Option<Known>)>) -> Result<Option<RulePlan>> {
+fn variant_plan(program: &round::Program, erased: Option<&strata::Program>, index: usize, replacement: Option<(&Candidate, Option<Difference>)>) -> Result<Option<RulePlan>> {
     let source = &program.storage.seminaive.strata.source;
     let variant = &program.storage.seminaive.variants[index];
-    if replacement.is_none() && !variant.authored && variant.known.is_none() { return Ok(None); }
+    if replacement.is_none() && !variant.authored && variant.difference.is_none() { return Ok(None); }
     let label = source.labels[variant.rule].clone().map(syn::Member::Named)
         .unwrap_or_else(|| syn::Member::Unnamed(syn::Index::from(variant.rule)));
     if source.invariants.iter().any(|entry| entry.rule == variant.rule) {
@@ -215,7 +215,7 @@ fn variant_plan(program: &round::Program, erased: Option<&strata::Program>, inde
     if let Some((plan, _)) = replacement {
         // The valuation owns lookup and bind phases; intersection sites
         // are a Physical decision this tool does not cost.
-        if !variant.smallest.is_empty() {
+        if !variant.min_driven.is_empty() {
             return Err(error("cost advice cannot discard authored intersection decisions"));
         }
         order = selectors(query, authored, plan)?;
@@ -231,11 +231,11 @@ fn variant_plan(program: &round::Program, erased: Option<&strata::Program>, inde
             if allowed.contains(&position) { order.push(selector(query, authored, position)?); }
         }
     }
-    let smallest = variant.smallest.iter().map(|site| site.iter().map(|&position| selector(query, authored, position)).collect())
+    let min_driven = variant.min_driven.iter().map(|site| site.iter().map(|&position| selector(query, authored, position)).collect())
         .collect::<Result<Vec<Vec<_>>>>()?;
     Ok(Some(RulePlan {
         rule: label, delta: variant.delta.map(|position| selector(query, authored, position)).transpose()?,
-        order, smallest, known: replacement.map_or(variant.known, |(_, known)| known),
+        order, min_driven, difference: replacement.map_or(variant.difference, |(_, difference)| difference),
     }))
 }
 
@@ -270,7 +270,7 @@ pub(crate) fn each_alone<T: Sync, R: Send>(input: &PlannerInput, items: &[T], ch
 
 /// The directives of every variant: `replace` names the valuation the hole
 /// of a variant adopts, if any.
-fn plans_with<'a>(input: &PlannerInput, program: &round::Program, replace: impl Fn(usize) -> Result<Option<(&'a Candidate, Option<Known>)>>) -> Result<Vec<RulePlan>> {
+fn plans_with<'a>(input: &PlannerInput, program: &round::Program, replace: impl Fn(usize) -> Result<Option<(&'a Candidate, Option<Difference>)>>) -> Result<Vec<RulePlan>> {
     let holes = input.holes.iter().enumerate().filter_map(|(at, hole)| match hole.origin {
         Origin::Rule { variant, .. } => Some((variant, at)), _ => None,
     }).collect::<BTreeMap<_, _>>();
@@ -291,7 +291,7 @@ fn datalog_plans_checked(input: &PlannerInput, program: &round::Program, report:
         let choice = choices[&hole];
         if choice.decision != Decision::Changed { return Ok(None); }
         let admission = choice.admission.as_ref().ok_or_else(|| error("changed variant lacks its fixed admission constraint"))?;
-        Ok(Some((&choice.candidates[choice.selected].plan, Some(known(admission.hint)))))
+        Ok(Some((&choice.candidates[choice.selected].plan, Some(difference(admission.hint)))))
     })
 }
 
@@ -302,7 +302,7 @@ fn datalog_plans_checked(input: &PlannerInput, program: &round::Program, report:
 /// from it.
 pub(crate) fn compile_plans_for(input: &PlannerInput, program: &round::Program, chosen: &BTreeMap<usize, &Candidate>) -> Result<Vec<RulePlan>> {
     let plans = plans_with(input, program, |hole| match chosen.get(&hole) {
-        Some(plan) => Ok(Some((*plan, Some(known(expected_admission(program, &input.holes[hole].origin)?.hint))))),
+        Some(plan) => Ok(Some((*plan, Some(difference(expected_admission(program, &input.holes[hole].origin)?.hint))))),
         None => Ok(None),
     })?;
     compile_datalog_advice_checked(program, &plans)?;
@@ -320,7 +320,7 @@ pub(crate) fn provisioned(program: &round::Program, hole: &record::Hole, plan: &
     let mut plans = Vec::new();
     for index in 0..program.storage.seminaive.variants.len() {
         // The directive the report would emit: the valuation with its variant's fixed admission constraint.
-        let replacement = if index == *target { Some((plan, Some(known(expected_admission(program, &hole.origin)?.hint)))) } else { None };
+        let replacement = if index == *target { Some((plan, Some(difference(expected_admission(program, &hole.origin)?.hint)))) } else { None };
         match variant_plan(program, erased.as_ref(), index, replacement) {
             Ok(directive) => plans.extend(directive),
             Err(gap) if index == *target => return Ok(Err(gap.0)),
@@ -435,7 +435,7 @@ fn check_compiled(report: &AdviceReport, planned: &round::Program) -> Result<()>
 }
 
 /// Check adopted directives against the costed hole constraints before compiling.
-/// Removing/changing a known constraint cannot silently select another owner.
+/// Removing/changing a difference constraint cannot silently select another owner.
 pub fn check_datalog_advice(input: &PlannerInput, report: &AdviceReport, plans: &[RulePlan]) -> Result<round::Program> {
     input.check()?;
     let program = recorded(input)?;

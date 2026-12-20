@@ -39,8 +39,8 @@ pub fn advise(program: &strata::Program) -> Result<Vec<RulePlan>> {
                     .unwrap_or_else(|| syn::Member::Unnamed(syn::Index::from(rule))),
                 delta: Some(selector(query, authored, delta)?),
                 order: order.into_iter().map(|i| selector(query, authored, i)).collect::<Result<_>>()?,
-                smallest: Vec::new(),
-                known: None,
+                min_driven: Vec::new(),
+                difference: None,
             });
         }
     }

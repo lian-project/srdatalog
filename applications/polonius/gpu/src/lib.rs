@@ -48,33 +48,33 @@ gpu_variant!(run_guarded_legacy, guarded, gpu_guarded_legacy,
 gpu_variant!(run_guarded_planned, guarded, gpu_guarded_planned,
     seminaive {
         driver(delta_first);
-        plan (I15 , order (path_begins_with_var @ 1 , path_maybe_initialized_on_exit @ 0) , known (admit)) ;
-        plan (I16 , order (path_accessed_at @ 2 , cfg_edge @ 1 , path_maybe_uninitialized_on_exit @ 0) , known (admit)) ;
-        plan (L1 , order (cfg_edge @ 1 , var_maybe_partly_initialized_on_exit @ 0) , known (admit)) ;
-        plan (L6 , order (use_of_var_derefs_origin @ 1 , var_live_on_entry @ 0) , known (admit)) ;
-        plan (L7 , order (drop_of_var_derefs_origin @ 1 , var_drop_live_on_entry @ 0) , known (admit)) ;
-        plan (L10 , order (origin_body @ 2 , universal_region @ 3 , point_body @ 1 , cfg_node @ 0) , known (admit)) ;
-        plan (N3 , delta (subset @ 0) , order (cfg_edge @ 1 , subset @ 0 , origin_live_on_entry @ 2 , origin_live_on_entry @ 3) , known (admit)) ;
-        plan (N9 , order (placeholder_origin @ 1 , subset @ 0 , placeholder_origin @ 2) , known (admit)) ;
+        plan (I15 , order (path_begins_with_var @ 1 , path_maybe_initialized_on_exit @ 0) , difference (at_merge)) ;
+        plan (I16 , order (path_accessed_at @ 2 , cfg_edge @ 1 , path_maybe_uninitialized_on_exit @ 0) , difference (at_merge)) ;
+        plan (L1 , order (cfg_edge @ 1 , var_maybe_partly_initialized_on_exit @ 0) , difference (at_merge)) ;
+        plan (L6 , order (use_of_var_derefs_origin @ 1 , var_live_on_entry @ 0) , difference (at_merge)) ;
+        plan (L7 , order (drop_of_var_derefs_origin @ 1 , var_drop_live_on_entry @ 0) , difference (at_merge)) ;
+        plan (L10 , order (origin_body @ 2 , universal_region @ 3 , point_body @ 1 , cfg_node @ 0) , difference (at_merge)) ;
+        plan (N3 , delta (subset @ 0) , order (cfg_edge @ 1 , subset @ 0 , origin_live_on_entry @ 2 , origin_live_on_entry @ 3) , difference (at_merge)) ;
+        plan (N9 , order (placeholder_origin @ 1 , subset @ 0 , placeholder_origin @ 2) , difference (at_merge)) ;
     }, schedule [], bind { binding = 5, head_cursor });
 gpu_variant!(run_linear_planned, linear, gpu_linear_planned,
     seminaive {
         driver(delta_first);
-        plan (L10 , order (origin_body @ 1 , universal_region @ 0 , point_body @ 2 , cfg_node @ 3) , known (admit)) ;
-        plan (N3 , delta (subset @ 0) , order (cfg_edge @ 1 , subset @ 0 , origin_live_on_entry @ 2 , origin_live_on_entry @ 3) , known (admit)) ;
-        plan (N3s , delta (subset @ 0) , order (cfg_edge @ 1 , subset @ 0 , origin_live_on_entry @ 2 , origin_live_on_entry @ 3) , known (admit)) ;
-        plan (N9 , order (placeholder_origin @ 2 , subset @ 1 , placeholder_origin @ 0) , known (admit)) ;
+        plan (L10 , order (origin_body @ 1 , universal_region @ 0 , point_body @ 2 , cfg_node @ 3) , difference (at_merge)) ;
+        plan (N3 , delta (subset @ 0) , order (cfg_edge @ 1 , subset @ 0 , origin_live_on_entry @ 2 , origin_live_on_entry @ 3) , difference (at_merge)) ;
+        plan (N3s , delta (subset @ 0) , order (cfg_edge @ 1 , subset @ 0 , origin_live_on_entry @ 2 , origin_live_on_entry @ 3) , difference (at_merge)) ;
+        plan (N9 , order (placeholder_origin @ 2 , subset @ 1 , placeholder_origin @ 0) , difference (at_merge)) ;
     }, schedule [], bind { binding = 5, head_cursor });
 gpu_variant!(run_guarded_per_hole, guarded, gpu_guarded_per_hole,
     seminaive { driver(delta_first); }, schedule [::cq_datalog_schedule::schedule(per_hole),], bind { binding = 5, head_cursor });
 
-// Mechanism E: the same M1 pipeline, with every linear-recursion stratum
-// (I2, I13, I14, L3, L5, P3, P5 by shape) evaluated as one per-key sweep.
+// Bit-vector closure: the same M1 pipeline, with every linear-recursion stratum
+// (I2, I13, I14, L3, L5, P3, P5 by shape) evaluated as one per-key closure.
 gpu_variant!(run_guarded_sweep, guarded, gpu_guarded_sweep,
     seminaive { driver(delta_first); }, schedule [], bind { binding = 5, head_cursor },
     // GPU-WorkSharing: no version keeps an expansion pool; none of the 34
     // versions runs shorter with one (design-notes/explore/cutset, F4, F5).
-    print { recursion(sweep), work_sharing() });
+    print { recursion(bitvector_closure), work_sharing() });
 
 pub type Run = fn(polonius_shared::Facts, polonius_shared::Bodies) -> polonius_shared::Results;
 

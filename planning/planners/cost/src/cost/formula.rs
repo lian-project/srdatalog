@@ -81,7 +81,7 @@ impl<'a> LoweringContext<'a> {
 pub struct CodegenPlan {
     pub program: DatalogConfiguration,
     pub routes: BTreeMap<usize, Configuration>,
-    /// Global device driver request: sweep, rounds, or a per-variant adaptive set.
+    /// Global device driver request: bit-vector closure, rounds, or a per-variant adaptive set.
     pub sweep: Option<bool>,
     pub scheduling: BTreeMap<usize, GpuRulePlan>,
     pub maintenance: BTreeMap<String, MergePolicy>,

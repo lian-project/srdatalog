@@ -363,7 +363,7 @@ fn in_plan_admission_prunes_known_heads_before_the_trailing_expansion() {
     // `y` binds at Edge (level 2); Fan(y, z) is a trailing expansion (DL-Fanout
     // `multiply`), so the default places the committed anti-join in plan at
     // level 2, as advice can: a known `y` is rejected before Fan is read. Under
-    // known(admit) every candidate reaches Fan and is rejected at admission.
+    // difference(at_merge) every candidate reaches Fan and is rejected at admission.
     let n = 400_i32;
     let edges: Vec<(i32, i32)> = (0..n)
         .flat_map(|x| [1, 2, 3].map(|d| (x, (x + d) % n)))
@@ -388,7 +388,7 @@ fn in_plan_admission_prunes_known_heads_before_the_trailing_expansion() {
     }
     cq_storage::counters::reset();
     let in_plan = program!(pipeline {
-        seminaive = cq_datalog::passes::seminaive(plan(Step, order(Reach, Edge, Fan), known(at(level 2))););
+        seminaive = cq_datalog::passes::seminaive(plan(Step, order(Reach, Edge, Fan), difference(at(level 2))););
     });
     let in_plan_cost = cq_storage::counters::snapshot();
     cq_storage::counters::reset();
@@ -396,7 +396,7 @@ fn in_plan_admission_prunes_known_heads_before_the_trailing_expansion() {
     let default_cost = cq_storage::counters::snapshot();
     cq_storage::counters::reset();
     let admit = program!(pipeline {
-        seminaive = cq_datalog::passes::seminaive(plan(Step, known(admit)););
+        seminaive = cq_datalog::passes::seminaive(plan(Step, difference(at_merge)););
     });
     let admit_cost = cq_storage::counters::snapshot();
     assert_eq!(in_plan, admit);

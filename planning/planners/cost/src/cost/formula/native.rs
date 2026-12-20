@@ -432,7 +432,7 @@ impl Provider for Gpu {
             ) {
                 adaptive.insert(v);
             }
-            if (s.recursion == Some(Recursion::Sweep) && !device.sweep)
+            if (s.recursion == Some(Recursion::BitvectorClosure) && !device.sweep)
                 || (s.recursion.is_some_and(|r| r != Recursion::Rounds) && expansion_scheduled(s))
             {
                 return Err(error(format!("incompatible recursion for variant {v}")));
@@ -499,7 +499,7 @@ impl GpuPlan {
         self.adaptive.is_empty().then_some(self.sweep)
     }
 
-    // The printer has one global sweep switch. Adaptive propagation and
+    // The printer has one global bit-vector closure switch. Adaptive propagation and
     // diagonal closure share an ID packet, but require different proofs.
     fn check_recursion(&self, planned: &round::Program) -> Result<()> {
         for (i, stratum) in planned.context.strata.iter().enumerate() {
@@ -521,7 +521,7 @@ impl GpuPlan {
                             p.variant == v && p.guards.iter().filter(|g| g.positive).count() <= 1
                         });
                         if self.sweep {
-                            propagation.is_some() == (s.recursion == Some(Recursion::Sweep))
+                            propagation.is_some() == (s.recursion == Some(Recursion::BitvectorClosure))
                         } else {
                             propagation.is_some_and(|p| p.guarded_input(planned))
                         }

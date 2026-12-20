@@ -248,11 +248,11 @@ pub fn device() -> Result<Library> {
     lib.indexed_property("size_ratio", |name: Ident, ratio: usize| {
         Ok(Statement::global::<SizeRatio>(name.to_string(), ratio))
     })?;
-    lib.constant("sweep", Recursion::Sweep)?;
+    lib.constant("sweep", Recursion::BitvectorClosure)?;
     lib.constant("rounds", Recursion::Rounds)?;
     lib.property("recursion", None, |mode: Recursion| {
         let sweep = match mode {
-            Recursion::Sweep => true,
+            Recursion::BitvectorClosure => true,
             Recursion::Rounds => false,
             Recursion::Adaptive | Recursion::CycleMembers => {
                 return Err(super::error(

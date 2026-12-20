@@ -177,7 +177,7 @@ fn map_occurrences(source: &cq::CommaList<cq::BodyItem>, normal: &cq::CommaList<
 }
 
 /// Mechanical source-to-proof-reference translation. There is exactly one step
-/// per source clause, in source order; no readiness drainage or ranking occurs.
+/// per source clause, in source order; no eager predicate placement or ranking occurs.
 /// The production reference checker, not this adapter, supplies binding facts.
 fn reference_steps(
     body: &cq::CommaList<cq::BodyItem>,
@@ -220,7 +220,7 @@ fn reference_steps(
                         columns: facts.free.values().chain(facts.interface.values())
                             .cloned().map(vo::Column::Variable).collect(),
                     },
-                    placement: if facts.rust { vo::Placement::Correlated } else { vo::Placement::Hoisted },
+                    placement: if facts.rust { vo::Placement::Correlated } else { vo::Placement::Decorrelated },
                     kind: block.kind, branches,
                 }, Default::default())
             }

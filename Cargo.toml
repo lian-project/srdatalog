@@ -129,7 +129,7 @@ cq-rewrite-passes = { git = "https://github.com/lian-project/mini-linq.git", rev
 cq-sequence-lowering = { git = "https://github.com/lian-project/mini-linq.git", rev = "e43ca80ab294400362c2d3ff7d22ab3d4db65b5b", default-features = false }
 cq-sequence-pull = { git = "https://github.com/lian-project/mini-linq.git", rev = "e43ca80ab294400362c2d3ff7d22ab3d4db65b5b", default-features = false }
 cq-stage = { git = "https://github.com/lian-project/mini-linq.git", rev = "e43ca80ab294400362c2d3ff7d22ab3d4db65b5b" }
-cq-staging = { git = "https://github.com/lian-project/mini-linq.git", rev = "e43ca80ab294400362c2d3ff7d22ab3d4db65b5b", default-features = false }
+cq-vectorize = { git = "https://github.com/lian-project/mini-linq.git", rev = "e43ca80ab294400362c2d3ff7d22ab3d4db65b5b", default-features = false }
 cq-storage = { git = "https://github.com/lian-project/mini-linq.git", rev = "e43ca80ab294400362c2d3ff7d22ab3d4db65b5b" }
 cq-structure-selection = { git = "https://github.com/lian-project/mini-linq.git", rev = "e43ca80ab294400362c2d3ff7d22ab3d4db65b5b", default-features = false }
 cq-syntax = { git = "https://github.com/lian-project/mini-linq.git", rev = "e43ca80ab294400362c2d3ff7d22ab3d4db65b5b" }

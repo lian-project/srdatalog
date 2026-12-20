@@ -611,7 +611,7 @@ fn compile(source: &Program, arguments: TokenStream, standalone: bool) -> syn::R
     shared_excluded.extend(union_projects.keys().copied());
     for groups in crate::shared::plan(source,&shared_excluded,&symbols).into_values() {
         for group in groups {
-            let first = group.holes().next().expect("nonempty RoundShared branches");
+            let first = group.holes().next().expect("nonempty SharedJoinPrefix branches");
             let cut = group.cut();
             shared.extend(group.holes().map(|i| (i,quote!(round_shared(#first,#cut);))));
         }
@@ -746,7 +746,7 @@ pub(crate) fn checked(program: &Program) -> syn::Result<crate::shared::Phases> {
                 })
             }),
             hole,
-            "GPU batch invocation differs from its recorded arena argument or incompatible RoundShared/UnionProject certificate",
+            "GPU batch invocation differs from its recorded arena argument or incompatible SharedJoinPrefix/UnionProject certificate",
         )?;
     }
     crate::shared::check(program)

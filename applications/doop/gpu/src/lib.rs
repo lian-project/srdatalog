@@ -57,9 +57,9 @@ macro_rules! engine {
                 structures = [::cq_gpu_datalog::bind_inputs, ::cq_gpu_sequence::bind_runs, ::cq_gpu_sequence::select_catalog];
                 sequence = ::mini_linq::passes::sequence;
                 // Grouped heads reuse a phase hint; other holes keep their own growth slack.
-                // Root tiles are sized at launch to fill the device (GPU-RootSpread).
-                // With relational heads (c1b75718) spread measured 0.953x [0.923, 0.960]
-                // of no spread on Cassandra (P6b).
+                // Root tiles are sized at launch to fill the device (GPU-DynamicRootTiles).
+                // With relational heads (c1b75718) dynamic root tiling measured 0.953x [0.923, 0.960]
+                // of the time without dynamic root tiling on Cassandra (P6b).
                 decompose = [
                     ::cq_gpu_sequence::decompose(codecs [
                         CodecToken {

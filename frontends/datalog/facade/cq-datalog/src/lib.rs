@@ -45,7 +45,7 @@
 //! Select the embedded CQ compiler with `cq = pipeline { plan = pass; ... };`
 //! inside that configuration. Its resolved queue is recorded on each hole.
 //! Embedded holes default to `sequence`, `sequential`, and `translate_pull`
-//! after Structures representation and staging. Custom Sequence terminals
+//! after Structures representation and vectorization. Custom Sequence terminals
 //! explicitly select `sequence` and `grade` in their CQ configuration;
 //! terminal-only custom choices retain Structures input.
 //! [`DatalogConfiguration`] exposes the same resolution to Rust callers.
@@ -116,10 +116,10 @@
 //! the full read. Every named partial occurrence needs an explicit full read.
 //! For example `plan(Step, order(R@0, S@1(y), S@1, T@2));`.
 //! Add exact intersection sites with
-//! `plan(Step, order(...), smallest(S@1, T@2));`; multiple `smallest(...)`
+//! `plan(Step, order(...), min_driven(S@1, T@2));`; multiple `min_driven(...)`
 //! sites are accepted. This requires a direct `cq-rewrites` dependency.
 //! Step/site advice preserves occurrences with CQ `no_reduce`, and runs the
-//! ordinary WF-VO, selected CK-LookupExpand, PH-Smallest and PH-KeyProjection checks.
+//! ordinary WF-VO, selected CK-LookupExpand, PH-MinDriven and PH-KeyProjection checks.
 //! Unsupported backend decisions fail rather than falling back silently.
 //! GPU experiments preserve these orders with `cq_gpu_sequence::decompose`
 //! in the decomposition phase; Sequence does not replan relational decisions.
@@ -130,13 +130,13 @@
 //! level. CQ schedules that negation after the actual bindings, even if reads
 //! reorder. Otherwise the committed probe stays at admission. In-plan
 //! admission keeps the round-local insert-if-absent.
-//! `plan(Label, known(admit));` explicitly keeps the committed probe at admission;
-//! `plan(Label, known(at(level k)));` pins the in-plan read after the
+//! `plan(Label, difference(at_merge));` explicitly keeps the committed probe at admission;
+//! `plan(Label, difference(at(level k)));` pins the in-plan read after the
 //! k-th positive read (1-based, at or after the read binding the last head
-//! variable; needs a planning invocation). `known(..)` combines with
-//! `delta(..)`, `order(..)` and `smallest(..)`, and `order` is optional when
+//! variable; needs a planning invocation). `difference(..)` combines with
+//! `delta(..)`, `order(..)` and `min_driven(..)`, and `order` is optional when
 //! it is given. GPU Datalog records `admit` for every hole and rejects
-//! `known(at(..))`.
+//! `difference(at(..))`.
 //!
 //! Select streaming push holes with
 //! `cq = pipeline { print = ::cq_datalog::passes::print_push; print_input = structures; };`.
@@ -392,7 +392,7 @@ pub mod __codegen {
 /// Direct checked entries, each consuming its source IR and a continuation.
 pub mod passes {
     pub use cq_datalog_macros::{
-        fork, seminaive, lower_valuation, print_rounds, restore_physical, restore_structures, smallest_before,
+        fork, seminaive, lower_valuation, print_rounds, restore_physical, restore_structures, min_driven_before,
         specialize, storage, stratify, surface_if_let,
     };
     pub use own_push::push_into as print_push;

@@ -1,6 +1,6 @@
 //! The full ddisasm extraction (`datalog_ddisasm_full`) instantiated with the
 //! same GPU pipeline as the 23-rule `ddisasm-gpu` benchmark. Numeric columns
-//! hold W31B word codes (`cq_word`); generated device callables decode, look
+//! hold PatchedWindow32 word codes (`cq_word`); generated device callables decode, look
 //! up and intern through the captured [`gpu_relational_runtime::word::DeviceWords`]
 //! handle of the evaluation's resident dictionary.
 #![recursion_limit = "4096"]

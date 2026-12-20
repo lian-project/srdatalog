@@ -222,7 +222,7 @@ fn device_search_keeps_unpriced_offers_and_replays_the_joint_winner() {
     assert_eq!(restored.plan().maintenance["R"].ratio, 3);
     assert!(restored.program().overrides.contains(&1));
 
-    // A manual ratio need not be in any family. Resume passes require spread,
+    // A manual ratio need not be in any family. Resume passes require dynamic root tiles,
     // so neither selected coordinate should require a receipt entry now.
     let pinned = "require size_ratio(R) == 5; recursive { require factor_root == false; require expansion_strategy == resume_passes(3); }";
     let fixed = plans(pinned).replay(&Default::default()).unwrap();
@@ -233,7 +233,7 @@ fn device_search_keeps_unpriced_offers_and_replays_the_joint_winner() {
     assert!(plans(pinned).replay(&bindings).is_err());
     let conflict = "require size_ratio(R) == 5; recursive { require factor_root == false; require expansion_strategy == resume_passes(3); require distribute_roots == false; }";
     let failure = plans(conflict).replay(&Default::default()).err().unwrap();
-    assert!(failure.to_string().contains("resume passes require spread"), "{failure}");
+    assert!(failure.to_string().contains("resume passes require dynamic root tiles"), "{failure}");
 }
 
 fn diagonal() -> (Program, Database) {
@@ -375,7 +375,7 @@ fn offered_rules_keep_coupled_fields_and_bind_the_driver_after_expansion() {
     application.offer::<RuleCandidate>(|_, &v| {
         let small = RuleCandidate {
             expansion: Expansion { factor_root: false, split_levels: false, pool: ExpansionPolicy::Private },
-            recursion: Some(Recursion::Rounds), reserve_previous: false, spread: false,
+            recursion: Some(Recursion::Rounds), reserve_previous: false, tile_roots_dynamically: false,
         };
         Ok(if v == 1 { vec![small, small] } else { vec![] })
     });
@@ -407,9 +407,9 @@ fn offered_rules_keep_coupled_fields_and_bind_the_driver_after_expansion() {
     // one. The complete offer must not create a product of its fields.
     assert_eq!(seen.len(), 6);
     assert!(seen.contains(&(ExpansionPolicy::ResumePasses(3), false, Recursion::Rounds, true, true)));
-    for spread in [true, false] {
-        assert!(seen.contains(&(ExpansionPolicy::Private, false, Recursion::Adaptive, true, spread)));
-        assert!(seen.contains(&(ExpansionPolicy::Shared, true, Recursion::Rounds, true, spread)));
+    for tile_roots_dynamically in [true, false] {
+        assert!(seen.contains(&(ExpansionPolicy::Private, false, Recursion::Adaptive, true, tile_roots_dynamically)));
+        assert!(seen.contains(&(ExpansionPolicy::Shared, true, Recursion::Rounds, true, tile_roots_dynamically)));
     }
     assert!(seen.contains(&(ExpansionPolicy::Private, false, Recursion::Rounds, false, false)));
     assert!(winner.program().overrides.contains(&1));
@@ -459,7 +459,7 @@ fn device_offers_cannot_authorize_an_unimplemented_rule() {
     let (input, evidence, _) = guarded();
     let seed = RuleCandidate {
         expansion: Expansion { factor_root: false, split_levels: false, pool: ExpansionPolicy::Private },
-        recursion: None, reserve_previous: false, spread: true,
+        recursion: None, reserve_previous: false, tile_roots_dynamically: true,
     };
     let step = RuleCandidate { recursion: Some(Recursion::Adaptive), ..seed };
     for (variant, candidate, reason) in [
@@ -470,8 +470,8 @@ fn device_offers_cannot_authorize_an_unimplemented_rule() {
         (1, RuleCandidate { expansion: Expansion { pool: ExpansionPolicy::ResumePasses(1), ..step.expansion }, ..step }, "at least two passes"),
         (1, RuleCandidate {
             expansion: Expansion { pool: ExpansionPolicy::ResumePasses(3), ..step.expansion },
-            recursion: Some(Recursion::Rounds), spread: false, ..step
-        }, "resume passes require spread"),
+            recursion: Some(Recursion::Rounds), tile_roots_dynamically: false, ..step
+        }, "resume passes require dynamic root tiles"),
     ] {
         let mut library = Library::default();
         library.offer::<RuleCandidate>(move |_, &v| Ok(if v == variant { vec![candidate] } else { vec![] }));
@@ -486,7 +486,7 @@ fn guarded_step_can_be_pinned_without_changing_its_seed_or_expansion_policy() {
     use cq_cost::cost::formula::{self, Recursion, PlanConstraints};
     let (input, evidence, plain) = guarded();
     let mut hashes = std::collections::BTreeSet::new();
-    for (pin, expected) in [(None, Recursion::Adaptive), (Some(false), Recursion::Rounds), (Some(true), Recursion::Sweep)] {
+    for (pin, expected) in [(None, Recursion::Adaptive), (Some(false), Recursion::Rounds), (Some(true), Recursion::BitvectorClosure)] {
         let tuning = PlanConstraints { sweep: pin, input_hash: Some(input.input_hash.clone()), ..Default::default() };
         let plan = formula::plan_constrained(&input, &evidence, None, Default::default(), &tuning, |env| env.standard()).unwrap();
         assert_eq!(plan.scheduling[&0].recursion, None);

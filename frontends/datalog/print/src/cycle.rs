@@ -33,7 +33,7 @@ pub fn diagonal_seed(
         || !stratum.keys.is_empty()
         || stratum.seeds.iter().chain(&stratum.steps).any(|rule| {
             !ordinary(&program.holes[rule.hole])
-                || program.storage.seminaive.variants[rule.variant].known.is_some()
+                || program.storage.seminaive.variants[rule.variant].difference.is_some()
         })
         || closure.providers.next.token != provider::ROWS_VEC
         || layout.columns != [0, 1]
@@ -64,7 +64,7 @@ pub fn diagonal_seed(
 // a registered custom terminal's interface does not authorize skipping it.
 fn ordinary(hole: &Hole) -> bool {
     const COMMON: [&str; 6] = [
-        "plan", "index_demands", "lower", "select", "represent", "stage",
+        "plan", "index_demands", "lower", "select", "represent", "vectorize",
     ];
     let pipeline = &hole.pipeline;
     if pipeline.observer.is_some()
@@ -74,7 +74,7 @@ fn ordinary(hole: &Hole) -> bool {
         || hole.lower != 2
         || hole.binding.is_some()
         || hole.planning.as_ref().is_none_or(|plan| {
-            plan.authored || !plan.smallest.is_empty() || plan.shared_demand.is_some()
+            plan.authored || !plan.min_driven.is_empty() || plan.shared_demand.is_some()
         })
     {
         return false;

@@ -250,7 +250,7 @@ fn independent_hole_arguments_preserve_the_checked_round() {
             for (old, new) in before.pipeline.passes.iter().zip(&after.pipeline.passes) {
                 assert_eq!(old.path, new.path);
                 let name = new.path.segments.last().unwrap().ident.to_string();
-                let expected = if index == batch && name == "stage" {
+                let expected = if index == batch && name == "vectorize" {
                     quote!(batch(64))
                 } else if index == positions && name == "represent" {
                     quote!(positions)

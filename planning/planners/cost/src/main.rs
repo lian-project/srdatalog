@@ -15,7 +15,7 @@ fn run() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let Some(command) = args.next() else { return Err(USAGE.into()); };
     if command == "--help" || command == "-h" {
-        println!("cq-cost separate --requests products.jsonl --out storage.jsonl\n  Rank key separations by bytes saved from aligned product counts. Timing requires paired observations. No compiler directives are emitted.");
+        println!("cq-cost factorized_storage --requests products.jsonl --out storage.jsonl\n  Rank key factorizations by bytes saved from aligned product counts. Timing requires paired observations. No compiler directives are emitted.");
         println!("cq-cost compare --plans plans.json --runs campaign.json --out chosen.json --candidate incumbent.rs --candidate generated.rs ...\n  Compare complete same-input pipelines, incumbent first. Costs are per-program median elapsed ns.");
         println!("{USAGE}\n\ncq-cost check --plans plans.json\ncq-cost advise --plans plans.json --evidence evidence.json --target cpu|cpu-par|gpu --out costs.json --advice orders.dl\n  [--partial-reads rows|distinct]                      (default rows: a sub-atom read visits one frame per row;\n                                                         distinct declares that the adopting target enumerates each key once)\n  [--phased N]                                         (default 1: the most occurrences a candidate reads in phases;\n                                                         0 searches atom orders only)\ncq-cost bound --plans plans.json --evidence evidence.json --out bounds.json\n  Structural upper bounds of every derived Datalog relation from exact input facts; a worst case, not an estimate.");
         println!("cq-cost profile --plans plans.json --evidence evidence.json [--observed observed.json] [--calibrated facts.json] --out profile.json [--into profile0.json]\n  Add one example to a profile: what a completed run produced, beside the structural bounds of the same dataset.\n  --calibrated: the degree facts that run measured (the facts a calibrated run writes); advise --profile carries\n  them to a dataset it holds none of and plans its variable orders from them.\ncq-cost advise ... --profile profile.json\n  Read derived relations the evidence does not bind through estimates: this dataset's structural bound times the\n  profile's median observed/bound ratio. Decisions that rest on an estimate are marked predicted.");
@@ -38,12 +38,12 @@ fn run() -> Result<()> {
         return Ok(());
     }
     if command == "compare" { return compare(args); }
-    if command == "separate" { return separate(args); }
+    if command == "factorized_storage" { return factorized_storage(args); }
     if command == "advise" || command == "plan" { return advise(args, command == "plan"); }
     if command == "bound" { return bound(args); }
     if command == "profile" { return profile(args); }
     if command == "orders" { return orders(args); }
-    if command != "export" { return Err(format!("expected export, check, compare, separate, advise, plan, orders, bound or profile\n{USAGE}").into()); }
+    if command != "export" { return Err(format!("expected export, check, compare, factorized_storage, advise, plan, orders, bound or profile\n{USAGE}").into()); }
     let mut flags = BTreeMap::new();
     let mut vos = Vec::new();
     let mut cqs = Vec::new();
@@ -123,7 +123,7 @@ fn run() -> Result<()> {
     Ok(())
 }
 
-fn separate(mut args: impl Iterator<Item = String>) -> Result<()> {
+fn factorized_storage(mut args: impl Iterator<Item = String>) -> Result<()> {
     let mut flags = BTreeMap::new();
     while let Some(flag) = args.next() {
         let value = args.next().ok_or_else(|| format!("missing value for {flag}"))?;
@@ -135,12 +135,12 @@ fn separate(mut args: impl Iterator<Item = String>) -> Result<()> {
     let out = Path::new(flags.get("--out").ok_or("missing --out")?);
     let mut bytes = Vec::new();
     for (i, line) in requests.lines().enumerate() {
-        let plan = cq_cost_model::separation::analyze_line(line)
-            .map_err(|e| format!("separate request {}: {e}", i + 1))?;
+        let plan = cq_cost_model::factorized_storage::analyze_line(line)
+            .map_err(|e| format!("factorized_storage request {}: {e}", i + 1))?;
         if i != 0 { bytes.push(b'\n'); }
         serde_json::to_writer(&mut bytes, &plan)?;
     }
-    if bytes.is_empty() { return Err("missing separation requests".into()); }
+    if bytes.is_empty() { return Err("missing factorized storage requests".into()); }
     cq_cost::artifacts::publish_new(out, &bytes)?;
     Ok(())
 }

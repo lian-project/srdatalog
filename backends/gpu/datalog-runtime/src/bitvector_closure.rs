@@ -1,4 +1,4 @@
-//! Per-key sweep closure: the evaluation strategy chosen, by program shape, for
+//! Per-key bit-vector closure: the evaluation strategy chosen, by program shape, for
 //! a stratum whose only member `R` has one recursive rule of the linear form
 //!
 //! `R(k̄, x) :- R(k̄, y), E(y, x) | E(x, y), G1(k̄, x), …, !N1(k̄, x), …`
@@ -202,7 +202,7 @@ pub fn closure<K: 'static, W: Word + 'static>(
     {
         return decline("matrix budget", started);
     }
-    // A declined sweep also pays to build the graph. On a contiguous domain
+    // A declined bit-vector closure also pays to build the graph. On a contiguous domain
     // the rank is arithmetic, including for guards outside the graph.
     let base = points[0];
     let contiguous = (points[nodes - 1] - base) as usize == nodes - 1;
@@ -309,7 +309,7 @@ pub fn closure<K: 'static, W: Word + 'static>(
         &cuts, key_words.len(), &seed_pairs.0, &seed_pairs.1, &mut cursor[..nodes],
     );
     let words = columns.width.div_ceil(32);
-    let cells = nodes.checked_mul(words).ok_or("sweep matrix overflow")?;
+    let cells = nodes.checked_mul(words).ok_or("bit-vector closure matrix overflow")?;
     if cells.saturating_mul(12) > MAX_MATRIX_BYTES {
         return decline("matrix budget", started);
     }
@@ -468,7 +468,7 @@ pub fn closure<K: 'static, W: Word + 'static>(
     Ok(Some(batch))
 }
 
-/// Immediate sweep plans load at program entry. Automatic plans load lazily
+/// Immediate bit-vector closure plans load at program entry. Automatic plans load lazily
 /// so a short fixpoint pays neither module load, even in a mixed binary.
 pub fn preload(pool: &Pool) -> Result<()> {
     let started = std::time::Instant::now();

@@ -91,7 +91,7 @@ fn default_negation_sets_use_fx_without_a_hole_dedup_override() {
         ::mini_linq::passes::lower,
         ::mini_linq::passes::select,
         ::mini_linq::passes::represent,
-        ::mini_linq::passes::stage,
+        ::mini_linq::passes::vectorize,
         ::mini_linq::passes::sequence,
         ::mini_linq::passes::sequential,
         ::mini_linq::passes::translate_pull

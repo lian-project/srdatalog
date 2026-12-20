@@ -1,4 +1,4 @@
-//! ADM-InPlan: FK-Known decisions from advice and DL-Fanout, the synthetic
+//! ADM-InPlan: FK-Difference decisions from advice and DL-Fanout, the synthetic
 //! committed read, its fork correspondence (erasure and mutations),
 //! DL-AdmitOnce and the schedule read.
 use cq_datalog_fork::{check, compile, compile_with};
@@ -36,15 +36,15 @@ fn strata_with(evidence: TokenStream) -> cq_lang_datalog_round::seminaive::strat
     cq_datalog_stratify::compile(&source_with(evidence)).unwrap()
 }
 
-/// Flag and Twice advised `known(at(level 1))`; Pair left at the default.
+/// Flag and Twice advised `difference(at(level 1))`; Pair left at the default.
 fn program() -> storage::Program {
     let strata = strata();
     let plans = ["Flag", "Twice"].map(|rule| cq_datalog_seminaive::RulePlan {
         rule: syn::Member::Named(syn::Ident::new(rule, proc_macro2::Span::call_site())),
         delta: None,
         order: Vec::new(),
-        smallest: Vec::new(),
-        known: Some(seminaive::Known::At(1)),
+        min_driven: Vec::new(),
+        difference: Some(seminaive::Difference::At(1)),
     });
     let seminaive = cq_datalog_seminaive::compile_with_advice(
         &strata,
@@ -63,7 +63,7 @@ fn unadvised(evidence: TokenStream) -> (storage::Program, round::Program) {
     (source, target)
 }
 
-/// Without advice FK-Known follows DL-Fanout: Flag and Twice bind their head
+/// Without advice FK-Difference follows DL-Fanout: Flag and Twice bind their head
 /// at read 1 and then enumerate `E(y,_)` (`multiply`), so they are in plan;
 /// CQ schedules the negation when ready. Pair stays `admit`.
 #[test]
@@ -83,7 +83,7 @@ fn default_admission_follows_the_recorded_fanout() {
             .clone();
         let options: cq_planning::PlanOptions = syn::parse2(arguments.clone()).unwrap();
         assert!(
-            options.ordering.is_some() && options.order.is_none() && options.known.is_empty(),
+            options.ordering.is_some() && options.order.is_none() && options.antijoin.is_empty(),
             "{arguments}"
         );
         assert_eq!(
@@ -435,7 +435,7 @@ fn non_identity_canonical_order_permutes_the_committed_key() {
     assert!(check(&source, &changed).is_err());
 }
 
-fn advised(known: seminaive::Known, order: bool) -> syn::Result<round::Program> {
+fn advised(difference: seminaive::Difference, order: bool) -> syn::Result<round::Program> {
     let source = syn::parse2(quote! {
         struct Advice;
         relation E(x:i32,y:i32) = (e);
@@ -455,8 +455,8 @@ fn advised(known: seminaive::Known, order: bool) -> syn::Result<round::Program> 
         } else {
             Vec::new()
         },
-        smallest: Vec::new(),
-        known: Some(known),
+        min_driven: Vec::new(),
+        difference: Some(difference),
     });
     let seminaive = cq_datalog_seminaive::compile_with_advice(
         &strata,
@@ -467,9 +467,9 @@ fn advised(known: seminaive::Known, order: bool) -> syn::Result<round::Program> 
 }
 
 #[test]
-fn known_advice_pins_admission_and_transports_the_level() {
-    // known(admit) keeps the committed probe at admission.
-    let admit = advised(seminaive::Known::Admit, false).unwrap();
+fn difference_advice_pins_admission_and_transports_the_level() {
+    // difference(at_merge) keeps the committed probe at admission.
+    let admit = advised(seminaive::Difference::AtMerge, false).unwrap();
     assert!(
         rules(&admit)
             .iter()
@@ -482,9 +482,9 @@ fn known_advice_pins_admission_and_transports_the_level() {
                 .is_empty()
         );
     }
-    // known(at(level 2)): Pair's `z` binds at read 2, Flag's `x` at read 1.
+    // difference(at(level 2)): Pair's `z` binds at read 2, Flag's `x` at read 1.
     for order in [false, true] {
-        let at = advised(seminaive::Known::At(2), order).unwrap();
+        let at = advised(seminaive::Difference::At(2), order).unwrap();
         for rule in rules(&at) {
             assert_eq!(rule.known, Admission::InPlan);
             let hole = &at.holes[rule.hole];
@@ -493,13 +493,13 @@ fn known_advice_pins_admission_and_transports_the_level() {
             let arguments = hole.invocation_pipeline().unwrap().passes[0]
                 .arguments
                 .to_string();
-            let known = quote!(known(#name @ #clause at 2)).to_string();
-            assert!(arguments.contains(&known), "{arguments}");
+            let antijoin = quote!(antijoin(#name @ #clause at 2)).to_string();
+            assert!(arguments.contains(&antijoin), "{arguments}");
             assert_eq!(arguments.contains("order ("), order, "{arguments}");
         }
     }
     // Level 1 precedes Pair's last head binding.
-    assert!(advised(seminaive::Known::At(1), false).is_err());
+    assert!(advised(seminaive::Difference::At(1), false).is_err());
 }
 
 #[test]
@@ -507,7 +507,7 @@ fn advised_in_plan_requires_a_planning_owner() {
     let queue =
         quote!(cq = pipeline { custom::lower, ::mini_linq::passes::translate_pull }; lower = 0;);
     // Without a recorded planning invocation the default is admit even where
-    // a `multiply` read follows the head binding: no known option is placed.
+    // a `multiply` read follows the head binding: no antijoin option is placed.
     let seminaive = cq_datalog_seminaive::compile(&strata()).unwrap();
     let default = cq_datalog_storage::compile(&seminaive).unwrap();
     let target = compile_with(&default, queue.clone()).unwrap();
@@ -517,12 +517,12 @@ fn advised_in_plan_requires_a_planning_owner() {
     for rule in rules(&target) {
         assert_eq!(rule.known, Admission::Admit);
     }
-    // Advised in plan, the known placement targets a planning invocation.
+    // Advised in plan, the antijoin placement targets a planning invocation.
     assert!(compile_with(&program(), queue).is_err());
 }
 
 #[test]
-fn recorded_planning_preserves_only_explicit_known_pins() {
+fn recorded_planning_preserves_only_explicit_difference_pins() {
     let (storage, original) = unadvised(quote!());
     let hole = rule(&original, "Flag").hole;
     assert_eq!(original.holes[hole].planning.as_ref().unwrap().known, None);
@@ -535,7 +535,7 @@ fn recorded_planning_preserves_only_explicit_known_pins() {
         invalid.holes[hole].planning.as_mut().unwrap().known = Some(level);
         assert!(check(&storage, &invalid).is_err());
     }
-    let authored = advised(seminaive::Known::At(2), true).unwrap();
+    let authored = advised(seminaive::Difference::At(2), true).unwrap();
     let hole = rule(&authored, "Flag").hole;
     let mutations: &[fn(&mut round::Planning)] = &[
         |p| p.order.swap(0, 1),
@@ -546,7 +546,7 @@ fn recorded_planning_preserves_only_explicit_known_pins() {
                 columns: None,
             })
         },
-        |p| p.smallest.push(vec![0, 1]),
+        |p| p.min_driven.push(vec![0, 1]),
         |p| p.known = Some(3),
         |p| p.known = Some(1),
         |p| p.known = None,
@@ -560,6 +560,6 @@ fn recorded_planning_preserves_only_explicit_known_pins() {
     missing.holes[hole].planning = None;
     assert!(check(&authored.storage, &missing).is_err());
     let mut raw = authored.clone();
-    raw.holes[hole].pipeline.passes[0].arguments = quote!(known(C@0 at 1));
+    raw.holes[hole].pipeline.passes[0].arguments = quote!(antijoin(C@0 at 1));
     assert!(check(&authored.storage, &raw).is_err());
 }

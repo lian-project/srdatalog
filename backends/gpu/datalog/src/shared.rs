@@ -1,4 +1,4 @@
-//! RoundShared plans are made over checked, versioned Round holes, not generated
+//! SharedJoinPrefix plans are made over checked, versioned Round holes, not generated
 //! kernel text. Alpha variable numbers are introduced in physical attribute order.
 use cq_lang_datalog_round::{self as round, InputSource, Program, RuleHole};
 use crate::storage::Symbols;
@@ -36,16 +36,16 @@ struct Body {
 #[derive(Debug)]
 struct Sink { hole: usize, owner: usize, suffix: Vec<Atom>, head: Vec<usize> }
 #[derive(Debug)]
-pub(crate) struct RoundShared {
+pub(crate) struct SharedJoinPrefix {
     prefix: Vec<Atom>,
     live: Vec<usize>,
     sinks: Vec<Sink>,
 }
-impl RoundShared {
+impl SharedJoinPrefix {
     pub(crate) fn holes(&self) -> impl Iterator<Item=usize> + '_ { self.sinks.iter().map(|b| b.hole) }
     pub(crate) fn cut(&self) -> usize { self.prefix.len() }
 }
-pub(crate) type Phases = BTreeMap<(usize, &'static str, usize), Vec<RoundShared>>;
+pub(crate) type Phases = BTreeMap<(usize, &'static str, usize), Vec<SharedJoinPrefix>>;
 
 fn body(program: &Program, component: usize, rule: &RuleHole, symbols: &Symbols) -> Option<Body> {
     use round::cq::BodyItem;
@@ -118,10 +118,10 @@ fn body(program: &Program, component: usize, rule: &RuleHole, symbols: &Symbols)
     Some(Body {hole:rule.hole,owner:rule.head,atoms,head,delta,serial_growing_range})
 }
 
-/// Formal rule DL-RoundShared: all arms are in a single publication epoch;
+/// Formal rule DL-SharedJoinPrefix: all arms are in a single publication epoch;
 /// exact structural equality of alpha-numbered reads proves shared witnesses.
 /// Suffixes/projectors retain separate multiplicities and admission owners.
-fn checked_group(representative: &Body, depth: usize, branches: &[&Body]) -> Option<RoundShared> {
+fn checked_group(representative: &Body, depth: usize, branches: &[&Body]) -> Option<SharedJoinPrefix> {
     let prefix = representative.atoms.get(..depth)?;
     if depth < 2 || branches.len() < 2 || branches.iter().any(|b| b.delta != representative.delta || b.atoms.get(..depth) != Some(prefix)) { return None; }
     let bound = prefix.iter().flat_map(|a| &a.vars).copied().collect::<BTreeSet<_>>();
@@ -132,7 +132,7 @@ fn checked_group(representative: &Body, depth: usize, branches: &[&Body]) -> Opt
         live.extend(b.head.iter().chain(suffix.iter().flat_map(|a| &a.vars)).filter(|v| bound.contains(v)).copied());
         sinks.push(Sink { hole:b.hole,owner:b.owner,suffix:suffix.to_vec(),head:b.head.clone() });
     }
-    Some(RoundShared {prefix:prefix.to_vec(),live:live.into_iter().collect(),sinks})
+    Some(SharedJoinPrefix {prefix:prefix.to_vec(),live:live.into_iter().collect(),sinks})
 }
 
 pub(crate) fn plan(program: &Program, excluded: &BTreeSet<usize>, symbols: &Symbols) -> Phases {
@@ -176,7 +176,7 @@ pub(crate) fn unpack(tokens: &proc_macro2::TokenStream) -> syn::Result<(Option<(
         let leader = args.parse::<syn::LitInt>()?.base10_parse()?;
         args.parse::<syn::Token![,]>()?;
         let depth = args.parse::<syn::LitInt>()?.base10_parse()?;
-        if !args.is_empty() { return Err(args.error("unexpected RoundShared fields")); }
+        if !args.is_empty() { return Err(args.error("unexpected SharedJoinPrefix fields")); }
         input.parse::<syn::Token![;]>()?;
         Ok((Some((leader,depth)),input.parse()?))
     }).parse2(tokens.clone())
@@ -197,20 +197,20 @@ pub(crate) fn check(program: &Program) -> syn::Result<Phases> {
                 for i in epoch.rules {
                     let rule = &rules[i];
                     if let Some(tag) = marked.remove(&rule.hole) {
-                        let branch = body(program,s,rule,&symbols).ok_or_else(||syn::Error::new_spanned(rule,"ineligible RoundShared branch"))?;
+                        let branch = body(program,s,rule,&symbols).ok_or_else(||syn::Error::new_spanned(rule,"ineligible SharedJoinPrefix branch"))?;
                         groups.entry(tag).or_default().push(branch);
                     }
                 }
                 for ((leader,depth),branches) in groups {
                     let first = &branches[0];
                     let group = checked_group(first,depth,&branches.iter().collect::<Vec<_>>())
-                        .filter(|_| first.hole == leader).ok_or_else(||syn::Error::new_spanned(&program.holes[first.hole],"RoundShared prefix, epoch, or leader mismatch"))?;
+                        .filter(|_| first.hole == leader).ok_or_else(||syn::Error::new_spanned(&program.holes[first.hole],"SharedJoinPrefix: prefix, epoch, or leader mismatch"))?;
                     phases.entry((s,phase,point)).or_default().push(group);
                 }
             }
         }
     }
-    if !marked.is_empty() { return Err(syn::Error::new_spanned(program,"RoundShared member is not a scheduled rule")); }
+    if !marked.is_empty() { return Err(syn::Error::new_spanned(program,"SharedJoinPrefix member is not a scheduled rule")); }
     Ok(phases)
 }
 

@@ -141,7 +141,7 @@ all selectors. They may still refer to a particular relation.
 | `require expansion_strategy == resume_passes(3);` | GPU constraint | Use 3 launches, including the first, to resume unfinished expansion work. Requires at least 2 launches, distributed roots and an eligible terminal. |
 | `require factor_root == true;` | GPU constraint | Group an eligible delta-first read by key so the rest of the rule can run once per group. |
 | `require split_levels == true;` | GPU constraint | Request separate launches for eligible first or final range expansions. |
-| `require distribute_roots == true;` | GPU constraint | Spread root rows across blocks. This is separate from sharing descendant work. |
+| `require distribute_roots == true;` | GPU constraint | Size root tiles at launch to fill resident blocks. This is separate from sharing descendant work. |
 | `require reserve_previous_output == true;` | GPU constraint | Use the previous validated output count as a capacity hint. Invalid for seeds. |
 | `require recursion == rounds;` | GPU program | Keep ordinary recursive rounds. |
 | `require recursion == sweep;` | GPU program | Request immediate closure on eligible propagation steps. Other steps keep rounds. |
@@ -168,6 +168,25 @@ Terminology follows [Soufflé rule scheduling](https://souffle-lang.github.io/ha
 | `factorize_deltas`, `DL-KeyFactorization` | Key-payload factorization of the delta relation of a delta-first rule version: the join runs once per distinct join key (factorised representation, Olteanu and Závodný 2015). `rejoin_payload` (`DL-RejoinPayload`) joins the per-key result back to the delta to restore the payload columns. |
 | `balance_expansions(...)`, `work_sharing(...)` in `print_rounds` | GPU launch balancing: load-balanced search over the output prefix sum plus a first-level work list, and work sharing of unfinished expansions through a common pool. The editable schedule still spells them `split_levels(...)` and `expansion_pool(shared\|private)`. |
 | canonical layout, `canonical(ordered)` | The primary index of a relation: the one layout that stores it and owns duplicate elimination on admission. `canonical(ordered)` gives that index the column order of a read layout so one ordered index serves both; it does not sort rows. |
+| `driver(delta_first)`, `driver(written_order)` | Prioritize the changing occurrence or preserve source order before nested CQ planning. |
+| `fork`, `hole`, `RuleHole` | Turn a rule version into a CQ planning invocation with its round inputs. |
+| `admit`, `admission`, `fresh`, `DL-AdmitOnce` | Form the next delta as distinct candidates minus the committed relation. |
+| `specialize`, `DL-Specialize`, `views::select` | Push selected atom patterns and predicates into reusable selection views. |
+| `DL-FilterView` | Maintain a selection view incrementally from its base relation's delta. |
+| `shared_filters` | Factor a repeated semijoin with a filtered input into one auxiliary relation. |
+| `wave` | Group rule invocations for execution and join their tasks without necessarily imposing a global round barrier. |
+| `partition(threshold, grain)`, `scan_policy` | Divide sufficiently large driver scans into parallel chunks according to the grain policy. |
+| `shard_storage`, `layouts(sharded)` | Hash-partition storage so equal keys reach the same shard for duplicate elimination and difference. |
+| `layouts(runs)`, `RunLayout`, `size_ratio` | Merge adjacent immutable sorted runs by size; `size_ratio` controls the device merge policy. |
+| `per_task` | Eliminate duplicates locally before combining task outputs. |
+| `DL-DiagonalClosure`, `CycleMembers` | Compute cycle membership when only diagonal pairs of a private positive transitive closure are observable. |
+| `union_project`, `DL-UnionProject` | Compute a two-edge join projection by unioning neighbor sets over shared witnesses. |
+| `head_cursor` | Let eligible GPU writers for one head append to a common output buffer within a publication epoch. |
+| `GPU-WriterLanes` | Schedule eligible head writers on separate GPU streams. |
+| Doop `inline`, `factor_handlers` | Unfold a positive auxiliary or introduce helpers to project before subtype expansion. |
+| Doop `bypass_membership`, `remove_field_product` | Prove a filter or a whole derivation redundant by containment or unfolding. |
+| Doop `variable_demand` | Restrict `isVar` to requested literals when all uses are constant and the relation is not an output. |
+| Doop `encode_contexts`, `flatten` | Intern contexts as integer IDs or flatten records and eliminate proven singleton context columns. |
 
 ### Named choices and replay
 
@@ -300,7 +319,7 @@ and exact replay. No batch field is added to the stock plan. The application:
 2. Implements `Domain::LOWER` to store the solved value with
    `requests.require::<Batch>()`. `Request::validate` checks the input.
    A compiler reads `env.request::<Batch>()` and specializes the existing
-   MiniLinq staging pass. `Request::check` verifies the final queues, **after**
+   MiniLinq vectorization pass. `Request::check` verifies the final queues, **after**
    any later edits. Wrong output types and ignored requirements fail.
 3. Registers `Library::propose("size", ...)` with two labelled programs.
    The application installs that package in its library. `Planner::select`
@@ -696,7 +715,7 @@ The same API works for serial `packages::QueryExecution` and device
 to vary the factor, split and pool together or `device::RuleCandidate`
 to include root distribution, reservation and a compatible driver.
 Pins still restrict these alternatives. A package cannot authorize a
-sweep independently of the program or bypass the two-writer closure
+bit-vector closure independently of the program or bypass the two-writer closure
 check. A changed expansion cannot inherit an unrelated price.
 See the [coupled offer tests](../planning/planners/cost/tests/partition.rs).
 
@@ -1581,7 +1600,7 @@ With `--source` the default result is **Round IR**. `--emit rust` expects a grap
 
 | Compiler package | What can be scheduled | Where the checks live |
 | --- | --- | --- |
-| [Datalog](../planning/planners/datalog/src/datalog.rs) | Surface `if let`, stratification including shared filters, invariant hoisting, specialization, seminaive drivers, per-version orders, smallest inputs, admission, factored roots, fan-back, invariant bridges, Storage and Fork | The pass parses `[...]` using the production grammar. Storage and Fork must agree on routes. |
+| [Datalog](../planning/planners/datalog/src/datalog.rs) | Surface `if let`, stratification including shared filters, invariant hoisting, specialization, seminaive drivers, per-version orders, min-driven inputs, admission, factored roots, fan-back, invariant bridges, Storage and Fork | The pass parses `[...]` using the production grammar. Storage and Fork must agree on routes. |
 | [Execution](../planning/planners/datalog/src/execution.rs) | Canonical layout, hash provider, sharded storage, waves, progress, scan policy, partition, device storage and binding | These are the same checked functions used by the macros. Partition returns a sharded program, not Round. Choose that endpoint in Rust. |
 | [Rule focus](../planning/planners/datalog/src/focus.rs) | Open one host rule version, run a [MiniLinq subgraph](#scheduling-minilinq-inside-a-rule), reassemble the checked Round | The child must preserve Physical and its consumer obligations. |
 | [Filtered views](../planning/planners/datalog/src/views.rs) | Materialize individual occurrences or keep their filters inline | The specialization pass re-derives the requested substitutions, residual predicates and exact source erasure. |
@@ -2130,7 +2149,7 @@ These are the [Datalog phases](../frontends/datalog/facade/configuration/src/lib
 | `select` | `select` | Choose structures for reads, builds and result boundaries. |
 | `structures[]` | `[]` | Refine providers and bindings. |
 | `represent` | `represent` | Record representations. |
-| `stage` | `stage` | Stage the chosen representation for execution. |
+| `stage` | `vectorize` | Record batch sizes for eligible pipe segments. |
 | `sequence` | `sequence` | Lower to a sequence of work. |
 | `decompose[]` | `[]` | Apply target-specific work decomposition and scheduling advice. |
 | `grade` | `sequential` | Check execution placement. |
@@ -2165,8 +2184,8 @@ These directives go **inside** `::cq_datalog::passes::seminaive(...)`. The [pars
 
 - `driver(written_order);` is the default upstream permutation. `driver(delta_first);` prioritizes the delta. This does not disable the nested CQ planner.
 - `plan(Extend, order(Path@1, Path@0));` prioritizes the listed occurrences. Unnamed positive atoms retain written priority. The compiler still checks bindings, dependencies and legality.
-- `plan(Extend, order(Path@0, Path@1(y), Path@1));` requests a partial lookup on bound `y` before expanding the right tuple. A partial read can also introduce one variable. Each partially read occurrence needs a full read. `smallest(R@0, S@1)` after an order requests a checked intersection at those occurrences, not a general heuristic; it requires a matching physical site and `cq-rewrites`.
-- `known(admit)` keeps the committed-row test at admission. `known(at(level 2))` places it after the second positive read, once all head variables are bound. Levels are **one-based**. This does not remove within-round deduplication. GPU uses admission, not `known(at(...))`.
+- `plan(Extend, order(Path@0, Path@1(y), Path@1));` requests a partial lookup on bound `y` before expanding the right tuple. A partial read can also introduce one variable. Each partially read occurrence needs a full read. `min_driven(R@0, S@1)` after an order requests a checked intersection at those occurrences, not a general heuristic; it requires a matching physical site and `cq-rewrites`.
+- `difference(at_merge)` keeps the committed-row test at admission. `difference(at(level 2))` places it after the second positive read, once all head variables are bound. Levels are **one-based**. This does not remove within-round deduplication. GPU uses admission, not `difference(at(...))`.
 - `hoist_invariants;` moves eligible frozen filters out of recursion. `factorize_deltas;` applies to eligible roots; `factorize_deltas(1, 2);` selects variants. `factorize_deltas(rejoin_payload);` permits rejoining deferred columns. See [the checked transformations](../frontends/datalog/facade/configuration/src/passes.rs).
 
 On an unadvised pipeline, `cq = pipeline { plan = ::mini_linq::passes::plan(no_reduce); };` disables the default reduction. Do not also give that planner conflicting arguments through rule advice. An order must have a planner that can accept it.
@@ -2263,10 +2282,10 @@ variant. Reports are output only; replay the saved schedule, not this map.
 | `variants["2"].delivery` | Serial CPU: `"pull"` or `"push"`. |
 | `host_rates` | Serial CPU: `pull` and `push` each have nonnegative integer `startup` and `per_work` costs in comparable units. |
 | `variants["2"].grain`, `.inline_below`, `.chunks` | Parallel CPU: positive grain, inline cutoff and per-worker budget for a variant that owns a scan. |
-| `variants["2"].pool` | GPU: `"private"`, `"shared"` or `{"resume_passes":3}`. `resume_passes` needs at least two passes and spread roots. |
+| `variants["2"].pool` | GPU: `"private"`, `"shared"` or `{"resume_passes":3}`. `resume_passes` needs at least two passes and dynamic root tiles. |
 | `variants["2"].factor`, `.split`, `.spread`, `.reserve_previous` | GPU booleans: factor an eligible root, split edge expansions, distribute roots, reserve from the preceding publication. A seed has no previous publication. |
 | `ratios` | GPU: maintenance ratios by independent derived relation, e.g. `{"Path":4}`. Minimum `2`. |
-| `sweep` | GPU: `false` keeps rounds; `true` requests a sweep where legal. Omission leaves strategy selection to the planner. |
+| `sweep` | GPU: `false` keeps rounds; `true` requests a bit-vector closure where legal. Omission leaves strategy selection to the planner. |
 
 `input_hash` binds tuning to the recorded compilation, target and dataset. In contrast, the generated `stratify(source_hash(...))` guard checks the query without its evidence attachment. It does **not** hash runtime tuples. Replan explicitly for a new dataset. `with_plan!` selects a whole program by slot at build time, not a sequence of overrides. Use `cpu`, `cpu_par` or `gpu` in the macro (`cpu-par` in CLI records).
 

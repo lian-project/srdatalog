@@ -1,15 +1,15 @@
 use std::{fs, process::Command};
 
 #[test]
-fn separate_validates_the_entire_batch_before_publishing_once() {
-    let dir = std::env::temp_dir().join(format!("cq-cost-separate-{}", std::process::id()));
+fn factorized_storage_validates_the_entire_batch_before_publishing_once() {
+    let dir = std::env::temp_dir().join(format!("cq-cost-factorized_storage-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let input = dir.join("input.jsonl");
     let output = dir.join("output.jsonl");
     let request = r#"{"profile":{"scope":"test","keys":{"7":{"left":100,"right":30}}},"layout":{"pair_bytes":8,"left_bytes":4,"right_bytes":4,"key_bytes":8,"setup_bytes":0,"max_keys":1}}"#;
     let run = || {
         Command::new(env!("CARGO_BIN_EXE_cq-cost"))
-            .arg("separate")
+            .arg("factorized_storage")
             .arg("--requests")
             .arg(&input)
             .arg("--out")

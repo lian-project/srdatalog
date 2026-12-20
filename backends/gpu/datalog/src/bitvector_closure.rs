@@ -31,7 +31,7 @@ pub(crate) fn plan(program: &Program, index: usize, automatic: bool) -> Option<P
         let key_fields = keys.clone().map(|(_, &col)| field(guard.relation, guard.columns[col]));
         let point = field(guard.relation, guard.columns[shape.point]);
         let positive = guard.positive;
-        quote!(::gpu_datalog_runtime::sweep::Guard {
+        quote!(::gpu_datalog_runtime::bitvector_closure::Guard {
             rows: &#rows, keys: ::std::vec![#(#key_fields),*], point: #point, positive: #positive,
         })
     });
@@ -41,9 +41,9 @@ pub(crate) fn plan(program: &Program, index: usize, automatic: bool) -> Option<P
     let state = format_ident!("__cq_gpu_layout_{}", canonical(relation));
     let key_fields = keys.clone().map(|(i, _)| i);
     let call = quote!(
-        let __cq_gpu_sweep = ::gpu_datalog_runtime::sweep::closure(
+        let __cq_gpu_sweep = ::gpu_datalog_runtime::bitvector_closure::closure(
             &#state, &#rows, &[#(#key_fields),*], #point,
-            ::gpu_datalog_runtime::sweep::Edges { rows: &#edge_rows, from: #from, to: #to },
+            ::gpu_datalog_runtime::bitvector_closure::Edges { rows: &#edge_rows, from: #from, to: #to },
             &[#(#guards),*], __cq_gpu_strategy,
         )?;
     );

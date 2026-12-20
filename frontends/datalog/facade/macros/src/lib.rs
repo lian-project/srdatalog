@@ -322,7 +322,7 @@ mod tests;
 /// Resolve this invocation's selectors from carried planning tables, preserving
 /// queue ordinals without reconstructing CQ occurrences from Physical.
 #[proc_macro]
-pub fn smallest_before(input: TokenStream) -> TokenStream {
+pub fn min_driven_before(input: TokenStream) -> TokenStream {
     use quote::quote;
     use syn::parse::Parser;
     let parser = |input: ParseStream<'_>| -> syn::Result<proc_macro2::TokenStream> {
@@ -344,13 +344,13 @@ pub fn smallest_before(input: TokenStream) -> TokenStream {
             proc_macro2::TokenStream::new()
         };
         let mut pipeline: cq_stage::Pipeline = input.parse()?;
-        let sites = cq_stage::planning::resolve_smallest(sites, pipeline.planning.as_ref())?;
+        let sites = cq_stage::planning::resolve_min_driven(sites, pipeline.planning.as_ref())?;
         input.parse::<Token![;]>()?;
         let program: proc_macro2::TokenStream = input.parse()?;
         pipeline.passes.insert(0, next);
         Ok(cq_stage::rewrite::<cq_lang_physical::Program>(
             quote!(arguments { #sites }; #context #pipeline; #program),
-            cq_rewrite_passes::smallest_intersections,
+            cq_rewrite_passes::min_driven_intersections,
         ))
     };
     parser

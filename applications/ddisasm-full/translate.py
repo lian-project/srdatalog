@@ -8,7 +8,7 @@ other syntax is rejected. Decisions (recorded in the crate README section of
 * Logical types: symbol family -> interned `u32`; unsigned family -> `u64`;
   `number` -> `i64`; the record `stack_var=[register,number]` is flattened into
   two columns everywhere (atoms, negations, heads, I/O).
-* Stored columns hold W31B word codes (`cq_word`): `u32` for unsigned, `i32`
+* Stored columns hold PatchedWindow32 word codes (`cq_word`): `u32` for unsigned, `i32`
   for number. Loaded `Facts` are logical and `encode` maps them through the
   static dictionary; `Results` are coded and `write` decodes them.
 * `as(e,T)` is a typed bit reinterpretation, identity on codes and within one
@@ -52,7 +52,7 @@ RUST = {"symbol": "u32", "unsigned": "u64", "number": "i64"}   # logical words
 SUFFIX = {"unsigned": "u64", "number": "i64"}
 CODE = {"symbol": "u32", "unsigned": "u32", "number": "i32"}   # stored codes
 WORD = {"unsigned": "u", "number": "n"}                         # `words.dec_u`, ...
-# W31B leaves [-2³⁰, 2³⁰) direct even at the largest admissible band width.
+# PatchedWindow32 leaves [-2³⁰, 2³⁰) direct even at the largest admissible band width.
 # A literal emitted as a code (including in ordered predicates) must remain
 # direct for *every* input, not just for the default 2²⁰ bands.
 WINDOW = 1 << 30

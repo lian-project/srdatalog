@@ -1,5 +1,5 @@
 //! Print the checked common traversal and one projection/suffix per sink.
-use super::{Access, Atom, RoundShared};
+use super::{Access, Atom, SharedJoinPrefix};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use std::collections::BTreeMap;
@@ -97,7 +97,7 @@ fn loops(atoms: &[Atom], start: usize, mut body: TokenStream) -> TokenStream {
 
 /// Legacy branches borrow their host-validated witnesses. In Host2 the
 /// epoch owns every attempt and publishes all projections after one snapshot.
-pub(crate) fn lower(group: &RoundShared, heads: &std::collections::BTreeSet<usize>,
+pub(crate) fn lower(group: &SharedJoinPrefix, heads: &std::collections::BTreeSet<usize>,
     epoch: &mut crate::print::SharedEpoch) -> BTreeMap<usize,TokenStream> {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let id = NEXT.fetch_add(1,Ordering::Relaxed);
@@ -125,7 +125,7 @@ pub(crate) fn lower(group: &RoundShared, heads: &std::collections::BTreeSet<usiz
     let exhausted = quote!(else if slot >= u32::MAX as u64 {
         DeviceAtomicU64::from_ptr(cursor).store(u32::MAX as u64 + 1, Relaxed);
     });
-    // DL-RoundShared split: the first range after the root is the measured
+    // DL-SharedJoinPrefix split: the first range after the root is the measured
     // unbounded fan-out (one root thread otherwise walks it serially). Read
     // it as a sorted radix interval: the same leading-key multiset as its hash
     // directory. A range longer than 8 rows becomes one or more descriptors;

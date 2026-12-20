@@ -232,8 +232,8 @@ fn plans(tokens: proc_macro2::TokenStream) -> Vec<seminaive::RulePlan> {
                 rule,
                 delta,
                 order: order.into_iter().collect(),
-                smallest: Vec::new(),
-                known: None,
+                min_driven: Vec::new(),
+                difference: None,
             });
         }
         Ok(plans)
@@ -571,23 +571,23 @@ fn authored_coarser_cover_with_redundancy_is_admitted_independently() {
 }
 
 #[test]
-fn known_only_advice_keeps_driver_order_and_round_trips() {
+fn difference_only_advice_keeps_driver_order_and_round_trips() {
     let strata = stratify::compile(&labelled()).unwrap();
-    let known = |rule: syn::Ident, delta, known| seminaive::RulePlan {
+    let difference = |rule: syn::Ident, delta, difference| seminaive::RulePlan {
         rule: syn::Member::Named(rule),
         delta,
         order: Vec::new(),
-        smallest: Vec::new(),
-        known: Some(known),
+        min_driven: Vec::new(),
+        difference: Some(difference),
     };
     let plans = vec![
-        known(syn::parse_quote!(Step), None, ir::Known::Admit),
-        known(
+        difference(syn::parse_quote!(Step), None, ir::Difference::AtMerge),
+        difference(
             syn::parse_quote!(Step),
             Some(syn::parse_quote!(Reach)),
-            ir::Known::At(2),
+            ir::Difference::At(2),
         ),
-        known(syn::parse_quote!(Helper), None, ir::Known::At(1)),
+        difference(syn::parse_quote!(Helper), None, ir::Difference::At(1)),
     ];
     let written = seminaive::compile(&strata).unwrap();
     let advised =
@@ -595,32 +595,32 @@ fn known_only_advice_keeps_driver_order_and_round_trips() {
             .unwrap();
     roundtrip(&advised);
     for (advised, written) in advised.variants.iter().zip(&written.variants) {
-        // Known-only advice never authors an order.
+        // Difference-only advice never authors an order.
         assert_eq!(advised.order, written.order);
         assert!(!advised.authored);
         let expected = match (advised.rule, advised.delta) {
-            (0, None) => Some(ir::Known::At(1)),
+            (0, None) => Some(ir::Difference::At(1)),
             // The version-specific plan overrides the rule-wide one.
-            (2, Some(1)) => Some(ir::Known::At(2)),
-            (2, _) => Some(ir::Known::Admit),
+            (2, Some(1)) => Some(ir::Difference::At(2)),
+            (2, _) => Some(ir::Difference::AtMerge),
             _ => None,
         };
-        assert_eq!(advised.known, expected, "{advised:?}");
+        assert_eq!(advised.difference, expected, "{advised:?}");
     }
     // A level beyond the rule's positive reads is rejected by the contract.
-    let beyond = vec![known(
+    let beyond = vec![difference(
         syn::parse_quote!(Step),
         None,
-        ir::Known::At(4),
+        ir::Difference::At(4),
     )];
     assert!(
         seminaive::compile_with_advice(&strata, seminaive::DriverPolicy::WrittenOrder, &beyond)
             .is_err()
     );
-    // One version accepts one plan, so duplicate known advice is rejected.
+    // One version accepts one plan, so duplicate difference advice is rejected.
     let duplicate = vec![
-        known(syn::parse_quote!(Step), None, ir::Known::Admit),
-        known(syn::parse_quote!(Step), None, ir::Known::At(1)),
+        difference(syn::parse_quote!(Step), None, ir::Difference::AtMerge),
+        difference(syn::parse_quote!(Step), None, ir::Difference::At(1)),
     ];
     assert!(
         seminaive::compile_with_advice(&strata, seminaive::DriverPolicy::WrittenOrder, &duplicate)

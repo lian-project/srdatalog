@@ -394,7 +394,7 @@ fn view_hole(entries: &[round::ViewHole], view: usize) -> &round::ViewHole {
 }
 
 /// Maintain the full layouts of `relation`'s views after its full layouts
-/// publish `fresh` outside a recorded transaction (EDB loading, a sweep);
+/// publish `fresh` outside a recorded transaction (EDB loading, a bit-vector closure);
 /// a filtered view runs its hole among `entries`.
 fn view_refresh(
     program: &Program,
@@ -729,7 +729,7 @@ pub fn compile(program: &Program) -> syn::Result<syn::Expr> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Recursion {
     Rounds,
-    Sweep,
+    BitvectorClosure,
     /// Seminaive variants selected by the offline planner.
     Adaptive(BTreeSet<usize>),
 }
@@ -751,7 +751,7 @@ pub struct HoleHooks {
     /// Obsolete input observer requests are diagnosed with their rule and path.
     pub observe: BTreeMap<String, syn::Path>,
     /// Unpinned: plan guarded propagation or private diagonal closure.
-    /// Explicit sweep or rounds pins never override structural legality checks.
+    /// Explicit bit-vector closure or rounds pins never override structural legality checks.
     pub recursion: Option<Recursion>,
     /// GPU-BalanceLevels / GPU-BalanceOutput: versions whose generated terminal
     /// balances its first-level and terminal expansions over the grid (`balance_expansions;`).
@@ -1076,7 +1076,7 @@ fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<
     // constraints) joins the cut only as a recursive step. A seed runs once
     // per stratum entry with no count hint, so a nonempty seed falls short on
     // its only call and saves no read. A cut shortfall resumes the hole at its
-    // final dispatch (retained counted stores and root selection), as the
+    // final dispatch (retained counted stores and compacted roots), as the
     // immediate retry would.
     // On a head whose lane holds only private writers it stays on the owner
     // arena (`owner_private`): moving it onto the lane behind them would lose
@@ -1171,7 +1171,7 @@ fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<
         Some(Recursion::Adaptive(variants)) => Some(variants),
         _ => None,
     };
-    // Unlike a propagation sweep, a diagonal closure replaces both the seed
+    // Unlike a propagation bit-vector closure, a diagonal closure replaces both the seed
     // and the step. Never elide a scheduled writer or expose the restricted
     // relation to a custom reader. The checked view and consumer still run.
     let mut cycles = BTreeMap::new();
@@ -1602,8 +1602,8 @@ fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<
         }
     }
     let mut strata = Vec::new();
-    let mut sweep_graphs = BTreeMap::new();
-    let automatic = !matches!(hooks.recursion, Some(Recursion::Sweep));
+    let mut closure_graphs = BTreeMap::new();
+    let automatic = !matches!(hooks.recursion, Some(Recursion::BitvectorClosure));
     let mut matched = cycles.len();
     for (index, stratum) in context.strata.iter().enumerate() {
         let mut keys = Vec::new();
@@ -1720,26 +1720,26 @@ fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<
             _ => unreachable!("checked termination"),
         };
         // A closure cannot replace an observed or hand-scheduled traversal.
-        let sweep = match stratum.steps.as_slice() {
+        let bitvector_closure = match stratum.steps.as_slice() {
             [rule] if !matches!(hooks.recursion, Some(Recursion::Rounds))
                 && selected.is_none_or(|variants| variants.contains(&rule.variant))
                 && set_writers.contains(&rule.hole) && !excluded.contains(&rule.hole)
                 && !balanced_holes.contains(&rule.hole) && !factored.contains(&rule.hole) =>
-                crate::sweep::plan(program, index, automatic),
+                crate::bitvector_closure::plan(program, index, automatic),
             _ => None,
         };
-        let rounds = match sweep {
-            Some(crate::sweep::Plan { relation, edge_rows, guarded_input, call }) => {
+        let rounds = match bitvector_closure {
+            Some(crate::bitvector_closure::Plan { relation, edge_rows, guarded_input, call }) => {
                 matched += 1;
-                let next = sweep_graphs.len();
-                let observed = sweep_graphs.entry(edge_rows.clone()).or_insert_with(|| local("swept", next));
+                let next = closure_graphs.len();
+                let observed = closure_graphs.entry(edge_rows.clone()).or_insert_with(|| local("swept", next));
                 let seeds = context.relations[relation].delta_host.as_ref().expect("checked recursive delta");
                 let fresh = local("fresh", relation);
                 let orders = admitted_orders(program, relation, &fresh);
                 let layouts = context.layouts.iter().enumerate()
                     .filter(|(_, layout)| layout.relation == relation).map(|(j, _)| j).collect::<Vec<_>>();
                 let mut publish = full_layouts(program, &full_states, context, relation, &layouts)?;
-                // GPU-ViewHole: the sweep publishes as one transaction; its
+                // GPU-ViewHole: the bit-vector closure publishes as one transaction; its
                 // fresh rows become the base delta its view holes scan.
                 if let Some(delta) = context.relations[relation].delta_host.as_ref()
                     && stratum.view_holes.iter().any(|entry| entry.scan.source == InputSource::Delta(relation))
@@ -1752,7 +1752,7 @@ fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<
                 quote!(
                     // The seed is round zero. Spend the probe budget doing
                     // useful sparse work; a short closure never reads back the
-                    // graph. A later sweep starts from *all* committed rows,
+                    // graph. A later bit-vector closure starts from *all* committed rows,
                     // so its fresh set excludes the entire sparse prefix.
                     let __cq_gpu_attempt = __cq_gpu_strategy.attempt(#edge_rows.len(), #seeds.len(), #guarded_input, #observed.get());
                     while #condition {
@@ -1848,13 +1848,13 @@ fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<
     if !observes_witnesses && selected.is_some_and(|variants| matched != variants.len()) {
         return Err(syn::Error::new_spanned(program, "adaptive recursion requires eligible, unscheduled propagation or cycle step variants"));
     }
-    let strategy = (!sweep_graphs.is_empty()).then(|| {
-        let observed = sweep_graphs.values();
+    let strategy = (!closure_graphs.is_empty()).then(|| {
+        let observed = closure_graphs.values();
         quote!(
-            let __cq_gpu_strategy = ::gpu_datalog_runtime::sweep::Strategy::select(#automatic);
-            if __cq_gpu_strategy == ::gpu_datalog_runtime::sweep::Strategy::Whole
-                || __cq_gpu_strategy == ::gpu_datalog_runtime::sweep::Strategy::Partition {
-                ::gpu_datalog_runtime::sweep::preload(&__cq_gpu_pool)?;
+            let __cq_gpu_strategy = ::gpu_datalog_runtime::bitvector_closure::Strategy::select(#automatic);
+            if __cq_gpu_strategy == ::gpu_datalog_runtime::bitvector_closure::Strategy::Whole
+                || __cq_gpu_strategy == ::gpu_datalog_runtime::bitvector_closure::Strategy::Partition {
+                ::gpu_datalog_runtime::bitvector_closure::preload(&__cq_gpu_pool)?;
             }
             #(let #observed = ::core::cell::Cell::new(false);)*
         )
@@ -2156,8 +2156,8 @@ fn phase(
     let mut steps = Vec::new();
     for (point, epoch) in crate::bindings::epochs(stratum, schedule, phase).into_iter().enumerate() {
         let group = format_ident!("__cq_gpu_{}_group_{}", phase, point);
-        let round_shared = shared.get(&(index,phase,point));
-        let shared_prepare = round_shared.map(|e| {
+        let shared_join_prefix = shared.get(&(index,phase,point));
+        let shared_prepare = shared_join_prefix.map(|e| {
             groups.extend(e.state.clone());
             let prepare = &e.prepare;
             quote!(let __cq_gpu_shared_enabled = #group.shared_enabled(); #prepare)
@@ -2166,7 +2166,7 @@ fn phase(
         // Bind only their submitted projections to the owner's arena; ordinary
         // head writers of the same relation keep their split-lane arena.
         let shared_owner_arenas = epoch.rules.iter().map(|&r| &rules[r])
-            .filter(|r| lanes.contains_key(&r.head) && round_shared.is_some_and(|e| e.outputs.contains_key(&r.hole)))
+            .filter(|r| lanes.contains_key(&r.head) && shared_join_prefix.is_some_and(|e| e.outputs.contains_key(&r.hole)))
             .map(|r| r.head).collect::<BTreeSet<_>>().into_iter().map(|head| {
                 let arena = local("arena", head);
                 let owner = local("arena_owner", head);
@@ -2185,7 +2185,7 @@ fn phase(
         // cursor (possibly multiple head writers), or one private writer. An
         // immediate/detached sibling could contribute another batch.
         let cut_relation = epoch.publications.first().map(|p| p.relation).filter(|&rel|
-            round_shared.is_none() && epoch.publications.len() == 1 && !epoch.rules.is_empty() &&
+            shared_join_prefix.is_none() && epoch.publications.len() == 1 && !epoch.rules.is_empty() &&
             epoch.rules.iter().all(|&r| {
                 let rule = &rules[r];
                 rule.head == rel && (crate::bindings::head_argument(&program.holes[rule.hole])
@@ -2336,7 +2336,7 @@ fn phase(
                     #skipped
                 }
             });
-            let output = round_shared.and_then(|e| e.outputs.get(&hole));
+            let output = shared_join_prefix.and_then(|e| e.outputs.get(&hole));
             if head {
                 let next = members.len();
                 let slot = *members.entry(Member::Head(rule.head)).or_insert(next);
@@ -2406,7 +2406,7 @@ fn phase(
         if lanes_used { launches.sort_by_key(|(lane, _)| lane.unwrap_or(usize::MAX)); }
         let launches: Vec<_> = launches.into_iter().map(|(_, launch)| launch).collect();
         steps.extend(checks);
-        if members.is_empty() && round_shared.is_none() {
+        if members.is_empty() && shared_join_prefix.is_none() {
             steps.push(quote!({ #shared_prepare #(#launches)* #(#publish)* }));
         } else {
             let mut slots = vec![quote!(); members.len()];
@@ -2414,7 +2414,7 @@ fn phase(
                 let kind = match member { Member::Private { .. } => quote!(Private), Member::Head(_) => quote!(Head) };
                 slots[slot] = quote!(::gpu_relational_runtime::EpochMember::#kind);
             }
-            if let Some(epoch) = round_shared {
+            if let Some(epoch) = shared_join_prefix {
                 let n = epoch.slots;
                 groups.extend(quote!(let #group = ::gpu_relational_runtime::EpochCut::with_shared(__cq_gpu_pool.clone(), &[#(#slots),*], #n)?;));
             } else if cut_relation.is_some() {
@@ -2438,7 +2438,7 @@ fn phase(
                 } else { None })
             });
             let attempts = head_attempts(&group, &members, &head_live, phase, &functions, &launches,
-                &replays, &publish, lanes_used, round_shared, &shared_heads, &shared_owner_arenas, small.as_ref());
+                &replays, &publish, lanes_used, shared_join_prefix, &shared_heads, &shared_owner_arenas, small.as_ref());
             steps.push(quote!({ #shared_prepare #attempts }));
         }
         // Publications in one cut admit disjoint canonical relations from

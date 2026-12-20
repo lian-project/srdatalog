@@ -126,7 +126,7 @@ pub fn compiler() -> Result<Compiler> {
         },
     )?;
     c.stages.before(
-        syn::parse_quote!(::cq_datalog::passes::smallest_before),
+        syn::parse_quote!(::cq_datalog::passes::min_driven_before),
         |args| {
             (|p: ParseStream| {
                 let next = p.parse::<Invocation>()?;
@@ -136,8 +136,8 @@ pub fn compiler() -> Result<Compiler> {
             .parse2(args)
         },
         |source: &Physical, sites, planning| {
-            let args = cq_stage::planning::resolve_smallest(sites, planning)?;
-            cq_rewrite_passes::smallest_intersections(source, args)
+            let args = cq_stage::planning::resolve_min_driven(sites, planning)?;
+            cq_rewrite_passes::min_driven_intersections(source, args)
         },
     )?;
     c.boundary::<PhysicalBoundary>("physical")?;

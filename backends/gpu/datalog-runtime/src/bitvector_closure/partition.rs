@@ -111,7 +111,7 @@ impl Columns {
 /// can turn a long DFS path into a few sparse rounds. This is a scheduling
 /// proxy, not a bound on guarded propagation from individual seeds. Stop at
 /// the crossover estimate (one sparse round per 64 serial points). If some
-/// component has no source, we cannot reject a sweep on this evidence.
+/// component has no source, we cannot reject a bit-vector closure on this evidence.
 pub(super) fn shallow(
     span: usize,
     offsets: &[u32],

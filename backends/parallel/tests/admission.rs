@@ -130,7 +130,7 @@ macro_rules! advised {
         let seed = [(1,), (2,), (6,)];
         let rows: Vec<_> = cq_datalog::datalog! {
             pipeline {
-                seminaive = cq_datalog::passes::seminaive(plan(Step, known(at(level 2))););
+                seminaive = cq_datalog::passes::seminaive(plan(Step, difference(at(level 2))););
                 storage_rewrites = [$($storage)*];
                 round = [cq_datalog_parallel::partition(threshold = $threshold)];
                 print = cq_datalog_parallel::print_rounds;
@@ -150,7 +150,7 @@ macro_rules! advised {
     }};
 }
 
-/// ADM-InPlan under `known(at(level 2))`: the step hole's candidates are
+/// ADM-InPlan under `difference(at(level 2))`: the step hole's candidates are
 /// covered batches (`admit_batches` skips their committed check) while the
 /// seed hole stays checked; both still admit same-round duplicates once.
 #[test]

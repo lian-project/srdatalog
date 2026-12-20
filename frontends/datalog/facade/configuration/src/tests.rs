@@ -68,7 +68,7 @@ fn named_phases_preserve_order_and_opaque_arguments() {
         ::mini_linq::passes::index_demands, ::mini_linq::passes::lower,
         physical_a(eight), physical_b, ::mini_linq::passes::select,
         structures(nine), ::mini_linq::passes::represent,
-        ::mini_linq::passes::stage, ::mini_linq::passes::sequence,
+        ::mini_linq::passes::vectorize, ::mini_linq::passes::sequence,
         ::mini_linq::passes::sequential, ::mini_linq::passes::translate_pull
     } };
     let terminals = quote::quote!([

@@ -154,28 +154,28 @@ fn seminaive_driver_advice_is_explicit_and_composes_with_invariants() {
 }
 
 #[test]
-fn known_advice_parses_known_only_and_rejects_conflicts() {
-    use cq_datalog_seminaive::Known;
+fn difference_advice_parses_difference_only_and_rejects_conflicts() {
+    use cq_datalog_seminaive::Difference;
     use syn::parse::Parser;
     let planned = seminaive_arguments
         .parse2(quote!(
-            plan(Cast, known(admit));
-            plan(Step, delta(T@2), order(T@2, R), known(at(level 2)));
-            plan(Join, order(R, S), smallest(R, S), known(at(level 1)));
+            plan(Cast, difference(at_merge));
+            plan(Step, delta(T@2), order(T@2, R), difference(at(level 2)));
+            plan(Join, order(R, S), min_driven(R, S), difference(at(level 1)));
         ))
         .unwrap();
     assert!(planned.plans[0].order.is_empty());
-    assert_eq!(planned.plans[0].known, Some(Known::Admit));
-    assert_eq!(planned.plans[1].known, Some(Known::At(2)));
-    assert_eq!(planned.plans[2].known, Some(Known::At(1)));
-    assert_eq!(planned.plans[2].smallest.len(), 1);
+    assert_eq!(planned.plans[0].difference, Some(Difference::AtMerge));
+    assert_eq!(planned.plans[1].difference, Some(Difference::At(2)));
+    assert_eq!(planned.plans[2].difference, Some(Difference::At(1)));
+    assert_eq!(planned.plans[2].min_driven.len(), 1);
     for invalid in [
-        quote!(plan(Cast, known(admit), known(admit));),
-        quote!(plan(Cast, known(admit), known(at(level 1)));),
-        quote!(plan(Cast, known(at(level 0)));),
-        quote!(plan(Cast, known(at(2)));),
-        quote!(plan(Cast, known(somewhere));),
-        quote!(plan(Cast, smallest(R, S), known(admit));),
+        quote!(plan(Cast, difference(at_merge), difference(at_merge));),
+        quote!(plan(Cast, difference(at_merge), difference(at(level 1)));),
+        quote!(plan(Cast, difference(at(level 0)));),
+        quote!(plan(Cast, difference(at(2)));),
+        quote!(plan(Cast, difference(somewhere));),
+        quote!(plan(Cast, min_driven(R, S), difference(at_merge));),
         quote!(plan(Cast,);),
     ] {
         assert!(seminaive_arguments.parse2(invalid).is_err());
@@ -288,17 +288,17 @@ fn configuration_records_batch_terminal_through_fork() {
 }
 
 #[test]
-fn seminaive_accepts_step_and_smallest_advice() {
+fn seminaive_accepts_step_and_min_driven_advice() {
     use syn::parse::Parser;
     let parsed = seminaive_arguments
         .parse2(quote!(
-            plan(Step, order(R@0, S@1(y), S@1, T@2), smallest(S@1, T@2));
+            plan(Step, order(R@0, S@1(y), S@1, T@2), min_driven(S@1, T@2));
             plan(Step, delta(R@0), order(R@0, T@2, S@1));
         ))
         .unwrap();
     assert_eq!(parsed.plans.len(), 2);
     assert_eq!(parsed.plans[0].order[1].columns.as_ref().unwrap()[0], "y");
-    assert_eq!(parsed.plans[0].smallest[0].len(), 2);
+    assert_eq!(parsed.plans[0].min_driven[0].len(), 2);
     assert_eq!(parsed.plans[1].delta.as_ref().unwrap().occurrence, Some(0));
 }
 

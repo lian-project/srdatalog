@@ -231,8 +231,8 @@ pub fn per_hole_pipeline(
         (
             batch,
             choices.batch,
-            syn::parse_quote!(::mini_linq::passes::stage),
-            syn::parse_quote!(mini_linq::passes::stage),
+            syn::parse_quote!(::mini_linq::passes::vectorize),
+            syn::parse_quote!(mini_linq::passes::vectorize),
             quote::quote!(batch(64)),
         ),
         (

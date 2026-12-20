@@ -80,7 +80,7 @@ pub fn reverse_publication(input: proc_macro::TokenStream) -> proc_macro::TokenS
 }
 
 /// Independently select two rule holes: `(batch_hole, positions_hole)`.
-/// The first uses `stage(batch(64))`; the second uses `represent(positions)`.
+/// The first uses `vectorize(batch(64))`; the second uses `represent(positions)`.
 #[proc_macro]
 pub fn per_hole_pipeline(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     cq_stage::rewrite::<cq_lang_datalog_round::Program>(input.into(), rewrites::per_hole_pipeline)

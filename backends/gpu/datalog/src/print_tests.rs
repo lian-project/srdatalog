@@ -110,14 +110,14 @@ fn union_project_rejects_residual_predicates_and_nonendpoint_heads() {
 
 
 #[test]
-fn round_shared_marker_cannot_merge_seed_and_step_across_publication() {
+fn shared_join_prefix_marker_cannot_merge_seed_and_step_across_publication() {
     let mut p = program_with_symbols(syn::parse_quote!(u32), quote!());
     for h in &mut p.holes {
         let pass = h.pipeline.passes.last_mut().unwrap();
         let arena = &pass.arguments;
         pass.arguments = quote!(round_shared(0,2); #arena);
     }
-    assert!(crate::bindings::check(&p).unwrap_err().to_string().contains("RoundShared"));
+    assert!(crate::bindings::check(&p).unwrap_err().to_string().contains("SharedJoinPrefix"));
 }
 
 #[test]
@@ -1424,8 +1424,8 @@ fn guard_program(idb: bool) -> syn::Result<cq_lang_datalog_round::Program> {
 #[test]
 fn closure_does_not_displace_binary_union_or_ignore_residual_predicates() {
     let p = program_with_symbols(syn::parse_quote!(u32), quote!());
-    assert!(crate::sweep::plan(&p, 0, true).is_none());
-    assert!(crate::sweep::plan(&p, 0, false).is_some());
+    assert!(crate::bitvector_closure::plan(&p, 0, true).is_none());
+    assert!(crate::bitvector_closure::plan(&p, 0, false).is_some());
     for (tail, eligible) in [(quote!(), true), (quote!(, where k != y), false)] {
         let p = bound_program(quote! {
             struct Propagate;
@@ -1437,7 +1437,7 @@ fn closure_does_not_displace_binary_union_or_ignore_residual_predicates() {
             R(*k,*x) :- Start(k,x);
             R(*k,*y) :- R(k,x), E(x,y), !Stop(k,y) #tail;
         }).unwrap();
-        assert_eq!(crate::sweep::plan(&p, 0, true).is_some(), eligible);
+        assert_eq!(crate::bitvector_closure::plan(&p, 0, true).is_some(), eligible);
         let step = p.context.strata[0].steps[0].variant;
         let replay = |variant| print::compile_with(&p, &print::HoleHooks {
             recursion: Some(print::Recursion::Adaptive([variant].into())),

@@ -197,10 +197,10 @@ def nested(work, outputs, expected):
     if compile_graph(graph, '--bind', 'read=scalar') != plain:
         raise SystemExit('Identity subgraph changed the expanded CPU program')
     direct = compile_graph('''r <- fork[routes = [
-        1 => pipeline { stage = ::mini_linq::passes::stage(batch(32)); }
+        1 => pipeline { stage = ::mini_linq::passes::vectorize(batch(32)); }
     ];](l);''')
     if compile_graph(graph, '--bind', 'read=chunked') != direct:
-        raise SystemExit('Nested staging differs from the direct stage pass')
+        raise SystemExit('Nested vectorization differs from the direct vectorize pass')
     # The pull backend can erase lookahead. Materialization plus a provider
     # change must reach the final expansion, not just the intermediate IR.
     retained = '''p <- fork(l);
@@ -232,7 +232,7 @@ def nested(work, outputs, expected):
         ::mini_linq::passes::prefix_valuation, ::cq_datalog::passes::lower_valuation,
         ::mini_linq::passes::index_demands, ::mini_linq::passes::lower,
         ::mini_linq::passes::select, ::mini_linq::passes::represent,
-        ::mini_linq::passes::stage, ::mini_linq::passes::sequence,
+        ::mini_linq::passes::vectorize, ::mini_linq::passes::sequence,
         ::mini_linq::passes::sequential, ::mini_linq::passes::translate_pull
     }; plan = 0; lower = 3;](l)'''
     split_storage = 'storage' + split.removeprefix('fork').removesuffix('(l)') + '(i)'
@@ -242,7 +242,7 @@ def nested(work, outputs, expected):
     execute()
     if default == plain or len({plain, *expansions.values()}) != 3:
         raise SystemExit('Expected distinct native, materialized hash and sorted probes')
-    print('Nested identity and staging match direct routes; individual and whole-rule '
+    print('Nested identity and vectorization match direct routes; individual and whole-rule '
           'hash/sorted expansions agree; all three local plans returned the expected closure.')
 
 
@@ -405,7 +405,7 @@ fn main() {{
     subprocess.run([work / 'joint'], cwd=work, check=True)
     # Replacing the known fork with an independent custom route may be
     # exportable, but a stock planner must never silently erase that route.
-    (work / 'build.dl').write_text(graph.replace('fork(l)', 'fork[routes = [0 => pipeline { stage = ::mini_linq::passes::stage(batch(32)); }];](l)'))
+    (work / 'build.dl').write_text(graph.replace('fork(l)', 'fork[routes = [0 => pipeline { stage = ::mini_linq::passes::vectorize(batch(32)); }];](l)'))
     if 'incumbent' not in reject(pipeline, *first, *second):
         raise SystemExit('Expected an explicit rejection of a non-replayable graph')
     print('Export, rule and backend choices: one budget and receipt, exact replay, identical separate pipeline, seven CPU rows.')
