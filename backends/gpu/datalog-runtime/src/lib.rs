@@ -4,4 +4,5 @@
 //! results to the same publication path as ordinary Sequence evaluation.
 pub mod cycle;
 pub mod bitvector_closure;
+pub mod pointer_jumping;
 pub mod union_project;

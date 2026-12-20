@@ -1342,6 +1342,57 @@ fn closure_does_not_displace_binary_union_or_ignore_residual_predicates() {
     }
 }
 
+/// DL-PointerJumping: only key evidence on the edge's source column proposes
+/// the closure. A pin on rounds removes it, a pin on sweep keeps the sweep
+/// behind it, and only a relation that nothing else reads skips the sort.
+#[test]
+fn key_evidence_proposes_pointer_jumping_and_only_a_returned_relation_skips_the_sort() {
+    let ancestors = |evidence: proc_macro2::TokenStream, read: bool| {
+        let (declared, returned, reader) = if read {
+            (quote!(relation Deep(n:u32);), quote!(, Deep), quote!(Deep(*n) :- Strict(n, _);))
+        } else {
+            (quote!(), quote!(), quote!())
+        };
+        bound_program(quote! {
+            struct Ancestors;
+            relation Parent(n:u32,d:u32) = (edges);
+            relation Strict(n:u32,d:u32);
+            #declared
+            #evidence
+            output Strict #returned;
+            Strict(*n,*d) :- Parent(n,d);
+            Strict(*n,*d) :- Strict(n,p), Parent(p,d);
+            #reader
+        }).unwrap()
+    };
+    let key = |column: proc_macro2::TokenStream| quote!(evidence from "test: one row per column" { key Parent [#column]; });
+    let code = |p: &cq_lang_datalog_round::Program, recursion| {
+        print::compile_with(p, &print::HoleHooks { recursion, ..Default::default() }).unwrap().to_token_stream().to_string()
+    };
+    let calls = |code: &str| ["pointer_jumping :: closure", "pointer_jumping :: download", "pointer_jumping :: sorted", "bitvector_closure :: closure"]
+        .map(|call| code.matches(call).count());
+
+    // Without evidence, or with a key on the target column, nothing is proposed.
+    for evidence in [quote!(), key(quote!(d))] {
+        let p = ancestors(evidence, false);
+        assert!(crate::bitvector_closure::plan(&p, 0, true).is_none());
+        assert_eq!(calls(&code(&p, None)), [0, 0, 0, 0]);
+    }
+    let p = ancestors(key(quote!(n)), false);
+    let plan = crate::bitvector_closure::plan(&p, 0, true).unwrap();
+    assert!(plan.pointer_jumping.is_some() && plan.sweep.is_none() && plan.unread);
+    // Returned only: the rows cross the output boundary unsorted.
+    assert_eq!(calls(&code(&p, None)), [1, 1, 0, 0]);
+    assert_eq!(calls(&code(&p, Some(print::Recursion::Rounds))), [0, 0, 0, 0]);
+    assert_eq!(calls(&code(&p, Some(print::Recursion::BitvectorClosure))), [1, 1, 0, 1]);
+    let step = p.context.strata[0].steps[0].variant;
+    assert_eq!(calls(&code(&p, Some(print::Recursion::Adaptive([step].into())))), [1, 1, 0, 0]);
+    // A later reader needs an ordinary sorted run.
+    let read = ancestors(key(quote!(n)), true);
+    assert!(!crate::bitvector_closure::plan(&read, 0, true).unwrap().unread);
+    assert_eq!(calls(&code(&read, None)), [1, 0, 1, 0]);
+}
+
 fn bound_program(source: proc_macro2::TokenStream) -> syn::Result<cq_lang_datalog_round::Program> {
     let source = syn::parse2(source)?;
     let strata = cq_datalog_stratify::compile(&source)?;

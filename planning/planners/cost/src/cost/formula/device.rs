@@ -32,8 +32,11 @@ pub fn check_incumbent(original: &round::Program, serial: &round::Program) -> Re
     Ok(())
 }
 
-/// Requested execution of a steady variant. Adaptive probes with ordinary
-/// rounds. CycleMembers requires a separate diagonal-use proof at replay.
+/// Requested execution of a steady variant. Adaptive lets the runtime
+/// replace rounds by a closure whose conditions it observes: a guarded sweep
+/// after probing with ordinary rounds, or pointer jumping straight after the
+/// seeds when key evidence makes the step functional. CycleMembers requires a
+/// separate diagonal-use proof at replay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Recursion { Rounds, Adaptive, #[serde(rename = "sweep")] BitvectorClosure, CycleMembers }
@@ -90,7 +93,7 @@ pub fn factor_roots(eligible: bool) -> Alternatives<bool, impl Iterator<Item = b
 /// A shape proof applies only to the unexpanded step. Replay checks the
 /// same logical proof against the actual layouts.
 #[derive(Clone, Copy)]
-pub enum Propagation { Ordinary, Linear, Guarded }
+pub enum Propagation { Ordinary, Linear, Guarded, Functional }
 
 /// Indexed by stable Seminaive variant, never by hole number.
 pub fn propagations(planned: &round::Program, sweep: Option<bool>) -> Vec<Propagation> {
@@ -99,8 +102,12 @@ pub fn propagations(planned: &round::Program, sweep: Option<bool>) -> Vec<Propag
         for i in 0..planned.context.strata.len() {
             let Some(shape) = round::propagation::recognize(planned, i) else { continue };
             if shape.guards.iter().filter(|g| g.positive).count() > 1 { continue; }
-            shapes[shape.variant] = if sweep.is_none() && shape.guarded_input(planned) {
+            shapes[shape.variant] = if sweep.is_some() {
+                Propagation::Linear
+            } else if shape.guarded_input(planned) {
                 Propagation::Guarded
+            } else if shape.functional(planned) {
+                Propagation::Functional
             } else {
                 Propagation::Linear
             };
@@ -174,7 +181,7 @@ impl Expansion {
     fn driver(self, seed: bool, shape: Propagation, sweep: Option<bool>) -> Option<Recursion> {
         if seed { return None; }
         Some(match (self.scheduled(), shape, sweep) {
-            (false, Propagation::Guarded, None) => Recursion::Adaptive,
+            (false, Propagation::Guarded | Propagation::Functional, None) => Recursion::Adaptive,
             (false, Propagation::Guarded | Propagation::Linear, Some(true)) => Recursion::BitvectorClosure,
             _ => Recursion::Rounds,
         })

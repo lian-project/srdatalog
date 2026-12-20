@@ -1507,6 +1507,80 @@ and \code{phase\_progress} prove these single-phase properties assuming
 attained maxima, not convergence of a particular label propagation kernel
 or correctness of device synchronization.
 
+\paragraph{Functional propagation (DL-PointerJumping).}
+A terminal may recognize a component whose only member $R$ has one recursive
+rule, of the linear form
+\[
+ R(\bar k,x)\gets R(\bar k,y),E(y,x),
+\]
+with $E$ frozen, $x$ and $y$ distinct binders and no other body item. Write
+$\mathsf{propagation}(t,R,E)$ for this shape; it is the unguarded case of the
+shape the sweep closure realizes. Source evidence that records a key of $E$
+on its $y$ column proposes the realization: by \textsc{DL-Fanout} the read
+of $E$ is then a filter under every join order. Evidence has no denotation,
+so the realization itself observes the conditions below on the rows it reads,
+and declining leaves Round unchanged.
+
+Let $S$ be the committed rows of $R$ when the closure is attempted and $E^i$
+the $i$-fold composition of $E$. A point is \emph{entered} if it occurs in $S$
+or is the target of an edge. A \emph{root} of $x$ is a point $E^n(x)$ without
+a successor.
+\begin{itemize}
+\item \emph{Function.} No entered point has two successors, so every path
+ from a committed point is unique.
+\item \emph{Acyclic.} Every committed point has a root; write
+ $n(x_0)$ for the length of its path.
+\item \emph{Disjoint.} $(\bar k,x_0)\mapsto(\bar k,\mathrm{root}(x_0))$ is
+ injective on $S$.
+\end{itemize}
+\begin{mathpar}
+\Rule{DL-PointerJumping}
+ {\mathrm{WF}_{\mathrm{Round}}(t)\quad
+  \mathsf{propagation}(t,R,E)\quad
+  \mathsf{function}(S,E)\quad\mathsf{acyclic}(S,E)\quad\mathsf{disjoint}(S,E)}
+ {\mathsf{eval}_t(R)\leadsto
+  S\uplus\biguplus_{(\bar k,x_0)\in S}
+   \{(\bar k,E^i(x_0))\mid 1\le i\le n(x_0)\}}
+\end{mathpar}
+The least set closed under $S$ and the rule is
+$\{(\bar k,E^i(x_0))\mid(\bar k,x_0)\in S\}$ (\code{closure\_iff}). Under the
+three conditions the enumeration by committed row and distance writes every
+row once, and no written row is committed
+(\code{written\_once}, \code{fresh\_uncommitted} in
+\code{proofs/routes/PointerJumping.v}): both unions above are disjoint.
+The bag of written rows is therefore already the set of fresh rows, and
+sorting, subtracting the committed rows and merging would each be the
+identity on it. This is the uniqueness-based removal of duplicate elimination,
+applied to a fixpoint: a derivation is determined by its committed row and
+its length.
+
+The conditions cost a bounded number of passes over $S$ and $E$. Two paths
+of a functional graph meet exactly when they end at the same root
+(\code{meet\_iff\_root}), so disjointness is one distinctness test on $|S|$
+rows rather than a comparison of paths, and no test at all when every key
+has a single committed row. A committed row whose path has $n$
+edges owns exactly $n$ fresh rows (\code{slice}), so one prefix sum over the
+path lengths assigns every row a private output range. A link of length
+$a+b$ is the composition of links of lengths $a$ and $b$
+(\code{iter\_add}, \code{iter\_split}); pointer jumping doubles every link
+$\lceil\log_2 N\rceil$ times over the $N$ points and so obtains each point's
+path length and root, with a length of at least $N$ witnessing a cycle. The
+realization takes $O(\log N)$ launches and $O(N\log N+|R|)$ work, against one
+round, with its sort, subtraction and merge, per edge of the longest path.
+These are relational theorems, not proofs of the recognizer, the kernels or
+device synchronization.
+
+The physical check requires single-word unsigned key fields and point codes
+that span at most twice the rows read, so that a point is an array index.
+Publication depends on how $R$ is observed. If a later rule or a view reads
+$R$, the written rows are sorted (\textsc{DL-SortKnownUnique}) and published
+as the fresh rows of one ordinary transaction. If $R$ is only returned,
+each committed row is written before the rows it derives and the whole
+relation crosses the output boundary as written: outputs denote sets, not
+an iteration order, and no reader needs a sorted run. In that case the
+device layout of $R$ retains $S$ alone, so this preserves outputs, not the
+device state of $R$.
+
 \subsection{Print rounds: Round to Rust}
 The sequential terminal printer interprets recorded bindings, provider types,
 initializers, admission and publication operations, loop and termination

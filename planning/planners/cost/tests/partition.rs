@@ -339,6 +339,41 @@ fn private_diagonal_requires_both_writers_and_preserves_the_rounds_control() {
     }
 }
 
+/// DL-PointerJumping: only key evidence on the edge's source column makes an
+/// unguarded step adaptive, and the rounds control still keeps rounds.
+#[test]
+fn key_evidence_on_the_edge_source_selects_the_adaptive_driver() {
+    use cq_cost::cost::formula::{self, PlanConstraints, Recursion};
+    let (x, y, z) = (Var("x"), Var("y"), Var("z"));
+    let p = Program {
+        inputs: vec![("E", 2)],
+        derived: vec![("P", 2)],
+        rules: vec![
+            rule(atom("P", &[x,y]), &[atom("E", &[x,y])]),
+            rule(atom("P", &[x,z]), &[atom("P", &[x,y]), atom("E", &[y,z])]),
+        ],
+    };
+    let db = Database::from([("E", (0..8).map(|i| vec![i, i + 1]).collect())]);
+    // Key evidence precedes the dataset attachment and the outputs.
+    let source = |key: Option<&'static str>| move |text: String| {
+        let text = text.replace("i64", "u32");
+        let Some(column) = key else { return text };
+        let at = text.find("declared_evidence").or_else(|| text.find("output ")).unwrap();
+        format!("{}evidence from \"test: one row per {column}\" {{ key E [{column}]; }}\n{}", &text[..at], &text[at..])
+    };
+    for (key, expected) in [(None, Recursion::Rounds), (Some("c1"), Recursion::Rounds), (Some("c0"), Recursion::Adaptive)] {
+        let (input, evidence, plain) = gpu_input_with(&p, &db, source(key));
+        let plan = formula::gpu(&input, &evidence, None).unwrap();
+        let replay = device_round(&plain, syn::parse_str(&plan.pipeline).unwrap()).unwrap();
+        let shape = cq_lang_datalog_round::propagation::recognize(&replay, 0).unwrap();
+        assert_eq!(shape.functional(&replay), key == Some("c0"));
+        assert_eq!(plan.scheduling[&shape.variant].recursion, Some(expected));
+        let tuning = PlanConstraints { input_hash: Some(input.input_hash.clone()), sweep: Some(false), ..Default::default() };
+        let rounds = formula::plan_constrained(&input, &evidence, None, Default::default(), &tuning, |env| env.standard()).unwrap();
+        assert_eq!(rounds.scheduling[&shape.variant].recursion, Some(Recursion::Rounds));
+    }
+}
+
 fn guarded() -> (PlannerInput, DatasetEvidence, String) {
     let mut p = program();
     p.rules[1] = rule(atom("R", &[Var("a"), Var("c")]), &[

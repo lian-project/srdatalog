@@ -523,7 +523,7 @@ impl GpuPlan {
                         if self.sweep {
                             propagation.is_some() == (s.recursion == Some(Recursion::BitvectorClosure))
                         } else {
-                            propagation.is_some_and(|p| p.guarded_input(planned))
+                            propagation.is_some_and(|p| p.guarded_input(planned) || p.functional(planned))
                         }
                     }
                 };

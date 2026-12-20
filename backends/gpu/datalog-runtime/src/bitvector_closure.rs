@@ -62,7 +62,7 @@ fn rows_u32(rows: &dyn RowSource) -> Result<(Vec<u32>, usize)> {
     Ok((values, columns))
 }
 
-fn trace() -> bool {
+pub(crate) fn trace() -> bool {
     gpu_relational_runtime::trace_kernels() || std::env::var_os("GPU_DATALOG_TRACE_ROUNDS").is_some()
 }
 
@@ -75,7 +75,7 @@ pub fn declines() -> usize {
 
 /// Every decline is counted and, under tracing, reported with what the
 /// check cost before the caller falls back to its rounds.
-fn decline<T>(reason: &str, started: std::time::Instant) -> Result<Option<T>> {
+pub(crate) fn decline<T>(reason: &str, started: std::time::Instant) -> Result<Option<T>> {
     DECLINES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if trace() {
         eprintln!("gpu_datalog_sweep_decline\treason={reason}\tms={:.3}", started.elapsed().as_secs_f64() * 1e3);
@@ -116,6 +116,12 @@ impl Strategy {
             }
             _ => Some(1),
         }
+    }
+
+    /// A closure whose conditions cost a few launches to observe is tried
+    /// once, straight after the seed publication.
+    pub fn immediate(self) -> Option<usize> {
+        (self != Self::Rounds).then_some(1)
     }
 }
 

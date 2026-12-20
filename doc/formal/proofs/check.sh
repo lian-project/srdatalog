@@ -24,7 +24,7 @@ prove() {
     done
 }
 
-prove routes Routes Diagonal.v Schedule.v Policy.v
+prove routes Routes Diagonal.v PointerJumping.v Schedule.v Policy.v
 prove calculus Calculus Language.v Equations.v Interpretation.v Alternatives.v Strategy.v Translation.v \
     Logical.v Indexed.v SemiJoin.v Resources.v Iteration.v Positive.v Owned.v RecursivePlan.v ClosureExample.v \
     ForkJoin.v Materialization.v Partition.v Publication.v Layouts.v PhysicalExample.v \

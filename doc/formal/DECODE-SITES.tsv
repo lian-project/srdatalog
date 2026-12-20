@@ -3,6 +3,8 @@ backends/gpu/datalog/facade/tests/symbols.rs	// DECODE P: diagnostic final datal
 backends/gpu/datalog/src/print.rs	// DECODE P: generated SymbolCodec inverse resolves final datalog host output fields.	P	generated SymbolCodec inverse resolves final datalog host output fields.
 backends/gpu/datalog/src/print.rs	// DECODE P: generated numeric carrier inversion constructs final host output fields.	P	generated numeric carrier inversion constructs final host output fields.
 backends/gpu/datalog/src/print.rs	// DECODE P: invert canonical radix key fields only at final output.	P	invert canonical radix key fields only at final output.
+backends/gpu/datalog/src/print.rs	// DECODE P: the same field inversion, for rows that never entered a sorted run.	P	the same field inversion, for rows that never entered a sorted run.
+backends/gpu/datalog-runtime/src/pointer_jumping.rs	// DECODE P: inverts one field of a downloaded closure row for final host answer rows.	P	inverts one field of a downloaded closure row for final host answer rows.
 applications/doop/gpu/src/lib.rs	// DECODE P: datalog output printer invokes DoopSymbols only for final host answer symbols.	P	datalog output printer invokes DoopSymbols only for final host answer symbols.
 applications/doop/gpu/src/lib.rs	// DECODE P: process-global symbol code inversion restores the final DOOP host answer handle.	P	process-global symbol code inversion restores the final DOOP host answer handle.
 applications/doop/shared/src/ascent_engine.rs	// DECODE R: Method_Descriptor's authored format! reads returntype text to compute a new string, not a relational key comparison.	R	Method_Descriptor's authored format! reads returntype text to compute a new string, not a relational key comparison.

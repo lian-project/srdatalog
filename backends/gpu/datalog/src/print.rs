@@ -1501,6 +1501,9 @@ fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<
     }
     let mut strata = Vec::new();
     let mut closure_graphs = BTreeMap::new();
+    // DL-PointerJumping: closures whose unordered rows go straight to the
+    // output boundary, by relation.
+    let mut returned_rows = BTreeMap::new();
     let automatic = !matches!(hooks.recursion, Some(Recursion::BitvectorClosure));
     let mut matched = cycles.len();
     for (index, stratum) in context.strata.iter().enumerate() {
@@ -1627,11 +1630,10 @@ fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<
             _ => None,
         };
         let rounds = match bitvector_closure {
-            Some(crate::bitvector_closure::Plan { relation, edge_rows, guarded_input, call }) => {
+            Some(crate::bitvector_closure::Plan { relation, edge_rows, state, attempt, pointer_jumping, sweep, unread }) => {
                 matched += 1;
                 let next = closure_graphs.len();
                 let observed = closure_graphs.entry(edge_rows.clone()).or_insert_with(|| local("swept", next));
-                let seeds = context.relations[relation].delta_host.as_ref().expect("checked recursive delta");
                 let fresh = local("fresh", relation);
                 let orders = admitted_orders(program, relation, &fresh);
                 let layouts = context.layouts.iter().enumerate()
@@ -1647,22 +1649,45 @@ fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<
                     publish.extend(quote!(#delta = #delta.with_sorted(#run.clone(), #canonical.params())?;));
                 }
                 publish.extend(view_refresh(program, &full_states, &holes, &stratum.view_holes, relation, &fresh)?);
+                // Reuse evidence of depth, not the closure: the next
+                // direction and guards can differ.
+                let publish = quote!(#observed.set(true); if !#fresh.is_empty() { #orders #publish } break;);
+                // DL-PointerJumping: the rows are a duplicate-free bag disjoint
+                // from the committed rows. A relation that is only returned
+                // hands them, with its committed rows, to the output boundary,
+                // which denotes a set whatever its order; any other relation
+                // sorts them into an ordinary run for its readers.
+                let returned = unread && context.outputs.iter().any(|output| output.relation == relation)
+                    && context.relations[relation].declaration.columns.iter()
+                        .all(|column| symbols.codec(column.logical_type_id).is_none());
+                let jumped = pointer_jumping.map(|closure| {
+                    let taken = if returned {
+                        let rows = local("returned", relation);
+                        returned_rows.insert(relation, rows.clone());
+                        quote!(#observed.set(true); #rows = ::core::option::Option::Some(__cq_gpu_rows); break;)
+                    } else {
+                        quote!(
+                            let #fresh = ::gpu_datalog_runtime::pointer_jumping::sorted(&#state, &__cq_gpu_rows)?;
+                            #publish
+                        )
+                    };
+                    quote!(
+                        let __cq_gpu_whole = #returned;
+                        if let Some(__cq_gpu_rows) = #closure { #taken }
+                    )
+                });
+                let swept = sweep.map(|closure| quote!(if let Some(#fresh) = #closure { #publish }));
                 quote!(
                     // The seed is round zero. Spend the probe budget doing
                     // useful sparse work; a short closure never reads back the
                     // graph. A later bit-vector closure starts from *all* committed rows,
                     // so its fresh set excludes the entire sparse prefix.
-                    let __cq_gpu_attempt = __cq_gpu_strategy.attempt(#edge_rows.len(), #seeds.len(), #guarded_input, #observed.get());
+                    let __cq_gpu_observed = #observed.get();
+                    let __cq_gpu_attempt = #attempt;
                     while #condition {
                         if Some(__cq_gpu_round) == __cq_gpu_attempt {
-                            #call
-                            if let Some(#fresh) = __cq_gpu_sweep {
-                                // Reuse evidence of depth, not the closure:
-                                // the next direction and guards can differ.
-                                #observed.set(true);
-                                if !#fresh.is_empty() { #orders #publish }
-                                break;
-                            }
+                            #jumped
+                            #swept
                         }
                         #step
                     }
@@ -1718,13 +1743,25 @@ fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<
                 // DECODE P: generated numeric carrier inversion constructs final host output fields.
                 None => quote!(__cq_gpu_row.field(#position) as #ty),
             }
-        });
+        }).collect::<Vec<_>>();
         // Canonical keys cross to the host only at the output boundary, where
         // each is written once as its logical host row.
         let runner = program_runner();
+        // DECODE P: invert canonical radix key fields only at final output.
+        let committed = quote!(#host.publish_rows(&mut __cq_gpu_output, |__cq_gpu_row| (#(#fields,)*))?);
+        let rows = match returned_rows.get(&output.relation) {
+            // DL-PointerJumping: a taken closure holds the whole relation.
+            Some(returned) => quote!(match &#returned {
+                // DECODE P: the same field inversion, for rows that never entered a sorted run.
+                Some(__cq_gpu_returned) => ::gpu_datalog_runtime::pointer_jumping::download(
+                    &mut __cq_gpu_output, &#host, __cq_gpu_returned, |__cq_gpu_row| (#(#fields,)*),
+                )?,
+                None => #committed,
+            }),
+            None => committed,
+        };
         (quote!(#runner(#[inline] || -> ::gpu_relational_runtime::Result<#ty> {
-            // DECODE P: invert canonical radix key fields only at final output.
-            Ok(#host.publish_rows(&mut __cq_gpu_output, |__cq_gpu_row| (#(#fields,)*))?.into_iter())
+            Ok(#rows.into_iter())
         })?), ty)
     }).unzip();
     let (result, result_type) = if outputs.len() == 1 {
@@ -1757,6 +1794,7 @@ fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<
             #(let #observed = ::core::cell::Cell::new(false);)*
         )
     });
+    let returned = returned_rows.values();
     let input_setup = rule_inputs.setup();
     let (early_setup, input_setup) = if early_inputs { (input_setup, TokenStream::new()) } else { (TokenStream::new(), input_setup) };
     syn::parse2(quote!({
@@ -1792,6 +1830,7 @@ fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<
             }
             ::gpu_relational_runtime::trace_work("setup");
             ::gpu_relational_runtime::reset_work_counters();
+            #(let mut #returned = ::core::option::Option::None;)*
             #(#strata)*
             if ::gpu_relational_runtime::profiling() {
                 ::gpu_relational_runtime::profile_report(&__cq_gpu_pool);

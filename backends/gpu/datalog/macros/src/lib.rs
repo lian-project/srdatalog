@@ -14,7 +14,11 @@ pub fn device_storage(input: TokenStream) -> TokenStream {
 /// Each section is optional. `resume_passes` selects the generated GPU resume-pass plan
 /// (two passes unless `=> passes`, at least two).
 /// Guarded linear propagation over input edges and private closures read
-/// only for cycle membership are planned automatically.
+/// only for cycle membership are planned automatically. So is unguarded
+/// linear propagation along a relation with key evidence on its source
+/// column: pointer jumping replaces its rounds when the device observes
+/// that the edges are a function without cycles and that no two rows of
+/// one key share a root.
 /// `recursion(rounds)` keeps ordinary rounds; `recursion(bitvector_closure)` requests
 /// immediate per-key closure for all supported linear strata.
 /// `recursion(adaptive, 1, 3)` restricts automatic selection to the listed
