@@ -392,8 +392,8 @@ pub mod __codegen {
 /// Direct checked entries, each consuming its source IR and a continuation.
 pub mod passes {
     pub use cq_datalog_macros::{
-        fork, seminaive, lower_valuation, print_rounds, restore_physical, restore_structures, smallest_before,
-        specialize, storage, stratify, surface_if_let,
+        fold_projection, fork, seminaive, lower_valuation, print_rounds, restore_physical, restore_structures, smallest_before,
+        specialize, storage, stratify, surface_if_let, unfold,
     };
     pub use own_push::push_into as print_push;
 }

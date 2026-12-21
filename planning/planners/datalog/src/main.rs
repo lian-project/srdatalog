@@ -17,10 +17,11 @@ mod new_provider;
 const USAGE: &str = "cq-compile new-provider NAME [--out DIR] [--srdatalog CHECKOUT]
 cq-compile --inventory
 cq-compile (--source QUERY | --physical PHYSICAL) --graph GRAPH --out FILE [--bind SITE=ARM ...]
-  --source: [--emit round|rust|plans|pipeline] (default round)
-  plans, pipeline: --compiler-hash sha256:HEX [--target cpu|cpu-par|gpu]
-  pipeline: [--schedule FILE] [--explore SITE ...] [--max-plans N | --replay-selection FILE]
+  --source: [--emit source|round|rust|plans|pipeline|program] (default round)
+  plans, pipeline, program: --compiler-hash sha256:HEX [--target cpu|cpu-par|gpu]
+  pipeline, program: [--schedule FILE] [--explore SITE ...] [--max-plans N | --replay-selection FILE]
             Reads the query's declared evidence; writes the selection JSON to stdout.
+            program includes the selected source after the pipeline, for datalog! input.
   All other modes replay exactly; supply every active binding.";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -78,9 +79,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let emit = emit.as_deref();
-    if matches!(emit, Some("plans" | "pipeline")) != hash.is_some()
+    let planning = matches!(emit, Some("pipeline" | "program"));
+    if (emit == Some("plans") || planning) != hash.is_some()
         || (target.is_some() && hash.is_none())
-        || (emit != Some("pipeline") && (schedule.is_some() || limit.is_some() || replay.is_some() || !sites.is_empty()))
+        || (!planning && (schedule.is_some() || limit.is_some() || replay.is_some() || !sites.is_empty()))
     {
         return Err(USAGE.into());
     }
@@ -89,13 +91,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let compiler = Rc::new(host::compiler()?);
     let lib = cq_datalog_schedules::with_compiler(Rc::clone(&compiler))?;
     let artifact = match source.ok_or(USAGE)? {
+        Input::Datalog(file) if emit == Some("source") => {
+            let tokens: TokenStream = fs::read_to_string(file)?.parse()?;
+            let program = lib.search::<_, source::Program, _>((), &graph, || Ok(tokens.clone()))?
+                .replay(&pins.into_bindings())?;
+            program.check()?;
+            program.into_token_stream()
+        }
         Input::Datalog(file) if emit == Some("rust") => {
             let tokens: TokenStream = fs::read_to_string(file)?.parse()?;
             lib.search::<_, syn::Expr, _>((), &graph, || Ok(tokens.clone()))?
                 .replay(&pins.into_bindings())?
                 .into_token_stream()
         }
-        Input::Datalog(file) if matches!(emit, None | Some("round" | "plans" | "pipeline")) => {
+        Input::Datalog(file) if planning || matches!(emit, None | Some("round" | "plans")) => {
             let source = fs::read_to_string(file)?;
             let tokens: TokenStream = source.parse()?;
             let target = target.unwrap_or(Target::Cpu);
@@ -113,7 +122,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             if let Some(hash) = hash {
                 let config = consumed_configuration("datalog", hash, target);
-                let inputs = rounds.then(|round| host::export(&compiler, &source, &round, config.clone()));
+                let query = planning.then(|| syn::parse_str::<source::Program>(&source)).transpose()?;
+                let inputs = rounds.then(|round| {
+                    if emit != Some("program") {
+                        return host::export(&compiler, &source, &round, config.clone());
+                    }
+                    // Only program mode publishes a replacement Source. Keep the
+                    // interface and evidence, and let the planner replay all
+                    // certified specialization and hoisting from that Source.
+                    let recorded = &round.storage.seminaive.strata.source;
+                    let authored = source::invariants::erase(&source::views::erase(recorded)?)?;
+                    source::check_extension(query.as_ref().unwrap(), &authored)?;
+                    host::export(&compiler, &authored.to_token_stream().to_string(), &round, config.clone())
+                });
                 if emit == Some("plans") {
                     let record = inputs.replay(&pins.into_bindings())?;
                     record.check()?;
@@ -125,14 +146,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         None => Mode::Search { limit: limit.unwrap_or(selection::DEFAULT_MAX_PLANS) },
                     };
                     let manual = schedule.map(fs::read_to_string).transpose()?.unwrap_or_default();
-                    let query: source::Program = syn::parse_str(&source)?;
-                    let evidence = query.declared_evidence.ok_or("pipeline requires declared_evidence")?;
+                    let evidence = query.as_ref().unwrap().declared_evidence.as_ref()
+                        .ok_or("planning requires declared_evidence")?;
                     let (planner, strategy) = selection::MacroPlanner::link(
                         target, &evidence.document, None, Default::default(), &manual, sites,
                     )?;
-                    let (plan, receipt) = planner.plan_exports(inputs, strategy, pins, mode)?;
+                    let ((plan, input), receipt) = planner.plan_with_input(inputs, strategy, pins, mode)?;
                     let json = serde_json::to_string_pretty(&receipt)?;
-                    publish_new(path, plan.pipeline.as_bytes())?;
+                    let mut packet = plan.pipeline;
+                    if emit == Some("program") {
+                        let mut winner: source::Program = syn::parse_str(&input.source)?;
+                        winner.declared_evidence = None;
+                        packet.push('\n');
+                        packet.push_str(&winner.into_token_stream().to_string());
+                    }
+                    publish_new(path, packet.as_bytes())?;
                     println!("{json}");
                 }
                 return Ok(());

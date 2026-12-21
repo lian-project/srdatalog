@@ -236,6 +236,18 @@ pub fn surface_if_let(input: TokenStream) -> TokenStream {
     surface_if_let_tokens(input.into()).into()
 }
 
+/// Source → Source: unfold recursive consumers and retain the final definition.
+#[proc_macro]
+pub fn unfold(input: TokenStream) -> TokenStream {
+    cq_stage::rewrite::<cq_lang_datalog_source::Program>(input.into(), passes::unfold).into()
+}
+
+/// Source → Source: fold covered consumer rules into a projection.
+#[proc_macro]
+pub fn fold_projection(input: TokenStream) -> TokenStream {
+    cq_stage::rewrite::<cq_lang_datalog_source::Program>(input.into(), passes::fold_projection).into()
+}
+
 fn stratify_tokens(input: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
     cq_stage::pass::<cq_lang_datalog_source::Program, cq_lang_datalog_strata::Program>(input, passes::stratify)
 }

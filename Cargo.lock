@@ -542,6 +542,7 @@ dependencies = [
  "cq-datalog-seminaive",
  "cq-datalog-specialize",
  "cq-datalog-storage",
+ "cq-datalog-stratify",
  "cq-gpu-datalog-core",
  "cq-index-policy",
  "cq-lang-datalog-round",
@@ -695,6 +696,7 @@ dependencies = [
 name = "cq-gpu-datalog-core"
 version = "0.1.0"
 dependencies = [
+ "cq-datalog-optimizations",
  "cq-datalog-print",
  "cq-datalog-support",
  "cq-gpu-sequence-core",

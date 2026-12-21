@@ -86,8 +86,9 @@ fn union_project_certificate_is_bound_to_the_rule_and_its_head_positions() {
     let mut plan = certified[&r.hole].clone();
     assert!(plan.witness_second && plan.group_first);
     let terminal = p.holes[r.hole].pipeline.passes.last_mut().unwrap();
-    let (record, ordinary) = crate::union_project::split(&terminal.arguments).unwrap();
-    assert_eq!(record.as_ref(), Some(&plan));
+    let record: crate::bindings::Terminal = syn::parse2(terminal.arguments.clone()).unwrap();
+    assert_eq!(record.union(), Some(&plan));
+    let ordinary = record.arena;
     plan.group_first = false;
     terminal.arguments = quote!(#plan #ordinary);
     assert!(crate::bindings::check(&p).is_err(), "transposed head must be rejected");
@@ -1470,6 +1471,32 @@ fn bound_program(source: proc_macro2::TokenStream) -> syn::Result<cq_lang_datalo
         terminals = [::cq_gpu_sequence::translate_arena => batch];
     ))?;
     crate::bindings::compile_with(&round, quote!(binding = #binding))
+}
+
+#[test]
+fn shared_and_union_certificates_are_exclusive_on_replay() {
+    let p = bound_program(quote! {
+        struct Branches;
+        relation A(x:u32,y:u32) = (a);
+        relation B(y:u32,z:u32) = (b);
+        relation C(z:u32,w:u32) = (c);
+        relation R(x:u32,w:u32);
+        output R;
+        Forward: R(x,w) :- A(x,y), B(y,z), C(z,w);
+        Reverse: R(t,p) :- A(p,q), B(q,r), C(r,t);
+        Short: R(x,z) :- A(x,y), B(y,z);
+    }).unwrap();
+    let mut replay: cq_lang_datalog_round::Program = syn::parse2(quote!(#p)).unwrap();
+    let checked = crate::bindings::checked(&replay).unwrap();
+    let group = &checked.shared.values().next().unwrap()[0];
+    assert_eq!(group.holes().collect::<Vec<_>>(), [0, 1]);
+    assert!(checked.terminals[2].union().is_some());
+    let terminal = replay.holes[2].pipeline.passes.last_mut().unwrap();
+    let original = terminal.arguments.clone();
+    terminal.arguments = quote!(round_shared(0,2); #original);
+    assert!(crate::bindings::check(&replay).is_err(), "two certificates on one hole");
+    replay.holes[2].pipeline.passes.last_mut().unwrap().arguments = checked.terminals[2].arena.clone();
+    assert!(crate::bindings::check(&replay).is_err(), "missing required union certificate");
 }
 
 #[test]

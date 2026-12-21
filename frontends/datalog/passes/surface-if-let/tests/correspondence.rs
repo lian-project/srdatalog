@@ -29,7 +29,7 @@ fn sugar_expands_independently_and_mutations_fail() {
     assert_eq!(syn::parse2::<Program>(target.clone()).unwrap(), expected);
     check(&source, &target).unwrap();
     assert!(contract::check(&syn::parse2::<Program>(source.clone()).unwrap()).is_err());
-    for mutate in [0, 1, 2, 3, 4, 5] {
+    for mutate in 0..=6 {
         let mut p = expected.clone();
         match mutate {
             0 => p.rules[0].body[1] = syn::parse_quote!(for (x,y) in [(0,0)]),
@@ -43,6 +43,7 @@ fn sugar_expands_independently_and_mutations_fail() {
             4 => {
                 p.rules[0].body.pop();
             }
+            5 => p.labels[0] = Some(syn::parse_quote!(AnotherRule)),
             _ => {
                 p.models.insert("Out".into(), syn::parse_quote!(bag));
             }

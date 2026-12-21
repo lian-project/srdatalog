@@ -1,6 +1,6 @@
 //! A logical property of a checked Round stratum, independent of its layout,
 //! join order and execution strategy. All column numbers are declaration positions.
-use super::{BodyItem, Program, rust, symbol_name};
+use super::{BodyItem, Program, RuleHole, rust, symbol_name};
 use cq_syntax::Atom;
 
 pub struct Guard {
@@ -48,11 +48,7 @@ pub fn recognize(program: &Program, index: usize) -> Option<Propagation> {
     }
     let inc = &program.storage.seminaive;
     let rule = &inc.strata.source.rules[inc.variants[step.variant].rule];
-    let find = |name: &syn::Ident| {
-        let name = symbol_name(name);
-        context.relations.iter().position(|r| symbol_name(&r.declaration.name) == name)
-    };
-    if rule.group.is_some() || find(&rule.head.relation)? != relation { return None; }
+    if rule.group.is_some() || context.position(&rule.head.relation)? != relation { return None; }
     let head = variables(&rule.head, true)?;
     let mut recursive = None;
     let mut others = Vec::new();
@@ -62,7 +58,7 @@ pub fn recognize(program: &Program, index: usize) -> Option<Propagation> {
             BodyItem::Negation(n) => (&n.atom, false),
             _ => return None,
         };
-        let target = find(&atom.relation)?;
+        let target = context.position(&atom.relation)?;
         if context.view(target).is_some() { return None; }
         let names = variables(atom, false)?;
         if target == relation {
@@ -94,16 +90,58 @@ pub fn recognize(program: &Program, index: usize) -> Option<Propagation> {
     Some(Propagation { variant: step.variant, relation, point, edge, from, to, guards })
 }
 
-/// A single allow mask can take one positive input and subtract any
-/// number of negative guards. This is a representation restriction, not
-/// a restriction on the linear recursion recognized above.
-pub fn single_mask(program: &Program, index: usize) -> Option<Propagation> {
-    recognize(program, index).filter(|p| p.guards.iter().filter(|g| g.positive).nth(1).is_none())
+pub(super) fn direct(term: &syn::Expr) -> Option<&syn::Ident> {
+    match rust::unparen(term) {
+        syn::Expr::Unary(u) if matches!(u.op, syn::UnOp::Deref(_)) => rust::variable(&u.expr),
+        term => rust::variable(term),
+    }
 }
 
-impl Propagation {
-    pub fn guarded_input(&self, program: &Program) -> bool {
-        program.context.relations[self.edge].declaration.value.is_some()
-            && self.guards.first().is_some_and(|g| g.columns.len() > 1)
+pub(super) fn single(rule: &super::cq::Query) -> Option<&Atom> {
+    let mut items = rule.body.iter();
+    match (items.next(), items.next(), &rule.group) {
+        (Some(BodyItem::Positive { atom }), None, None) => Some(atom),
+        _ => None,
     }
+}
+
+/// Both writers of E⁺. No claim about which rows are observable or how
+/// vertices are represented. `step.head` is the computed relation.
+#[derive(Debug)]
+pub struct TransitiveClosure<'a> {
+    pub edge: usize,
+    pub seed: &'a RuleHole,
+    pub step: &'a RuleHole,
+}
+
+impl<'a> TransitiveClosure<'a> {
+    pub fn writers(&self) -> [&'a RuleHole; 2] {
+        [self.seed, self.step]
+    }
+}
+
+/// Propagation.v: positive_paths. Seed with the edge itself, not its
+/// transpose. Changing endpoint 1 extends right; changing 0 extends left
+/// along the reversed edge. The destination must be the changed column.
+pub fn transitive_closure(p: &Program, index: usize) -> Option<TransitiveClosure<'_>> {
+    let ctx = &p.context;
+    let stratum = ctx.strata.get(index)?;
+    let ([seed], [step]) = (&stratum.seeds[..], &stratum.steps[..]) else { return None };
+    if ctx.relations[step.head].declaration.arity() != 2 { return None; }
+    let shape = recognize(p, index)?;
+    if !shape.guards.is_empty() || shape.point != shape.to { return None; }
+
+    let inc = &p.storage.seminaive;
+    let init = &inc.strata.source.rules[inc.variants[seed.variant].rule];
+    let input = single(init)?;
+    if ctx.position(&input.relation)? != shape.edge { return None; }
+    let x = rust::variable(&input.args[0])?;
+    let y = rust::variable(&input.args[1])?;
+    if symbol_name(x) == symbol_name(y)
+        || direct(&init.head.args[0])? != x
+        || direct(&init.head.args[1])? != y
+    {
+        return None;
+    }
+    Some(TransitiveClosure { edge: shape.edge, seed, step })
 }

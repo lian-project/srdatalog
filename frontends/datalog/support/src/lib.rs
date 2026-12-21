@@ -108,17 +108,20 @@ pub fn filters(atom: &Atom) -> Vec<(usize, Expr)> {
         .collect()
 }
 
-/// Stable key-first permutation and key length for the currently bound names.
-/// Constants are keys; unbound variables and wildcards are payload columns.
-pub fn key_columns(atom: &Atom, bound: &BTreeSet<String>) -> (Vec<usize>, usize) {
-    let mut columns = vec![0; atom.args.len()];
+/// DL-Available: constants and previously bound variables, never wildcards.
+pub fn available(arg: &Expr, bound: &BTreeSet<String>) -> bool {
+    match rust::variable(arg) {
+        Some(id) => bound.contains(&symbol_name(id)),
+        None => !matches!(rust::unparen(arg), Expr::Infer(_)),
+    }
+}
+
+/// LookupDemand.split_columns: stable partition of column occurrences.
+/// The caller supplies the predicate; a grouping key need not be bound.
+pub fn partition_columns(columns: &mut [usize], roles: impl Iterator<Item = (usize, bool)>) -> usize {
     let mut key = 0;
     let mut payload = columns.len();
-    for (column, arg) in atom.args.iter().enumerate() {
-        let is_key = match rust::variable(arg) {
-            Some(id) => bound.contains(&symbol_name(id)),
-            None => !matches!(rust::unparen(arg), Expr::Infer(_)),
-        };
+    for (column, is_key) in roles {
         if is_key {
             columns[key] = column;
             key += 1;
@@ -127,9 +130,22 @@ pub fn key_columns(atom: &Atom, bound: &BTreeSet<String>) -> (Vec<usize>, usize)
             columns[payload] = column;
         }
     }
+    assert_eq!(key, payload);
     // Payload was filled from the back so one buffer suffices.
     columns[key..].reverse();
+    key
+}
+
+/// Partition declaration positions, evaluating each role exactly once.
+pub fn key_first(keys: impl ExactSizeIterator<Item = bool>) -> (Vec<usize>, usize) {
+    let mut columns = vec![0; keys.len()];
+    let key = partition_columns(&mut columns, keys.enumerate());
     (columns, key)
+}
+
+/// Stable key-first permutation and key length for the currently bound names.
+pub fn key_columns(atom: &Atom, bound: &BTreeSet<String>) -> (Vec<usize>, usize) {
+    key_first(atom.args.iter().map(|arg| available(arg, bound)))
 }
 
 #[cfg(test)]

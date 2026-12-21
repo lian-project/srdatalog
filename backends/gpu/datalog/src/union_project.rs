@@ -85,29 +85,17 @@ impl ToTokens for UnionProject {
     }
 }
 
-// The ordinary terminal remains the else arm and owns its original argument.
-struct Choice(Option<UnionProject>, TokenStream);
-impl Parse for Choice {
-    fn parse(s: ParseStream<'_>) -> syn::Result<Self> {
-        let marker = s.peek(Ident) && s.fork().parse::<Ident>()? == "union_project";
-        let plan = if marker {
-            s.parse::<Ident>()?;
-            let a; syn::parenthesized!(a in s);
-            let driver = a.parse()?; a.parse::<Token![,]>()?;
-            let lookup = a.parse()?; a.parse::<Token![,]>()?;
-            let witness_second = a.parse::<syn::LitBool>()?.value; a.parse::<Token![,]>()?;
-            let group_first = a.parse::<syn::LitBool>()?.value;
-            if !a.is_empty() { return Err(a.error("unexpected UnionProject operands")); }
-            s.parse::<Token![;]>()?;
-            Some(UnionProject { driver, lookup, witness_second, group_first })
-        } else { None };
-        Ok(Self(plan, s.parse()?))
+impl Parse for UnionProject {
+    fn parse(args: ParseStream<'_>) -> syn::Result<Self> {
+        let driver = args.parse()?;
+        args.parse::<Token![,]>()?;
+        let lookup = args.parse()?;
+        args.parse::<Token![,]>()?;
+        let witness_second = args.parse::<syn::LitBool>()?.value;
+        args.parse::<Token![,]>()?;
+        let group_first = args.parse::<syn::LitBool>()?.value;
+        Ok(Self { driver, lookup, witness_second, group_first })
     }
-}
-
-pub(crate) fn split(args: &TokenStream) -> syn::Result<(Option<UnionProject>, TokenStream)> {
-    let Choice(plan, ordinary) = syn::parse2(args.clone())?;
-    Ok((plan, ordinary))
 }
 
 pub(crate) fn plans(program: &Program, providers: &BTreeMap<String, Provider>) -> BTreeMap<usize, UnionProject> {

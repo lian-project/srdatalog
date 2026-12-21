@@ -700,6 +700,15 @@ sweep independently of the program or bypass the two-writer closure
 check. A changed expansion cannot inherit an unrelated price.
 See the [coupled offer tests](../planning/planners/cost/tests/partition.rs).
 
+A sweep finishes the full relation one key at a time in the logical
+model. For `R(k,x) :- R(k,y), E(y,x), !Stop(k,x)` the guard blocks
+entry into `x`, not a seed already at `x`. The current mask supports
+at most one positive guard and any number of negative ones. A
+`cycle_members` plan has a different contract: it can skip both writers
+of `T = E⁺` only when the sole external read is `T(v,v)`. Returning
+`T` as well rules it out, even when the recursive step is unchanged.
+See [closure semantics](formal/CONFORMANCE.md#when-can-a-different-algorithm-replace-a-whole-component).
+
 Supplying a value not supported by the
 owning compiler cannot add a runtime protocol. A new decision needs its
 own domain and a consumer: call `env.alternatives::<D, _>(&key, stock)?`
@@ -1261,6 +1270,209 @@ See the [executable def-use example](../planning/planners/datalog/tests/nested.r
 and [finite path and replay laws](formal/CONFORMANCE.md#11-symbolic-decision-binding).
 Neither branch labels nor declaration order specify a price.
 
+### Choosing which predicates stay recursive
+
+`unfold` is a registered **Source → Source** operation, not a new schedule
+keyword. It substitutes a predicate's definitions into callers **inside
+the same recursive component**. Its original rules still compute the final
+relation for outputs and downstream rules. This changes the sequence of
+rounds, so a query with `observe` is rejected. Nothing runs by default.
+
+In CodeQL SSA, `LiveEntry` needs `LiveExit` except at blocks with a first
+reference. `LiveExit` is just the predecessor image of `LiveEntry`.
+For phi placement, `InDefDF` is the dominance frontier of `DefBlock`, and
+`DefBlock` is the union of writes and phi definitions. This graph leaves
+only `LiveEntry` and `PhiKey` recursive in those two components:
+
+```text
+fn(tokens) {
+    src <- surface_if_let(tokens);
+    result <- unfold[LiveExit, InDefDF, DefBlock](src);
+    return result;
+}
+```
+
+Save the graph as `state.dl`. With the Datalog body in `ssa.dl`:
+
+```sh
+cargo run --locked -p cq-datalog-schedules --bin cq-compile -- \\
+  --source ssa.dl --graph state.dl --emit source --out reduced.dl
+```
+
+Plan `reduced.dl` as a **new source**. Regenerate rule positions, evidence
+that depends on recursion, and all plans; the original source hash cannot
+authorize replay. For a single graph returning Round or Rust, continue
+with `s <- stratify(result);` instead of `return result;`. For macro use,
+put `surface = [::cq_datalog::passes::surface_if_let, ::cq_datalog::passes::unfold(LiveExit, InDefDF, DefBlock)];`
+in `pipeline`. The list is ordered, not simultaneous: each equation sees
+the checked result of the previous one. Group consecutive calls to avoid
+repeated stage checks and macro serialization. Use separate calls when
+another pass or a choice belongs between them.
+The default-only `compile_round` interpreter does not load
+extension macros. Use the typed graph for offline compilation.
+
+Each invocation requires a recursive predicate with no direct self-call.
+The [checked fragment](formal/CONFORMANCE.md#views-observations-and-recursive-state)
+supports multiple definitions and repeated calls; independent choices can
+multiply the number of rules. Use distinct variables or `_` at each call.
+Definitions project distinct variables or closed values; a closed output
+cannot be a join key. Affected rules may use relational comparisons,
+including `where x == y`, and safe negation. They cannot use aggregates,
+opaque macros, Rust body clauses or explicit captures. A labelled consumer
+cannot split. Apply before view
+specialization and hoisting. This is an explicit alternative, not a claim
+that fewer recursive relations cost less.
+
+### Reusing a recursive projection
+
+In [DOOP](../applications/doop/srd/src/generated.rs), static dispatch,
+two virtual-dispatch cases and special dispatch each repeat a join:
+one rule produces a call-graph edge and another marks its callee reachable.
+The following compiler graph replaces those four reachability rules with
+one projection, equivalent to `r_reachable(m) :- r_callgraphedge(_,m);`.
+It keeps the main-method and class-initializer rules, the call graph,
+and the separate points-to results.
+
+```text
+fn(tokens) {
+    src <- surface_if_let(tokens);
+    result <- fold_projection[r_reachable, r_callgraphedge(c1)](src);
+    return result;
+}
+```
+
+`fold_projection` is an opt-in Source rewrite. The first name is the
+consumer; the second names the producer and its columns in output order.
+For `datalog!`, use `surface = [::cq_datalog::passes::surface_if_let, ::cq_datalog::passes::fold_projection(r_reachable, r_callgraphedge(c1))];`.
+As with `unfold`, plan the result as a **new source**. The replacement
+rule is unlabelled; the removed labels no longer select a rule.
+
+Both relations must be in the same recursive component. **The entire
+projected union** must equal the union of rules being replaced. The
+compiler checks containment both ways, respecting predicates, joins and
+head positions. Atom order and redundant reads do not matter. Each `_`
+is independent. Heads must be direct variable copies. An edge source
+not covered by the removed reachability rules makes this choice invalid.
+Run before specialization and hoisting, without a round observer.
+Reusing a relation can add a round; compare complete plans rather than
+assuming fewer joins will run faster.
+
+### Discovering recursive projections
+
+To discover both sides of a reuse, give only a name for the decisions:
+
+```text
+fn(tokens) {
+    src <- surface_if_let(tokens);
+    result <- views::projections[dispatch](src);
+    return result;
+}
+```
+
+For each eligible consumer, choose `inline` (keep its rules) or a producer
+and its columns. A producer must have a complete match, not just one matching
+join. For example, the DOOP source above has a callee projection. To limit
+discovery to that producer, use `views::projections[dispatch, r_callgraphedge]`.
+Save the graph as `dispatch.dl` and replay the choice:
+
+```sh
+cargo run --locked -p cq-datalog-schedules --bin cq-compile -- \
+  --source doop.dl --graph dispatch.dl --emit source \
+  --bind 'dispatch.r_reachable=r_callgraphedge(c1)' --out folded.dl
+```
+
+`--emit source` requires an exact binding for each active choice. In Rust,
+use `Library::search` with `select` to rank complete candidates or `replay`
+to apply a receipt. A producer with no eligible consumers gives one unchanged
+source with no bindings. Automatic discovery skips incomplete or unsupported
+producers; naming an unknown, nonrecursive or unsupported producer is an
+error. An unsupported rule may stay in a consumer. Neither mode allows a
+round observer. The default policy is unchanged.
+
+A consumer may itself be a producer. For example, `A` can read `B` while
+`B` reads `C`, provided `C` does not read `A` or `B` **through these new
+choices**. Ordinary recursive rules may still read all three. Otherwise
+the choices could replace every copy of a seed by reads of empty relations.
+The compiler visits consumers in declaration order and omits alternatives
+that would close a cycle. A site still requires `inline` when that is its
+only remaining option.
+
+The operation considers the same fragment as `fold_projection`, including
+reordered and repeated columns. A prefix is discarded when some producer
+rule has no matching consumer head with that prefix. The set of column maps
+can still be exponential in the output arity. Discovery checks existence
+per pair, then generates mappings one prefix at a time. It first checks
+each output position separately, then finds one mapping that works for
+the entire head. When checking existence it tries just one of two
+compatible columns bound to the same variable in every producer rule.
+Both names remain available to select and price. Replay follows the
+requested label without enumerating its siblings' completions. The plan
+limit counts complete alternatives, **not** homomorphism attempts
+or time spent proving that a pair has no mapping. Exceeding it fails
+rather than publishing a partial minimum. Use `fold_projection` for a
+known map. Each decision refers to the original rules of that operation.
+
+### Sharing a join across rules
+
+If no existing relation has the needed columns, the compiler can introduce
+one. This graph returns a new query, not a storage hint:
+
+```text
+fn(tokens) {
+    src <- surface_if_let(tokens);
+    result <- views::factor[joins](src);
+    return result;
+}
+```
+
+`views::factor` finds repeated contiguous sequences of at least two
+positive reads in distinct rules, in written order up to variable renaming.
+A sequence can be inside a body or the whole body. It keeps the union
+of variables each caller uses in its head or outside the sequence. In
+DOOP the four reads starting at `VirtualDispatch_MultiHead_0` feed three
+rules. The helper needs the invocation, heap, target method and `this`
+parameter, but not the intermediate base, name or descriptor.
+
+Choose `inline`, `materialize`, or a list of occurrences per sequence.
+For example, to share only the call-graph and reachability rules:
+
+```sh
+--bind 'joins.VirtualDispatch_MultiHead_0@0..4=materialize(VirtualDispatch_MultiHead_1@0..4,VirtualDispatch_MultiHead_2@0..4)'
+```
+
+That pair needs only invocation and target method. The decision key uses
+the first available occurrence, **even if that rule stays inline**.
+Each occurrence names a rule label (or zero-based rule number) and a
+zero-based, half-open body range. List occurrences in source order,
+without spaces. `materialize` alone takes all available disjoint
+occurrences leftmost first. If that would retain no columns, it reserves
+the first live occurrence before taking the rest. Use the short spelling
+for that set; spelling it twice would duplicate a candidate.
+
+Search considers each disjoint subset spanning at least two rules with
+at least one live column. It generates labels incrementally, not a table
+of subsets. With $n$ disjoint live calls in distinct rules there are
+$2^n-n$ choices including `inline`. Pin sites or use `--max-plans`.
+Previously selected ranges exclude overlapping occurrences in later
+groups. Replay supplies only active keys. For a single operation, use
+`views::factor_bindings(&syn::parse_quote!(joins), source, edits)` to
+complete a few manual bindings with `inline` for all other reached sites.
+It rejects inactive edits. Recompute this map when changing a subset:
+leaving one caller inline can expose another join inside its body.
+Discovery does not permute joins or select multiple copies of one
+definition. Affected rules must be positive
+variable patterns with direct variable heads, without captures or grouping.
+Run before specialization and hoisting. An observed program is left alone.
+
+To rank alternatives, replace `views::projections[reuse]` in
+[the program graph](#planning-a-rewritten-program) with `views::factor[joins]`.
+For `Paths`, `--bind 'joins.Step@0..2=materialize'` factors `Step` and
+`Extend`. Use `--emit program`: the private relation belongs to the
+selected query. Its definition can be recursive through the original
+relations. The compiler recomputes strata and delta rules. Final sets
+are preserved; an additional round or a large intermediate can cost more
+than repeating the join. No factor is installed by default.
+
 ### Scheduling MiniLinq inside a rule
 
 For DDisasm, a policy for the version of `L1003` driven by new definitions
@@ -1714,6 +1926,66 @@ selection. Supply eligibility, price, emission and input/output identities.
 [The cursor example](../planning/planners/cost/tests/support/provider.rs)
 prices two join orders for a private instruction set. Changing its price
 changes the winner; replay reconstructs the saved bytes without repricing.
+
+### Planning a rewritten program
+
+`--emit pipeline` is for the original query. If a graph rewrites its rules,
+use `--emit program` instead. For example, save this graph as `reuse.dl`:
+
+```text
+fn(tokens) {
+    src <- surface_if_let(tokens);
+    chosen <- views::projections[reuse](src);
+    s <- stratify(chosen);
+    v <- specialize(s);
+    i <- seminaive[driver(delta_first);](v);
+    l <- storage(i);
+    r <- fork(l);
+    return r;
+}
+```
+
+With the same `Edge` input and evidence as above, try these rules:
+
+```datalog
+struct Paths;
+relation Edge(x:i32,y:i32) = (edges);
+relation Reach(x:i32,y:i32);
+relation Path(x:i32,y:i32);
+output Reach;
+Seed: Reach(*x,*y) :- Edge(x,y);
+Step: Reach(*x,*z) :- Reach(x,y), Edge(y,z);
+Extend: Path(*x,*z) :- Reach(x,y), Edge(y,z);
+More: Reach(*x,*z) :- Path(x,y), Edge(y,z);
+```
+
+Insert `declared_evidence` before `output` in `paths.dl`. The search
+compares keeping `Step` with reading `Path` instead, crossed with the
+two `Seed` delivery choices in `strategy.dl` above:
+
+```sh
+cq-compile --source paths.dl --graph reuse.dl --compiler-hash "$HASH" \
+  --emit program --schedule strategy.dl --max-plans 4 \
+  --out body.rs > choice.json
+cq-compile --source paths.dl --graph reuse.dl --compiler-hash "$HASH" \
+  --emit program --schedule strategy.dl --replay-selection choice.json \
+  --out replay.rs
+```
+
+Paste the **entire** `body.rs` inside `cq_datalog::datalog! { ... }`.
+It contains the pipeline and its selected query, without numerical evidence.
+Do not append the original query. To require reuse during search, add
+`--bind 'reuse.Reach=Path(x,y)'`. A strategy referring to the removed
+`Step` label cannot apply to this branch.
+
+[MacroPlanner::plan_with_input](../planning/planners/cost/src/selection.rs)
+keeps the winning recording. The receipt identifies the selected source
+and its checked recording via `input_hash`, and the pipeline alone via
+`pipeline_hash`. The source is serialized from the selected rules after
+erasing certified views and invariant helpers; the pipeline reconstructs
+those choices. The graph must preserve the query interface and evidence.
+As for direct graph execution, the rewrite provider must justify semantic
+equivalence. The receipt is not a proof of that obligation.
 
 ### Parallel and GPU graph results
 

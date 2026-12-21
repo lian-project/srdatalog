@@ -43,7 +43,6 @@ pub(crate) struct RoundShared {
 }
 impl RoundShared {
     pub(crate) fn holes(&self) -> impl Iterator<Item=usize> + '_ { self.sinks.iter().map(|b| b.hole) }
-    pub(crate) fn cut(&self) -> usize { self.prefix.len() }
 }
 pub(crate) type Phases = BTreeMap<(usize, &'static str, usize), Vec<RoundShared>>;
 
@@ -118,96 +117,76 @@ fn body(program: &Program, component: usize, rule: &RuleHole, symbols: &Symbols)
     Some(Body {hole:rule.hole,owner:rule.head,atoms,head,delta,serial_growing_range})
 }
 
+fn same_prefix(a: &Body, b: &Body, depth: usize) -> bool {
+    a.delta == b.delta && a.atoms.get(..depth).is_some_and(|prefix| b.atoms.starts_with(prefix))
+}
+
 /// Formal rule DL-RoundShared: all arms are in a single publication epoch;
 /// exact structural equality of alpha-numbered reads proves shared witnesses.
 /// Suffixes/projectors retain separate multiplicities and admission owners.
-fn checked_group(representative: &Body, depth: usize, branches: &[&Body]) -> Option<RoundShared> {
+fn checked_group<'a>(representative: &Body, depth: usize, branches: impl IntoIterator<Item = &'a Body>) -> Option<RoundShared> {
     let prefix = representative.atoms.get(..depth)?;
-    if depth < 2 || branches.len() < 2 || branches.iter().any(|b| b.delta != representative.delta || b.atoms.get(..depth) != Some(prefix)) { return None; }
+    if depth < 2 { return None; }
     let bound = prefix.iter().flat_map(|a| &a.vars).copied().collect::<BTreeSet<_>>();
     let mut live = BTreeSet::new();
     let mut sinks = Vec::new();
     for b in branches {
+        if !same_prefix(representative, b, depth) { return None; }
         let suffix = &b.atoms[depth..];
         live.extend(b.head.iter().chain(suffix.iter().flat_map(|a| &a.vars)).filter(|v| bound.contains(v)).copied());
         sinks.push(Sink { hole:b.hole,owner:b.owner,suffix:suffix.to_vec(),head:b.head.clone() });
     }
+    if sinks.len() < 2 { return None; }
     Some(RoundShared {prefix:prefix.to_vec(),live:live.into_iter().collect(),sinks})
 }
 
-pub(crate) fn plan(program: &Program, excluded: &BTreeSet<usize>, symbols: &Symbols) -> Phases {
-    let mut phases = Phases::new();
-    for (s,(stratum,schedule)) in program.context.strata.iter().zip(&program.schedule.strata).enumerate() {
-        for (phase,rules) in [(round::schedule::SEED,&stratum.seeds),(round::schedule::STEP,&stratum.steps)] {
-            for (point,epoch) in crate::bindings::epochs(stratum,schedule,phase).into_iter().enumerate() {
-                let bodies: Vec<_> = epoch.rules.iter().map(|&i| &rules[i]).filter(|r| !excluded.contains(&r.hole))
-                    .filter_map(|r| body(program,s,r,symbols)).filter(|b| !b.serial_growing_range).collect();
-                let mut used = BTreeSet::new();
-                // Deepest common node first. Equality is checked on the whole path,
-                // not on hashes, relation spelling, head arity or an observed count.
-                for depth in (2..=bodies.iter().map(|b| b.atoms.len()).max().unwrap_or(0)).rev() {
-                    for first in &bodies {
-                        if used.contains(&first.hole) || first.atoms.len() < depth { continue; }
-                        let branches = bodies.iter().filter(|b| !used.contains(&b.hole) && b.delta == first.delta && b.atoms.get(..depth) == first.atoms.get(..depth)).collect::<Vec<_>>();
-                        if let Some(group) = checked_group(first,depth,&branches) {
-                            used.extend(group.holes());
-                            phases.entry((s,phase,point)).or_default().push(group);
-                        }
+// Selection needs only the group identities. Replay below reconstructs
+// the live projection, sinks and owners from the checked physical reads.
+type Groups = BTreeMap<usize, (usize, usize)>;
+
+pub(crate) fn plan(program: &Program, excluded: &BTreeSet<usize>, symbols: &Symbols) -> Groups {
+    let mut groups = Groups::new();
+    for ((s, _, _), rules, indices) in crate::bindings::rule_epochs(program) {
+        let bodies: Vec<_> = indices.into_iter().map(|i| &rules[i]).filter(|r| !excluded.contains(&r.hole))
+            .filter_map(|r| body(program, s, r, symbols)).filter(|b| !b.serial_growing_range).collect();
+        // Deepest common node first, then earliest unused member in schedule order.
+        for depth in (2..=bodies.iter().map(|b| b.atoms.len()).max().unwrap_or(0)).rev() {
+            for (i, first) in bodies.iter().enumerate() {
+                if groups.contains_key(&first.hole) || first.atoms.len() < depth { continue; }
+                let mut matched = false;
+                for other in &bodies[i + 1..] {
+                    if !groups.contains_key(&other.hole) && same_prefix(first, other, depth) {
+                        groups.insert(other.hole, (first.hole, depth));
+                        matched = true;
                     }
                 }
+                if matched { groups.insert(first.hole, (first.hole, depth)); }
             }
         }
     }
-    phases
+    groups
 }
 
-/// Terminal binding packet: the leader is the first member in the epoch's
-/// checked schedule, not a rule selector. The independent checker reconstructs
-/// all reads and sinks; a forged reference cannot introduce a new producer.
-pub(crate) fn unpack(tokens: &proc_macro2::TokenStream) -> syn::Result<(Option<(usize,usize)>,proc_macro2::TokenStream)> {
-    use syn::parse::Parser;
-    if !matches!(tokens.clone().into_iter().next(), Some(proc_macro2::TokenTree::Ident(i)) if i == "round_shared") {
-        return Ok((None,tokens.clone()));
-    }
-    (|input: syn::parse::ParseStream<'_>| {
-        input.parse::<Ident>()?;
-        let args;
-        syn::parenthesized!(args in input);
-        let leader = args.parse::<syn::LitInt>()?.base10_parse()?;
-        args.parse::<syn::Token![,]>()?;
-        let depth = args.parse::<syn::LitInt>()?.base10_parse()?;
-        if !args.is_empty() { return Err(args.error("unexpected RoundShared fields")); }
-        input.parse::<syn::Token![;]>()?;
-        Ok((Some((leader,depth)),input.parse()?))
-    }).parse2(tokens.clone())
-}
-
-pub(crate) fn check(program: &Program) -> syn::Result<Phases> {
-    let mut marked = BTreeMap::new();
-    for (i,h) in program.holes.iter().enumerate() {
-        if let Some(pass) = h.pipeline.passes.last() && let (Some(tag),_) = unpack(&pass.arguments)? { marked.insert(i,tag); }
-    }
+pub(crate) fn check(program: &Program, mut marked: Groups) -> syn::Result<Phases> {
     let mut phases = Phases::new();
     if marked.is_empty() { return Ok(phases); }
     let symbols = Symbols::from_program(&program.storage)?;
-    for (s,(stratum,schedule)) in program.context.strata.iter().zip(&program.schedule.strata).enumerate() {
-        for (phase,rules) in [(round::schedule::SEED,&stratum.seeds),(round::schedule::STEP,&stratum.steps)] {
-            for (point,epoch) in crate::bindings::epochs(stratum,schedule,phase).into_iter().enumerate() {
-                let mut groups = BTreeMap::<_,Vec<Body>>::new();
-                for i in epoch.rules {
-                    let rule = &rules[i];
-                    if let Some(tag) = marked.remove(&rule.hole) {
-                        let branch = body(program,s,rule,&symbols).ok_or_else(||syn::Error::new_spanned(rule,"ineligible RoundShared branch"))?;
-                        groups.entry(tag).or_default().push(branch);
-                    }
-                }
-                for ((leader,depth),branches) in groups {
-                    let first = &branches[0];
-                    let group = checked_group(first,depth,&branches.iter().collect::<Vec<_>>())
-                        .filter(|_| first.hole == leader).ok_or_else(||syn::Error::new_spanned(&program.holes[first.hole],"RoundShared prefix, epoch, or leader mismatch"))?;
-                    phases.entry((s,phase,point)).or_default().push(group);
-                }
+    for (epoch, rules, indices) in crate::bindings::rule_epochs(program) {
+        let mut groups = BTreeMap::<_, Vec<Body>>::new();
+        for i in indices {
+            let rule = &rules[i];
+            if let Some(tag) = marked.remove(&rule.hole) {
+                let branch = body(program, epoch.0, rule, &symbols)
+                    .ok_or_else(|| syn::Error::new_spanned(rule, "ineligible RoundShared branch"))?;
+                groups.entry(tag).or_default().push(branch);
             }
+        }
+        for ((leader, depth), branches) in groups {
+            let first = &branches[0];
+            let group = checked_group(first, depth, &branches)
+                .filter(|_| first.hole == leader)
+                .ok_or_else(|| syn::Error::new_spanned(&program.holes[first.hole], "RoundShared prefix, epoch, or leader mismatch"))?;
+            phases.entry(epoch).or_default().push(group);
         }
     }
     if !marked.is_empty() { return Err(syn::Error::new_spanned(program,"RoundShared member is not a scheduled rule")); }
@@ -254,19 +233,19 @@ mod tests {
         b.owner = 9;
         b.atoms.push(atom("y",1,&[2,3]));
         b.head = vec![0,3];
-        let g = checked_group(&a,2,&[&a,&b]).unwrap();
+        let g = checked_group(&a,2,[&a,&b]).unwrap();
         assert_eq!(g.live,[0,2]); // root join key is dead after the cut
         assert_eq!(g.sinks[0].suffix.len(),0);
         assert_eq!(g.sinks[1].suffix.len(),1);
         assert_eq!((g.sinks[0].owner,g.sinks[1].owner),(4,9));
-        assert!(checked_group(&a,3,&[&a,&b]).is_none());
+        assert!(checked_group(&a,3,[&a,&b]).is_none());
         b.delta.as_mut().unwrap().0 = 1;
-        assert!(checked_group(&a,2,&[&a,&b]).is_none());
+        assert!(checked_group(&a,2,[&a,&b]).is_none());
         b.delta = a.delta.clone();
         b.atoms[1].host = syn::parse_quote!(other_layout);
-        assert!(checked_group(&a,2,&[&a,&b]).is_none());
+        assert!(checked_group(&a,2,[&a,&b]).is_none());
         b.atoms[1].host = a.atoms[1].host.clone();
         b.atoms[1].vars[0] = 0;
-        assert!(checked_group(&a,2,&[&a,&b]).is_none());
+        assert!(checked_group(&a,2,[&a,&b]).is_none());
     }
 }

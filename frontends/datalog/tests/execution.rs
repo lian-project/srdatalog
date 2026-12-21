@@ -366,6 +366,23 @@ fn native_negation_handles_projection_repetition_and_empty_keys() {
 }
 
 #[test]
+fn negation_uses_owned_scalar_and_generator_keys() {
+    let (inferred, typed, generated) = cq_datalog::datalog! {
+        struct OwnedKeys;
+        relation D(x:i32) = ([(1,), (2,), (3,)]);
+        relation N(x:i32) = ([(2,)]);
+        relation A(x:i32); relation B(x:i32); relation C(x:i32);
+        output A, B, C;
+        A(*x) :- D(x), let y = *x, !N(y);
+        B(*x) :- D(x), let y:i32 = *x, !N(y);
+        C(y) :- D(x), for y in [*x], !N(y);
+    };
+    for rows in [inferred.collect::<BTreeSet<_>>(), typed.collect(), generated.collect()] {
+        assert_eq!(rows, BTreeSet::from([(1,), (3,)]));
+    }
+}
+
+#[test]
 fn recursive_negation_reads_completed_lower_strata() {
     let edges = [(1, 2), (2, 3), (3, 4), (2, 5), (5, 6)];
     let blocked = [(3,)];

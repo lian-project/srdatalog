@@ -69,6 +69,76 @@ impl<'a, T: 'a, E: 'a> Search<'a, T, E> {
         Self(Box::new(move |_, path, emit| emit(path, value)))
     }
 
+    /// One finite parameter, represented by a prefix tree instead of a list.
+    /// `Break(value)` completes the current label. `Continue(children)` adds
+    /// distinct nonempty suffixes; only a terminal may prefix a sibling.
+    /// An empty list prunes a dead prefix.
+    /// As for `bind`, expansion must be deterministic and finite. Only the
+    /// completed label is observable, not how the provider splits it.
+    pub fn trie<S: 'a>(
+        name: String,
+        root: S,
+        expand: impl Fn(S) -> ControlFlow<T, Vec<(String, S)>> + 'a,
+    ) -> Self {
+        Self(Box::new(move |request, path, emit| {
+            if name.is_empty() || path.contains_key(&name) {
+                return Err(Error::Binding(format!(
+                    "empty or duplicate choice site `{name}`"
+                )));
+            }
+            let pin = match request {
+                Request::Replay(receipt) => Some(
+                    receipt
+                        .get(&name)
+                        .ok_or_else(|| Error::Binding(format!("missing choice `{name}`")))?,
+                ),
+                Request::Explore(pins) => pins.get(&name),
+            };
+            // DFS: a sibling retains only its suffix and the length to
+            // restore. Never expand an unrequested subtree on exact replay.
+            let mut stack = vec![(0, String::new(), root, false)];
+            let mut label = String::new();
+            while let Some((len, suffix, node, terminal)) = stack.pop() {
+                label.truncate(len);
+                label.push_str(&suffix);
+                if pin.is_some_and(|p| !p.starts_with(&label)) {
+                    continue;
+                }
+                match expand(node) {
+                    Break(value) => {
+                        if label.is_empty() {
+                            return Err(Error::Binding(format!("empty label at `{name}`")));
+                        }
+                        if pin.is_some_and(|p| *p != label) {
+                            continue;
+                        }
+                        path.insert(name.clone(), label);
+                        let flow = emit(path, Ok(value))?;
+                        label = path.remove(&name).unwrap();
+                        if flow.is_break() {
+                            return Ok(Break(()));
+                        }
+                    }
+                    Continue(mut children) => {
+                        children.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+                        let mark = stack.len();
+                        for (s, n) in children.into_iter().rev() {
+                            let next = stack.get(mark..).and_then(|xs| xs.last());
+                            if terminal || s.is_empty() || next.is_some_and(|t| t.1 == s) {
+                                return Err(Error::Binding(format!(
+                                    "ambiguous label prefixes at `{name}`"
+                                )));
+                            }
+                            let leaf = next.is_some_and(|t| t.1.starts_with(&s));
+                            stack.push((label.len(), s, n, leaf));
+                        }
+                    }
+                }
+            }
+            Ok(Continue(()))
+        }))
+    }
+
     /// Prepare a local resource once when reached. Return [`Scope::run`] on
     /// a search borrowing it, or on a `lift` or `invalid` if setup failed.
     /// Choices use the enclosing receipt and budget. Only the search itself

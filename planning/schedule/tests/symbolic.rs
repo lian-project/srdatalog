@@ -38,6 +38,63 @@ fn scans() -> Expr<bool> {
 }
 
 #[test]
+fn lazy_parameter_visits_only_matching_prefixes_and_respects_the_global_limit() {
+    use cq_schedule::policy::{self, Mode, PlanError};
+    use std::ops::ControlFlow::*;
+    let visits = Cell::new(0);
+    let tree = || {
+        Search::<u32, &str>::trie("path".into(), (0, 0), |(depth, n)| {
+            visits.set(visits.get() + 1);
+            if depth == 24 {
+                Break(n)
+            } else {
+                Continue(vec![
+                    ("a".into(), (depth + 1, n * 2)),
+                    ("b".into(), (depth + 1, n * 2 + 1)),
+                ])
+            }
+        })
+    };
+    let last = bindings(&[("path", &"b".repeat(24))]);
+    assert_eq!(tree().replay(&last), Ok((1 << 24) - 1));
+    assert_eq!(visits.get(), 25);
+    visits.set(0);
+    let result = policy::plan(
+        tree().constrain(Bindings::new()),
+        Mode::Search { limit: 2 },
+        |_| Ok(true),
+        |n| Ok(*n),
+        |_| -> Result<(), _> { panic!("published a partial minimum") },
+    );
+    assert!(matches!(result, Err(PlanError::Limit(2))));
+    assert!(visits.get() < 32);
+    for bad in ["a", &"b".repeat(25), "c"] {
+        assert!(tree().replay(&bindings(&[("path", bad)])).is_err());
+    }
+}
+
+#[test]
+fn lazy_labels_can_prefix_another_label_but_not_duplicate_it() {
+    use std::ops::ControlFlow::*;
+    let make = |nested| {
+        Search::<_, &str>::trie("name".into(), 0, move |n| match n {
+            0 => Continue(vec![("inline(".into(), 1), ("inline".into(), 2)]),
+            1 => Continue(vec![("x)".into(), 3)]),
+            2 if nested => Continue(vec![("(x)".into(), 4)]),
+            _ => Break(n),
+        })
+    };
+    let pin = bindings(&[("name", "inline(x)")]);
+    assert_eq!(make(false).replay(&pin), Ok(3));
+    assert_eq!(make(false).replay(&bindings(&[("name", "inline")])), Ok(2));
+    assert!(matches!(make(true).replay(&pin), Err(Error::Binding(_))));
+    assert!(matches!(
+        make(false).bind(|_| make(false)).replay(&pin),
+        Err(Error::Binding(_))
+    ));
+}
+
+#[test]
 fn conditional_product_and_nonprefix_pins() {
     let p = layout()
         .pair(scans())

@@ -17,7 +17,7 @@
 //! filtered layout (`view: Some(ViewLayout { base: None })`, DL-FilterView)
 //! maintained with its base, and no canonical layout. A zero-column view gets
 //! no layout at all: its occurrences are guard reads (DL-ViewGuard).
-use cq_datalog_support::{columns, ensure, equalities, filters};
+use cq_datalog_support::{columns, ensure, equalities, filters, partition_columns};
 use cq_lang_datalog_seminaive as seminaive;
 use cq_lang_datalog_storage::{
     BodyItem, Demand, Hasher, Layout, Negative, Policy, Program, Provider, Providers, Read,
@@ -209,6 +209,64 @@ struct Occurrence<'a> {
     delta: bool,
     binding: Binding,
 }
+/// LookupDemand.refine: freeze each leading set, then split the residual
+/// columns. By nesting, the last set alone describes all frozen columns.
+/// Read from the original order, so no intermediate layout is needed.
+fn demand_order(own: &[usize], chain: &[&[usize]]) -> Vec<usize> {
+    let Some((&last, earlier)) = chain.split_last() else { return own.to_vec() };
+    let mut order = Vec::with_capacity(own.len());
+    let mut frozen: &[usize] = &[];
+    for &demand in earlier {
+        // Only the last split needs to materialize its payload.
+        order.extend(own.iter().copied().filter(|col| {
+            demand.binary_search(col).is_ok() && frozen.binary_search(col).is_err()
+        }));
+        frozen = demand;
+    }
+    order.resize(own.len(), 0);
+    let rest = own.iter().copied().filter(|col| frozen.binary_search(col).is_err());
+    partition_columns(
+        &mut order[frozen.len()..],
+        rest.map(|col| (col, last.binary_search(&col).is_ok())),
+    );
+    order
+}
+
+#[test]
+fn nested_column_orders() {
+    use std::fmt::Write;
+    let path = std::env::var_os("CQ_ROCQ_COLUMNS");
+    let mut proof = String::new();
+    if path.is_some() {
+        proof.push_str("From Calculus Require Import LookupDemand.\nFrom Stdlib Require Import List.\nImport ListNotations.\n");
+    }
+    // First demand containing each column (3 = never). Allow missing
+    // bands, including empty demands before normalization and repeated keys.
+    for n in 0..=4 {
+        let own: Vec<_> = (0..n).rev().collect();
+        for code in 0..4usize.pow(n as u32) {
+            let rank = |i: usize| (code >> (2 * i)) & 3;
+            let keys: Vec<Vec<_>> = (0..3)
+                .map(|level| (0..n).filter(|&i| rank(i) <= level).collect())
+                .filter(|key: &Vec<_>| !key.is_empty())
+                .collect();
+            let chain: Vec<_> = keys.iter().map(Vec::as_slice).collect();
+            let order = demand_order(&own, &chain);
+            let mut expected = own.clone();
+            expected.sort_by_key(|&i| rank(i));
+            assert_eq!(order, expected);
+            assert!(leads(&order, &chain));
+            if path.is_some() {
+                let example = format!("refine {keys:?} {own:?} = {order:?}").replace(',', ";");
+                writeln!(proof, "Example columns_{n}_{code} : {example}. Proof. reflexivity. Qed.").unwrap();
+            }
+        }
+    }
+    if let Some(path) = path {
+        std::fs::write(path, proof).unwrap();
+    }
+}
+
 /// Formal rule DL-DemandLayout: bind every positive occurrence. A read
 /// first takes its written-order layout: the columns available at its
 /// position (DL-Available) first, then the payload, both in declaration order;
@@ -258,14 +316,16 @@ fn bind<'a>(
             let (columns, key, factored) = read_columns(variant, position, atom, bound);
             let binding = if source.strata.source.guard(&atom.relation) {
                 Binding::Guard
-            } else if delta && position == 0 && key == 0 && !factored && leads(&columns, &chain) {
-                Binding::Direct
             } else if leads(&columns, &chain) {
-                orders
-                    .entry((delta, symbol_name(&atom.relation)))
-                    .or_default()
-                    .push(columns.clone());
-                Binding::Layout { columns, key }
+                if delta && position == 0 && key == 0 && !factored {
+                    Binding::Direct
+                } else {
+                    orders
+                        .entry((delta, symbol_name(&atom.relation)))
+                        .or_default()
+                        .push(columns.clone());
+                    Binding::Layout { columns, key }
+                }
             } else {
                 // Seminaive already checked the split. Even an identity
                 // J ++ P permutation must not be rebound to another order.
@@ -304,16 +364,7 @@ fn bind<'a>(
         let order = match kept.iter().find(|order| !repeated && leads(order, &chain)) {
             Some(order) => order.clone(),
             None => {
-                let mut order: Vec<usize> = Vec::with_capacity(own.len());
-                for column in chain
-                    .iter()
-                    .flat_map(|demand| own.iter().filter(|column| demand.binary_search(column).is_ok()))
-                    .chain(own)
-                {
-                    if !order.contains(column) {
-                        order.push(*column);
-                    }
-                }
+                let order = demand_order(own, &chain);
                 kept.push(order.clone());
                 order
             }

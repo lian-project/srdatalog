@@ -71,7 +71,7 @@ heads may be computed. Rust steps require only their free-variable binders,
 using the whole lexical environment when free-variable analysis is opaque.
 \paragraph{Contract.} Declared names, arities, types and outputs are consistent;
 head and negative variables are safely bound; negative variables must occur
-in an earlier positive atom, not only a scalar \code{let} or generator.
+in an earlier positive atom, scalar \code{let} or generator.
 A bare head variable is a relational projection and must be bound. A Rust head
 term is opaque: every rule variable among its free names (body bindings,
 including branch-local and negated ones) must be bound, and its remaining free
@@ -653,6 +653,15 @@ on the final holes, not equality of the initial and final plans.
  d\in\mathrm{lookups}(\mathrm{plan}(H))}
  {d\in P.\mathrm{storage}.\mathrm{demands}}
 \end{mathpar}
+For a column set $K$, let $S_K(c)$ be the stable subsequence of $c$ in $K$.
+The common partition is $S_K(c)\mathbin{+\!\!+}S_{\bar K}(c)$.
+An ordinary read starts with the available columns as $K$. Nested demands
+refine only the remaining suffix at each split. In contrast, a factored
+delta root requires $K=J$, the columns needed before restoring the payload:
+its physical lookup length is zero. The scan must already have this order
+when direct, and otherwise requires the unkeyed delta layout in that order.
+A conflicting lookup demand is rejected, not used to reorder the root.
+
 The Plan-Prefix order depends only on variable sets and clause positions,
 never on argument positions or host declarations, so binding the demands is
 a fixed point; the one exception, normalization keeping the first copy of a
@@ -1237,6 +1246,151 @@ syntax. This is an expansion check, not a Source parser side effect.
 \end{mathpar}
 Refinement is conditional on the ordinary opaque-Rust premises.
 
+\subsection{Recursive unfolding: Source to Source}
+Fix a positive component with lower inputs frozen. Write its equations as
+$X\supseteq B(X,Y)$ and $Y\supseteq A(X)$, including seeds, where $Y$
+is one predicate without a direct self-edge and $X$ contains all other
+component predicates. Both operators are monotone in changing facts.
+Let $U_Y$ independently replace each positive call to $Y$ in $B$ by
+the disjunction of its definitions with arguments substituted and all
+other variables fresh. Distribute conjunction over disjunction. Keep
+$A$ and all other components unchanged. Only final sets may be observed.
+\begin{mathpar}
+\Rule{DL-Unfold}{\mathrm{WF}_{\mathrm{Source}}(s)\quad
+ Y\notin\mathrm{deps}(A)\quad t=U_Y(s)\quad
+ \mathrm{WF}_{\mathrm{Source}}(t)}
+ { (X^*,Y^*)=(\mu X.\,B(X,A(X)), A(X^*)) }
+\end{mathpar}
+An original closed pair projects to a reduced closed state by monotonicity
+of $B$; each reduced closed state extends by $A$. Leastness in both
+directions gives the equation, not equality of iteration traces.
+The implementation rejects observed rounds, prior views and invariant
+decisions. It uses relational clauses, distinct projected variables or
+closed outputs, distinct variable or wildcard arguments and capture-free
+substitution. A closed output may be discarded or passed directly to
+the head, not used to bind a join. A labelled rule may not split.
+For one call, pair producer head terms with actual arguments. A projected
+variable maps to the corresponding named actual, if any. Every other
+producer variable, including a projection paired with a wildcard, maps
+injectively to names fresh for the entire caller. Substitution commutes
+with conjunction, frozen negation and relational tests. In the forward
+direction extend a caller valuation by the producer's local witnesses.
+In the reverse direction restrict along the substitution and restore
+forwarded constants to their actuals. The continuation cannot read these
+actuals except by direct projection. See \code{Substitution.unfold_rule}.
+An ordered list denotes sequential composition, not simultaneous elimination:
+each intermediate source must be well formed and determines the next SCCs.
+Recompute strata and all subsequent decisions on the resulting source.
+
+\subsection{Folding a projection: Source to Source}
+Fix a positive recursive component with lower inputs frozen. Let $P$ be
+the union of \emph{all} clauses producing relation $V$, $M$ a subset of
+the clauses producing a different relation $C$, and $D$ the remaining
+clauses for $C$. Write $s$ for the whole component state. Let $\pi$ select
+an ordered list of columns, possibly repeated. Replace $M$ by one rule
+reading $\pi(s_V)$, keeping every other equation. For final set observations:
+\begin{mathpar}
+\Rule{DL-FoldProjection}{\forall s.\ M(s)=\pi(P(s))\quad
+ V,C\text{ in one component}\quad \mathrm{WF}(t)}
+ {\mu s.\,(P(s),D(s)\cup M(s),\ldots)
+  =\mu s.\,(P(s),D(s)\cup\pi(s_V),\ldots)}
+\end{mathpar}
+At a fixed point of either system $s_V=P(s)$, so the fixed points
+coincide. This equality need not hold at an arbitrary pre-fixed point.
+Each new dependency replaces a path through the producer, and each
+removed dependency is still reachable through that producer. The changed
+rules contain only positive reads; the component boundary is unchanged.
+Projection distributes over union. Use mutual containment of the two
+positive unions. Unmatched consumer clauses stay in $D$; an uncovered
+producer clause could introduce an unjustified source of facts.
+
+For a finite family of distinct consumers $C_i\ne V$, choose at most
+one map $\pi_i$ per consumer. Check $M_i(s)=\pi_i(P(s))$ independently
+on the original clauses. The same equation $s_V=P(s)$ gives all these
+equalities simultaneously, even when $P$ reads the $C_i$. This does not
+license replacing the producer equation itself. With two equations
+$A=S,B=S$, replacing both by mutual reads loses every nonempty seed.
+For discovery, extend a column prefix only if every producer clause has
+a covering consumer body with that entire projected head prefix under
+one homomorphism. Any complete witness restricts to such a witness
+(\code{ProjectionRules.surviving_prefix}). In fact, projection on any
+common list of positions preserves coverage (\code{covered_project}).
+First reject a pair if any single output position has no compatible
+witness. The converse fails: different positions can require inconsistent
+maps. Check full coverage at leaves; the empty family denotes the original
+program. Input positions bound to the same variable in every producer
+clause are interchangeable for existence (\code{check_aliases}) when
+both have the required column contract, not for physical plan identity.
+
+More generally let $F_i(s)=D_i(s)\cup M_i(s)$ be the original equation
+for each selected consumer $i$. Select an existing producer $p(i)$ with
+$M_i(s)=\pi_i(F_{p(i)}(s))$ for every state, checking against \emph{all}
+its original clauses. Replace $M_i(s)$ by $\pi_i(s_{p(i)})$ simultaneously.
+Require a natural rank $\rho(p(i))<\rho(i)$ on these new reads only.
+Every original solution satisfies the new equations. Conversely at a new
+solution, induction on rank gives $F_i(s)=s_i$: the producer already
+satisfies its original equation, so the new read equals $M_i(s)$.
+Unchanged predicates need no induction hypothesis. For positive systems
+the least solutions therefore agree (\code{ProjectionRules.checked_forest}).
+Adding $i\to j$ to an acyclic selection is legal iff no selected path
+leads from $j$ to $i$. Thus checking prefixes in declaration order loses
+no acyclic selection. Path length to an unchanged equation supplies a rank.
+For positive clauses, let $K_i$ be the retained clauses at head $i$ and
+$R_i$ the concatenation of all removed groups at that head. Check each
+producer certificate against $K_{p(i)} \cup R_{p(i)}$ in both directions.
+With body reads interpreted in the union of the fixed input and the
+current state, clause evaluation and the added projections are monotone.
+Thus \code{ProjectionRules.checked_program} discharges the completeness
+and positivity premises of the forest theorem for this fragment.
+
+For an independent certificate, check each inclusion separately. For each
+clause $p$ in the left union, find a clause $q$ in the right union and a
+variable map $f$ from $q$ to $p$ with $f(\mathrm{head}(q))=\mathrm{head}(p)$
+and $f(\mathrm{body}(q))\subseteq\mathrm{body}(p)$. A valuation $\rho$
+witnessing $p$ then witnesses $q$ by composition $\rho\circ f$.
+Give every anonymous position a distinct existential. Bind head positions
+first, then try all reads of the same predicate, without consuming them.
+See \code{ProjectionRules.aligns_spec} and \code{checked_fold}.
+To find a removable family it suffices to take all consumer clauses
+equivalent to some projected producer clause and check coverage. Indeed
+in any equal union each containment-maximal producer clause lies below
+a consumer clause which lies below a producer clause. By maximality all
+three are equivalent. Every clause lies below a maximal one by finiteness
+(\code{ProjectionRules.matching_exact}).
+Failure does not prove inequivalence on a constrained database.
+
+\subsection{Introducing private relations: Source to Source}
+Let $s$ be all original predicates in a positive system with lower inputs
+fixed. Let $D(s)$ give definitions of fresh private predicates $h$ over the
+original vocabulary. Let $G(s,h)$ be the consumers including unchanged
+clauses. Require positivity in all changing arguments. Write $F$ for
+the original operator and $\pi_s$ for restriction to its vocabulary.
+\begin{mathpar}
+\Rule{DL-Factor}{\forall s.\ F(s)=G(s,D(s))\quad \mathrm{WF}(t)}
+ {\mu s.\,F(s)=\pi_s(\mu(s,h).\, (G(s,h),D(s)))}
+\end{mathpar}
+Every original fixed point extends uniquely by $h=D(s)$, and restriction
+is the inverse. Both maps preserve inclusion, hence preserve least solutions
+(\code{ViewExtension.least_extension}). This allows recursive calls to
+the new predicates but not mutually defined private equations. Recompute
+strata and delta variants; do not compare round traces.
+
+For a positive conjunction $J$ copied into several clauses, let $f_i$ be
+its injective local renaming at call $i$, and $O_i$ the variables of the
+head and the rest of that clause, including other expanded calls. Retain
+$\bigcup_i\{x\in\mathrm{vars}(J)\mid f_i(x)\in O_i\}$ as the private head.
+A valuation restricts to a matching private row. Conversely restore its
+witness only on local variables: projected names already agree with the
+caller and no hidden name occurs outside. Induction over calls proves
+the premise above (\code{ViewExtension.checked_program}). This union is
+least for the syntactic liveness condition, not for arbitrary database
+dependencies. For fixed templates and expanded contexts, deleting callers
+can only shrink the required set (\code{ViewExtension.fewer_callers}).
+The compiler chooses disjoint original intervals in increasing order,
+then computes liveness for the chosen family, not the entire posting
+list. The direct expansion check is independent of that enumeration.
+Opaque Rust terms and observable rounds are excluded.
+
 \subsection{Stratify: Source to Strata}
 Construct the deterministic dependency SCC order. Independently check both
 contracts and exact source preservation; the target need only satisfy the
@@ -1439,6 +1593,20 @@ publication permutations or loop forms need not equal Fork's default output.
 \end{mathpar}
 Refinement is a storage-state simulation with the same pure-total Rust premises.
 
+\paragraph{Propagation at a fixed key.}
+Fix all unchanged columns $k$ of a row. Let $S_k$ be its seed points,
+$E(y,x)$ the frozen edge in traversal order and $A_k(x)$ the conjunction
+of the positive guards and complements of negative guards on the new row.
+Set $E_k(y,x)=E(y,x)\land A_k(x)$. Then
+\[
+ \mu X.\ S_k\cup\{x\mid\exists y\in X.\ E_k(y,x)\}
+ = \{x\mid\exists y\in S_k.\ E_k^*(y,x)\}.
+\]
+A seed need not pass the guard. Restarting from any intermediate superset
+of $S_k$ contained in this result preserves the final set, not the rounds.
+The mask restriction of one positive guard is not a logical premise.
+See \code{proofs/calculus/Propagation.v}.
+
 \paragraph{Private diagonal closure (DL-DiagonalClosure).}
 A terminal may recognize the following fragment of a checked Round program.
 The letters are metavariables, not reserved relation names. Up to variable
@@ -1449,6 +1617,10 @@ of $P$ and $L$ must be
  P(x,z)\gets P(x,y),E(y,z),\qquad
  L(x)\gets P(x,x).
 \]
+Equivalently the step may be $P(x,z)\gets E(x,y),P(y,z)$.
+Fixing the first endpoint traverses $E$ from its outgoing neighbors;
+fixing the second traverses the transpose from its incoming neighbors.
+Both give $E^+$, not $E^*$, since the seed already consumes one edge.
 The variables $x,y,z$ are distinct binders. The relations are finite sets;
 $E$ is frozen (EDB or completed earlier IDB). The recursive $P$ and the
 later nonrecursive $L$ occupy distinct singleton components. Outside its
@@ -1982,6 +2154,12 @@ short witness buffer is replayed before use; a short branch lease replays
 only that branch. No publication lies inside the epoch, and every candidate
 still reaches the original admission owner. The native realization covers
 positive variable-only ranges over unsigned 32-bit fields or symbol codes.
+Within one epoch, a shared group and the remaining singleton occurrences
+form parts of a partition. A shared group preserves the bag of outputs
+tagged by admission owner; a projected union singleton need only preserve
+their support. Thus the whole partition preserves set admission, but not
+in general a count of candidates. The binder reserves eligible projected
+unions before grouping the remaining occurrences by deepest common prefix.
 As a separate physical selection premise, let $k(a)$ be the leading bound
 key length of a non-root probe $a$, with $\mathrm{rel}(a)$ its resolved
 source relation and $C$ this component's members. The serial per-root

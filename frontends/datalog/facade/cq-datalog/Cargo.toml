@@ -59,6 +59,14 @@ name = "execution"
 path = "../../tests/execution.rs"
 
 [[test]]
+name = "unfold"
+path = "../../tests/unfold.rs"
+
+[[test]]
+name = "fold_projection"
+path = "../../tests/fold_projection.rs"
+
+[[test]]
 name = "per_hole"
 path = "../../tests/per_hole.rs"
 

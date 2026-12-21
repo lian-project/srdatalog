@@ -1,13 +1,19 @@
-//! Per-filter placement. Build a product of binary decisions, not
-//! a vector of specialized programs. Only reached selections construct views.
+//! Products of local view decisions, not vectors of transformed programs.
+//! Only reached selections construct a Source or Strata.
 use super::Library;
 use cq_cost_model::record::{ExportError, Result};
 use cq_datalog_specialize::{Filter, Selection, Site, compile_selected, eligible, visit_filters};
+use cq_datalog_stratify::{
+    factor::{FactorDomain, Factors},
+    fold_projection::{ProjectionDomain, Projections},
+};
+use cq_lang_datalog_round::seminaive::source;
 use cq_lang_datalog_round::seminaive::strata::{self, Program};
 use cq_schedule::{
     contract::Optimization,
     symbolic::{Bindings, Expression, Search},
 };
+use cq_stage::Language;
 use std::rc::Rc;
 
 fn key(prefix: &str, source: &Program, site: Site) -> String {
@@ -79,8 +85,113 @@ fn placement(prefix: String) -> Optimization<Program, Program, (), ExportError> 
     )
 }
 
+// Each prefix exposes just the next consumer. The compiler, not the
+// schedule language, determines which producers remain admissible.
+fn projection_search(
+    prefix: Rc<str>,
+    space: Projections,
+) -> Search<'static, Projections, ExportError> {
+    let Some(consumer) = space.consumer() else {
+        return Search::pure(space);
+    };
+    Search::trie(
+        format!("{prefix}.{consumer}"),
+        space.choices(),
+        ProjectionDomain::expand,
+    )
+    .bind(move |next| projection_search(Rc::clone(&prefix), next))
+}
+
+fn projections(
+    prefix: syn::Ident,
+    producer: Option<syn::Ident>,
+) -> Optimization<source::Program, source::Program, (), ExportError> {
+    let prefix: Rc<str> = prefix.to_string().into();
+    Optimization::nested(
+        move |_, input| {
+            let space = Projections::discover(input, producer.as_ref())?;
+            Ok((Rc::clone(&prefix), space, ()))
+        },
+        projection_search,
+        |_, (), space| Ok((space.finish()?, space)),
+        |_, (), space, output| {
+            output.check()?;
+            source::Program::check_rewrite(space.source(), output)?;
+            Ok(())
+        },
+    )
+}
+
+/// Complete a partial manual selection for one factor operation. A choice
+/// can expose or hide later intervals, so follow the selected branch rather
+/// than editing the receipt of an all-inline (or all-shared) program.
+pub fn factor_bindings(
+    prefix: &syn::Ident,
+    source: source::Program,
+    mut edits: Bindings,
+) -> Result<Bindings> {
+    let mut space = Factors::discover(source)?;
+    let mut bindings = Bindings::new();
+    while let Some(site) = space.site() {
+        let key = format!("{prefix}.{site}");
+        if let Some(arm) = edits.remove(&key) {
+            let request = Bindings::from([(key.clone(), arm)]);
+            space = Search::<_, ExportError>::trie(key, space.choices(), FactorDomain::expand)
+                .replay(&request)
+                .map_err(|e| ExportError(e.to_string()))?;
+            bindings.extend(request);
+        } else {
+            bindings.insert(key, "inline".into());
+            space = space.choose(false)?;
+        }
+    }
+    if let Some((key, _)) = edits.first_key_value() {
+        return Err(ExportError(format!("unknown or inactive factor `{key}`")));
+    }
+    Ok(bindings)
+}
+
+fn factor_search(prefix: Rc<str>, space: Factors) -> Search<'static, Factors, ExportError> {
+    let Some(site) = space.site() else {
+        return Search::pure(space);
+    };
+    Search::trie(
+        format!("{prefix}.{site}"),
+        space.choices(),
+        FactorDomain::expand,
+    )
+    .bind(move |next| factor_search(Rc::clone(&prefix), next))
+}
+
 pub fn library() -> Result<Library> {
     let mut lib = Library::default();
+    lib.optimization("factor", |_, args| {
+        let prefix: Rc<str> = syn::parse2::<syn::Ident>(args)?.to_string().into();
+        Ok(Optimization::nested(
+            move |_: &(), input| Ok((Rc::clone(&prefix), Factors::discover(input)?, ())),
+            factor_search,
+            |_, (), space| Ok((space.propose()?, space)),
+            |_, (), space, output| {
+                space.validate(output)?;
+                Ok(())
+            },
+        ))
+    })?;
+    lib.optimization("projections", |_, args| {
+        use syn::parse::Parser;
+        let parse = |input: syn::parse::ParseStream<'_>| {
+            let site = input.parse()?;
+            let producer = if input.is_empty() {
+                None
+            } else {
+                input.parse::<syn::Token![,]>()?;
+                Some(input.parse()?)
+            };
+            Ok((site, producer))
+        };
+        let (site, producer) = parse.parse2(args)?;
+        Ok(projections(site, producer))
+    })?;
     lib.optimization("select", |_, args| {
         Ok(placement(syn::parse2::<syn::Ident>(args)?.to_string()))
     })?;

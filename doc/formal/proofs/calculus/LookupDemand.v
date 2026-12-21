@@ -1,4 +1,4 @@
-From Stdlib Require Import List PeanoNat Sorting.Permutation.
+From Stdlib Require Import List PeanoNat Bool Sorting.Permutation Sorting.Sorted.
 Import ListNotations.
 Unset Implicit Arguments.
 
@@ -62,6 +62,144 @@ Proof.
   destruct (leading_keys_nested layout a b pa pb); contradiction.
 Qed.
 
+(* Both a bound probe and a factored scan choose a set of leading columns.
+   Only the probe uses its cardinality as the physical lookup length. *)
+Definition member (key : list nat) (i : nat) := existsb (Nat.eqb i) key.
+Lemma member_spec key i : member key i = true <-> In i key.
+Proof.
+  unfold member. rewrite existsb_exists. split.
+  - intros [j [M E]]. now apply Nat.eqb_eq in E as ->.
+  - intro M. exists i. split; [exact M|apply Nat.eqb_refl].
+Qed.
+
+Definition rest key := filter (fun i => negb (member key i)).
+Definition split_columns key cols := filter (member key) cols ++ rest key cols.
+
+Theorem split_permutation key cols : Permutation cols (split_columns key cols).
+Proof.
+  unfold split_columns, rest. induction cols as [|x xs IH]; cbn; [constructor|].
+  destruct (member key x); cbn; [now apply perm_skip|].
+  eapply Permutation_trans; [apply perm_skip; exact IH|apply Permutation_middle].
+Qed.
+
+Theorem direct_scan key cols : split_columns key cols = cols <->
+    exists front back, cols = front ++ back /\
+      Forall (fun i => In i key) front /\ Forall (fun i => ~ In i key) back.
+Proof.
+  unfold split_columns, rest. split.
+  - intro E. eexists _, _. split; [symmetry; exact E|].
+    split; rewrite Forall_forall; intros i H; apply filter_In in H as [_ M].
+    + now apply member_spec.
+    + rewrite <- member_spec. now apply negb_true_iff in M; rewrite M.
+  - intros [front [back [-> [F B]]]].
+    assert (E : filter (member key) back = [] /\
+                filter (fun i => negb (member key i)) back = back).
+    { induction B as [|x xs H _ [P Q]]; cbn; [auto|].
+      assert (M : member key x = false) by (apply not_true_is_false; now rewrite member_spec).
+      now rewrite M, P, Q. }
+    clear B. induction F as [|x xs H _ IH]; cbn.
+    + now rewrite (proj1 E), (proj2 E).
+    + apply member_spec in H. rewrite H. cbn. now rewrite IH.
+Qed.
+
+(* Refine only the still-unassigned columns; never permute an earlier band.
+   Rust reads the residual from the original order minus the previous key. *)
+Fixpoint refine (keys : list (list nat)) (cols : list nat) : list nat :=
+  match keys with
+  | [] => cols
+  | key :: more => filter (member key) cols ++ refine more (rest key cols)
+  end.
+
+Lemma rest_nested a b cols : incl a b -> rest b (rest a cols) = rest b cols.
+Proof.
+  intro I. unfold rest. induction cols as [|x xs IH]; cbn; [reflexivity|].
+  destruct (member a x) eqn:A; cbn.
+  - assert (B : member b x = true) by (apply member_spec, I; now apply member_spec).
+    now rewrite B.
+  - now rewrite IH.
+Qed.
+
+Fixpoint refine_from (frozen : list nat) (keys : list (list nat)) (cols : list nat) :=
+  match keys with
+  | [] => rest frozen cols
+  | k :: more => filter (member k) (rest frozen cols) ++ refine_from k more cols
+  end.
+
+Theorem frozen_prefix keys cols :
+    Sorted (@incl nat) keys -> refine_from [] keys cols = refine keys cols.
+Proof.
+  intro S.
+  assert (E : forall frozen, HdRel (@incl nat) frozen keys ->
+    refine_from frozen keys cols = refine keys (rest frozen cols)).
+  { induction S as [|k ks S IH Next]; intros frozen H; cbn; [reflexivity|].
+    inversion H; subst. rewrite (IH k Next), rest_nested by assumption. reflexivity. }
+  assert (N : HdRel (@incl nat) [] keys) by (destruct keys; constructor; apply incl_nil_l).
+  rewrite (E [] N). f_equal. clear. induction cols; cbn; congruence.
+Qed.
+
+Theorem refine_permutation keys cols : Permutation cols (refine keys cols).
+Proof.
+  revert cols. induction keys as [|k ks IH]; intro cols; cbn; [reflexivity|].
+  eapply Permutation_trans; [apply (split_permutation k)|].
+  unfold split_columns. apply Permutation_app_head, IH.
+Qed.
+
+Lemma filter_permutation (p : nat -> bool) xs ys :
+    Permutation xs ys -> Permutation (filter p xs) (filter p ys).
+Proof.
+  intro P. induction P; cbn.
+  - constructor.
+  - destruct (p x); auto.
+  - destruct (p x), (p y); auto using perm_swap.
+  - now transitivity (filter p l').
+Qed.
+
+Lemma refine_prefix keys cols key :
+    StronglySorted (@incl nat) keys -> In key keys ->
+    exists prefix suffix, refine keys cols = prefix ++ suffix /\
+      Permutation (filter (member key) cols) prefix.
+Proof.
+  intros S. revert cols. induction S as [|k ks S IH Larger]; intros cols M; [contradiction|].
+  cbn. destruct M as [<-|M].
+  - eexists _, _. split; reflexivity.
+  - destruct (IH (rest k cols) M) as [p [s [E P]]].
+    rewrite E, app_assoc. eexists _, _. split; [reflexivity|].
+    pose proof (filter_permutation (member key) _ _ (split_permutation k cols)) as F.
+    unfold split_columns in F. rewrite filter_app in F.
+    assert (K : filter (member key) (filter (member k) cols) = filter (member k) cols).
+    { clear -Larger M. rewrite Forall_forall in Larger. induction cols as [|x xs I]; cbn; [reflexivity|].
+      destruct (member k x) eqn:X; [|exact I].
+      assert (Y : member key x = true) by (apply member_spec, (Larger key M); now apply member_spec).
+      cbn. now rewrite Y, I. }
+    rewrite K in F. eapply Permutation_trans; [exact F|now apply Permutation_app_head].
+Qed.
+
+(* Sufficiency, complementing leading_keys_nested. Each demand is a
+   nonempty subset of genuine column positions, without repetitions. *)
+Theorem nested_sufficient keys cols :
+    NoDup cols -> Sorted (@incl nat) keys ->
+    Forall (fun k => k <> [] /\ NoDup k /\ incl k cols) keys ->
+    Permutation cols (refine keys cols) /\ Forall (leads (refine keys cols)) keys.
+Proof.
+  intros D S Valid. split; [apply refine_permutation|].
+  apply Sorted_StronglySorted in S; [|intros a b c A B x H; apply B, A, H].
+  rewrite Forall_forall in Valid |- *. intros k M. destruct (Valid k M) as [N [U I]].
+  destruct (refine_prefix keys cols k S M) as [p [s [E P]]].
+  assert (K : Permutation k (filter (member k) cols)).
+  { apply NoDup_Permutation; [exact U|now apply NoDup_filter|].
+    intro x. rewrite filter_In, member_spec. split; [intro H; split; [apply I|]; exact H|tauto]. }
+  pose proof (Permutation_trans K P) as Q.
+  split; [exact N|]. split; [exact U|].
+  rewrite E, (Permutation_length Q), firstn_app, firstn_all, Nat.sub_diag.
+  cbn. now rewrite app_nil_r.
+Qed.
+
+Print Assumptions split_permutation.
+Print Assumptions direct_scan.
+Print Assumptions rest_nested.
+Print Assumptions frozen_prefix.
+Print Assumptions refine_permutation.
+Print Assumptions nested_sufficient.
 Print Assumptions final_lookups_covered.
 Print Assumptions leading_keys_nested.
 Print Assumptions incomparable_keys_impossible.

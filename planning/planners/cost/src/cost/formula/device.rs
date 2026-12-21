@@ -93,13 +93,13 @@ pub fn factor_roots(eligible: bool) -> Alternatives<bool, impl Iterator<Item = b
 pub enum Propagation { Ordinary, Linear, Guarded }
 
 fn propagation(planned: &round::Program, i: usize, sweep: Option<bool>) -> Option<(usize, Propagation)> {
-    let shape = round::propagation::single_mask(planned, i)?;
-    let kind = if sweep.is_none() && shape.guarded_input(planned) {
+    let candidate = cq_datalog_optimizations::sweep(planned, i)?;
+    let kind = if sweep.is_none() && candidate.guarded_input {
         Propagation::Guarded
     } else {
         Propagation::Linear
     };
-    Some((shape.variant, kind))
+    Some((candidate.propagation.variant, kind))
 }
 
 /// Indexed by stable Seminaive variant, never by hole number.
@@ -439,11 +439,10 @@ fn cycle_writers(
     planned: &round::Program, stratum: usize, scheduling: &BTreeMap<usize, GpuRulePlan>,
 ) -> Option<(usize, bool)> {
     let cycle = round::cycle::recognize(planned, stratum)?;
-    let seed = planned.context.strata[stratum].seeds[0].variant;
-    let eligible = [seed, cycle.variant].iter().all(|v| {
-        scheduling.get(v).is_some_and(|r| !r.expansion().scheduled())
+    let eligible = cycle.paths.writers().into_iter().all(|writer| {
+        scheduling.get(&writer.variant).is_some_and(|r| !r.expansion().scheduled())
     });
-    Some((cycle.variant, eligible))
+    Some((cycle.paths.step.variant, eligible))
 }
 
 /// Diagonal closure replaces *both* writers. Offer the replacement only

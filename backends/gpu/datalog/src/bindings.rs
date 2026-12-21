@@ -1,4 +1,5 @@
 //! Checked construction of complete GPU Round invocations before translation.
+use crate::union_project::UnionProject;
 use cq_datalog_support::ensure;
 use cq_lang_datalog_round::{self as round, Hole, HoleInterface, InputSource, Program, storage};
 use proc_macro2::TokenStream;
@@ -436,6 +437,21 @@ fn replay_safe_for(cq: &round::cq::Program, inline_guards: bool) -> bool {
     cq.query.head.args.iter().all(|arg| scalar(arg, &bound))
 }
 
+// Both selection and replay use occurrence order, never source rule order.
+// Keep empty publication cuts: later group identities include the cut index.
+pub(crate) fn rule_epochs(program: &Program) -> impl Iterator<Item = (
+    (usize, &'static str, usize), &[round::RuleHole], Vec<usize>,
+)> {
+    program.context.strata.iter().zip(&program.schedule.strata).enumerate()
+        .flat_map(|(s, (stratum, schedule))| {
+            [(round::schedule::SEED, &stratum.seeds), (round::schedule::STEP, &stratum.steps)]
+                .into_iter().flat_map(move |(phase, rules)| {
+                    epochs(stratum, schedule, phase).into_iter().enumerate()
+                        .map(move |(point, epoch)| ((s, phase, point), rules.as_slice(), epoch.rules))
+                })
+        })
+}
+
 /// Membership is all-or-none for a head in a phase. In particular an earlier
 /// epoch cannot contribute even a legacy batch to a replayed head.
 fn eligible_heads(program: &Program) -> Vec<Vec<usize>> {
@@ -505,10 +521,77 @@ fn arena_argument(head: bool) -> TokenStream {
     if head { quote!(head; &mut *__cq_gpu_arena) } else { quote!(&mut *__cq_gpu_arena) }
 }
 
+// MaterializationPlan.epoch_support: a scheduled occurrence belongs to
+// one group. Ordinary and projected union are singletons; a shared group
+// is identified by its first scheduled member and cut, within one epoch.
+// The arena is orthogonal: it determines admission, not enumeration.
+enum Evaluation {
+    Ordinary,
+    Shared { leader: usize, depth: usize },
+    Union(UnionProject),
+}
+
+impl quote::ToTokens for Evaluation {
+    fn to_tokens(&self, out: &mut TokenStream) {
+        match self {
+            Self::Ordinary => {}
+            Self::Shared { leader, depth } => out.extend(quote!(round_shared(#leader,#depth);)),
+            Self::Union(plan) => plan.to_tokens(out),
+        }
+    }
+}
+
+pub(crate) struct Terminal {
+    evaluation: Evaluation,
+    pub(crate) arena: TokenStream,
+}
+
+impl Terminal {
+    pub(crate) fn union(&self) -> Option<&UnionProject> {
+        match &self.evaluation {
+            Evaluation::Union(plan) => Some(plan),
+            _ => None,
+        }
+    }
+}
+
+impl syn::parse::Parse for Terminal {
+    fn parse(input: syn::parse::ParseStream<'_>) -> syn::Result<Self> {
+        let evaluation = if input.peek(Ident) {
+            let name: Ident = input.fork().parse()?;
+            if name == "round_shared" {
+                input.parse::<Ident>()?;
+                let args;
+                syn::parenthesized!(args in input);
+                let leader = args.parse::<syn::LitInt>()?.base10_parse()?;
+                args.parse::<syn::Token![,]>()?;
+                let depth = args.parse::<syn::LitInt>()?.base10_parse()?;
+                if !args.is_empty() { return Err(args.error("unexpected RoundShared fields")); }
+                input.parse::<syn::Token![;]>()?;
+                Evaluation::Shared { leader, depth }
+            } else if name == "union_project" {
+                input.parse::<Ident>()?;
+                let args;
+                syn::parenthesized!(args in input);
+                let plan = args.parse()?;
+                if !args.is_empty() { return Err(args.error("unexpected UnionProject operands")); }
+                input.parse::<syn::Token![;]>()?;
+                Evaluation::Union(plan)
+            } else {
+                Evaluation::Ordinary
+            }
+        } else {
+            Evaluation::Ordinary
+        };
+        Ok(Self { evaluation, arena: input.parse()? })
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn head_argument(hole: &Hole) -> bool {
-    hole.pipeline.passes.last().is_some_and(|terminal| {
-        crate::shared::unpack(&terminal.arguments).and_then(|(_, args)| crate::union_project::split(&args))
-            .is_ok_and(|(_, arena)| arena.to_string() == arena_argument(true).to_string())
+    hole.pipeline.passes.last().is_some_and(|pass| {
+        syn::parse2::<Terminal>(pass.arguments.clone())
+            .is_ok_and(|t| t.arena.to_string() == arena_argument(true).to_string())
     })
 }
 
@@ -566,7 +649,7 @@ pub fn compile_with(source: &Program, arguments: TokenStream) -> syn::Result<Pro
     crate::storage::check_device(&source.storage)?;
     let mut target = source.clone();
     let inputs = input_providers(&target)?;
-    let union_projects = crate::union_project::plans(&target, &inputs);
+    let mut union_projects = crate::union_project::plans(&target, &inputs);
     let mut excluded = BTreeSet::new();
     if !legacy.is_empty() {
         for stratum in &source.context.strata {
@@ -590,17 +673,9 @@ pub fn compile_with(source: &Program, arguments: TokenStream) -> syn::Result<Pro
     } else {
         BTreeSet::new()
     };
-    let mut shared = BTreeMap::new();
     let symbols = crate::storage::Symbols::from_program(&source.storage)?;
-    let mut shared_excluded = excluded.clone();
-    shared_excluded.extend(union_projects.keys().copied());
-    for groups in crate::shared::plan(source,&shared_excluded,&symbols).into_values() {
-        for group in groups {
-            let first = group.holes().next().expect("nonempty RoundShared branches");
-            let cut = group.cut();
-            shared.extend(group.holes().map(|i| (i,quote!(round_shared(#first,#cut);))));
-        }
-    }
+    excluded.extend(union_projects.keys().copied());
+    let shared = crate::shared::plan(source, &excluded, &symbols);
      for (i, hole) in target.holes.iter_mut().enumerate() {
          // Resolve against this hole, not the fallback queue: a local IR
          // excursion may have inserted any number of invocations.
@@ -649,10 +724,15 @@ pub fn compile_with(source: &Program, arguments: TokenStream) -> syn::Result<Pro
             &terminal.path,
             "GPU batch terminal already has arguments",
         )?;
-        let marker = shared.get(&i);
-        let choice = union_projects.get(&i);
+        let evaluation = if let Some(plan) = union_projects.remove(&i) {
+            Evaluation::Union(plan)
+        } else if let Some(&(leader, depth)) = shared.get(&i) {
+            Evaluation::Shared { leader, depth }
+        } else {
+            Evaluation::Ordinary
+        };
         let arena = arena_argument(selected.contains(&i));
-        terminal.arguments = quote!(#marker #choice #arena);
+        terminal.arguments = quote!(#evaluation #arena);
     }
     round::check_rewrite(source, &target)?;
     check(&target)?;
@@ -666,7 +746,13 @@ pub fn check(program: &Program) -> syn::Result<()> {
     checked(program).map(drop)
 }
 
-pub(crate) fn checked(program: &Program) -> syn::Result<crate::shared::Phases> {
+pub(crate) struct Checked {
+    pub(crate) terminals: Vec<Terminal>,
+    pub(crate) heads: BTreeSet<usize>,
+    pub(crate) shared: crate::shared::Phases,
+}
+
+pub(crate) fn checked(program: &Program) -> syn::Result<Checked> {
     for (stratum, providers) in program.context.strata.iter().zip(key_providers(program)?) {
         for (key, provider) in stratum.keys.iter().zip(providers) {
             ensure(
@@ -678,19 +764,11 @@ pub(crate) fn checked(program: &Program) -> syn::Result<crate::shared::Phases> {
     }
     let inputs = input_providers(program)?;
     let union_projects = crate::union_project::plans(program, &inputs);
-    let marked: BTreeSet<_> = program.holes.iter().enumerate()
-        .filter(|(_, hole)| head_argument(hole)).map(|(i, _)| i).collect();
-    if !marked.is_empty() {
-        let mut valid = BTreeSet::new();
-        if std::env::var_os("CQ_EXPANSION_COUNTERS").is_none() {
-            for head in eligible_heads(program) {
-                if head.iter().all(|hole| marked.contains(hole)) {
-                    valid.extend(head);
-                }
-            }
-        }
-        ensure(valid == marked, program, "head arena argument requires a complete replay-safe head in one publication epoch")?;
-    }
+    let mut heads = BTreeSet::new();
+    let mut shared = BTreeMap::new();
+    let mut terminals = Vec::with_capacity(program.holes.len());
+    let head_arena = arena_argument(true).to_string();
+    let ordinary_arena = arena_argument(false).to_string();
     for (i, hole) in program.holes.iter().enumerate() {
         let owner = hole
             .binding
@@ -719,18 +797,30 @@ pub(crate) fn checked(program: &Program) -> syn::Result<crate::shared::Phases> {
             hole,
             "GPU binding invocation differs from its declared inputs",
         )?;
+        let pass = hole.pipeline.passes.last().expect("checked binding precedes terminal");
+        let terminal: Terminal = syn::parse2(pass.arguments.clone())?;
+        let arena = terminal.arena.to_string();
         ensure(
-            hole.pipeline.passes.last().is_some_and(|terminal| {
-                crate::shared::unpack(&terminal.arguments).is_ok_and(|(marker,args)| {
-                    crate::union_project::split(&args).is_ok_and(|(plan,arena)| {
-                        (marker.is_none() || plan.is_none()) && plan.as_ref() == union_projects.get(&i) &&
-                            [false,true].into_iter().any(|head| arena.to_string() == arena_argument(head).to_string())
-                    })
-                })
-            }),
+            terminal.union() == union_projects.get(&i) && (arena == head_arena || arena == ordinary_arena),
             hole,
             "GPU batch invocation differs from its recorded arena argument or incompatible RoundShared/UnionProject certificate",
         )?;
+        if arena == head_arena { heads.insert(i); }
+        if let Evaluation::Shared { leader, depth } = terminal.evaluation {
+            shared.insert(i, (leader, depth));
+        }
+        terminals.push(terminal);
     }
-    crate::shared::check(program)
+    if !heads.is_empty() {
+        let mut valid = BTreeSet::new();
+        if std::env::var_os("CQ_EXPANSION_COUNTERS").is_none() {
+            for head in eligible_heads(program) {
+                if head.iter().all(|hole| heads.contains(hole)) {
+                    valid.extend(head);
+                }
+            }
+        }
+        ensure(valid == heads, program, "head arena argument requires a complete replay-safe head in one publication epoch")?;
+    }
+    Ok(Checked { terminals, heads, shared: crate::shared::check(program, shared)? })
 }

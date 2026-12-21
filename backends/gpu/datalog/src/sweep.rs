@@ -1,6 +1,7 @@
 //! Bind a logical propagation to the actual canonical layouts. In particular
 //! the guard's storage order need not match the recursive relation's order.
-use cq_lang_datalog_round::{Program, propagation};
+use cq_datalog_optimizations::{Sweep, sweep};
+use cq_lang_datalog_round::Program;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 
@@ -12,8 +13,7 @@ pub(crate) struct Plan {
 }
 
 pub(crate) fn plan(program: &Program, index: usize, automatic: bool) -> Option<Plan> {
-    let shape = propagation::single_mask(program, index)?;
-    let guarded_input = shape.guarded_input(program);
+    let Sweep { propagation: shape, guarded_input } = sweep(program, index)?;
     if automatic && !guarded_input {
         return None;
     }

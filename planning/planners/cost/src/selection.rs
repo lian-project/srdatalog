@@ -249,6 +249,11 @@ pub struct MacroPlanner<'a> {
     pub compiler: native::Compiler<CodegenPlan>,
 }
 
+enum ExportPlan {
+    Backend(native::MacroCandidate<Rc<PlannerInput>>),
+    Fixed(MacroProgram),
+}
+
 impl<'a> MacroPlanner<'a> {
     pub fn link(
         provider: impl Into<native::Registration<CodegenPlan>>,
@@ -299,24 +304,61 @@ impl<'a> MacroPlanner<'a> {
         pins: Pins,
         mode: Mode,
     ) -> Result<(PhysicalPlan, Selection)> {
-        if let Some(backend) = self.compiler.alternatives() {
-            let manual = manual.reusable();
-            let plans = inputs.bind(move |input| {
-                if let Err(e) = self.compiler.check_incumbent(&input) {
-                    return Search::invalid(e.0);
-                }
-                match backend.plans(Rc::new(input), self.evidence, self.profile, self.space,
-                    &self.library, manual()) {
-                    Ok(plans) => plans,
-                    Err(e) => Search::invalid(e.0),
-                }
-            });
-            return self.select(plans.constrain(pins.0), mode,
-                native::MacroCandidate::score, native::MacroCandidate::finish);
-        }
-        let plans = exports(inputs, &self.compiler, self.evidence, self.profile, self.space, &self.library, manual,
-            |input, term, _| self.prepare(input, term));
-        self.select(plans.constrain(pins.0), mode, |p| (&p.report, 0), Ok)
+        let ((plan, _), receipt) = self.plan_with_input(inputs, manual, pins, mode)?;
+        Ok((plan, receipt))
+    }
+
+    /// Keep the winning recording with its program. In particular, a graph
+    /// may change the source itself. Never re-run discovery or publish that
+    /// pipeline against a different source. Share one recording per export.
+    pub fn plan_with_input(
+        &self,
+        inputs: Search<'_, PlannerInput, ExportError>,
+        manual: schedule::Strategy,
+        pins: Pins,
+        mode: Mode,
+    ) -> Result<((PhysicalPlan, Rc<PlannerInput>), Selection)> {
+        let manual = manual.reusable();
+        let plans = inputs.bind(move |input| {
+            if let Err(e) = self.compiler.check_incumbent(&input) {
+                return Search::invalid(e.0);
+            }
+            let input = Rc::new(input);
+            let plans = if let Some(backend) = self.compiler.alternatives() {
+                backend.plans(Rc::clone(&input), self.evidence, self.profile, self.space,
+                    &self.library, manual()).map(|plans| plans.then(|p| Ok(ExportPlan::Backend(p))))
+            } else {
+                candidates(Rc::clone(&input), self.evidence, self.profile, self.space, &self.library, manual(),
+                    |record, term| self.prepare(record, term).map(ExportPlan::Fixed))
+            };
+            match plans {
+                Ok(plans) => plans.then(move |plan| Ok((plan, Rc::clone(&input)))),
+                Err(e) => Search::invalid(e.0),
+            }
+        });
+        mode.select(plans.constrain(pins.0), |_| Ok(true),
+            |(plan, _)| self.price(match plan {
+                ExportPlan::Backend(p) => p.score(),
+                ExportPlan::Fixed(p) => (&p.report, 0),
+            }),
+            |(plan, input)| {
+                let program = match plan {
+                    ExportPlan::Backend(p) => p.finish()?,
+                    ExportPlan::Fixed(p) => p,
+                };
+                Ok((program.residualize()?, input))
+            },
+            |(plan, _)| identity(plan),
+        )
+    }
+
+    fn price(&self, (report, preference): (&cq_cost_model::AdviceReport, usize))
+        -> Result<impl Ord + use<>, ExportError>
+    {
+        let bound = report.whole_run.as_ref()
+            .map(|cost| bounds::upper(cost, self.evidence)).transpose()?.flatten();
+        let score = bound.map(|q| q.exact().map_err(|e| ExportError(e.to_string()))).transpose()?;
+        Ok((score.is_none(), score, preference))
     }
 
     fn select<T>(
@@ -329,13 +371,7 @@ impl<'a> MacroPlanner<'a> {
         mode.select(
             plans,
             |_| Ok(true),
-            |f| {
-                let (report, preference) = score(f);
-                let bound = report.whole_run.as_ref()
-                    .map(|cost| bounds::upper(cost, self.evidence)).transpose()?.flatten();
-                let score = bound.map(|q| q.exact().map_err(|e| ExportError(e.to_string()))).transpose()?;
-                Ok((score.is_none(), score, preference))
-            },
+            |f| self.price(score(f)),
             |winner| finish(winner)?.residualize(),
             identity,
         )

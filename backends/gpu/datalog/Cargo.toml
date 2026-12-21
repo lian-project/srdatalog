@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+cq-datalog-optimizations = { path = "../../../frontends/datalog/passes/optimizations" }
 cq-lang-datalog-storage = { path = "../../../frontends/datalog/languages/dl-storage" }
 cq-lang-datalog-round = { path = "../../../frontends/datalog/languages/dl-round" }
 cq-datalog-print = { path = "../../../frontends/datalog/print" }

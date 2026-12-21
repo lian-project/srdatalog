@@ -355,7 +355,7 @@ impl Provider for Gpu {
                 || s.strip_prefix("maintenance:").is_some_and(|k| local.maintenance.contains_key(k))
                 || coordinate(s, "cycle:").is_some_and(|v| {
                     (0..env.planned.context.strata.len()).any(|i| {
-                        round::cycle::recognize(env.planned, i).is_some_and(|c| c.variant == v)
+                        round::cycle::recognize(env.planned, i).is_some_and(|c| c.paths.step.variant == v)
                     })
                 })
         })?;

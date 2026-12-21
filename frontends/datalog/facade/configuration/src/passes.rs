@@ -154,6 +154,12 @@ pub fn seminaive_packet(driver: cq_datalog_seminaive::DriverPolicy, plans: &[cq_
     quote::quote!(driver(#driver); #(plan(#plans);)*)
 }
 
+/// Typed surface translation for runners that validate the resulting Source.
+pub fn surface_source(tokens: &TokenStream, arguments: TokenStream) -> syn::Result<source::Program> {
+    no_arguments(arguments)?;
+    cq_datalog_surface_if_let::translate(tokens)
+}
+
 /// Surface tokens → Source tokens, expanding refutable bindings explicitly.
 pub fn surface_if_let(source: &TokenStream, arguments: TokenStream) -> syn::Result<TokenStream> {
     no_arguments(arguments)?;
@@ -272,6 +278,16 @@ pub fn token_hash(stream: TokenStream) -> String {
     let mut hash = Sha256::new();
     tokens(&mut hash, stream);
     format!("sha256:{:x}", hash.finalize())
+}
+
+/// Source → Source stage callback, before SCC selection. Equations are ordered.
+pub fn unfold(source: &source::Program, arguments: TokenStream) -> syn::Result<source::Program> {
+    cq_datalog_stratify::unfold::rewrite(source, arguments)
+}
+
+/// Source → Source: reuse a complete projected union before SCC selection.
+pub fn fold_projection(source: &source::Program, arguments: TokenStream) -> syn::Result<source::Program> {
+    cq_datalog_stratify::fold_projection::rewrite(source, arguments)
 }
 
 /// Source → checked ordered components.

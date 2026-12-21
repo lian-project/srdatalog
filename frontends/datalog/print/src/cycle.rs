@@ -23,15 +23,15 @@ pub fn diagonal_seed(
     let cycle = round::cycle::recognize(program, index)?;
     let context = &program.context;
     let stratum = &context.strata[index];
-    let edge = &context.relations[cycle.edge];
-    let closure = &context.relations[cycle.closure];
+    let edge = &context.relations[cycle.paths.edge];
+    let closure = &context.relations[cycle.paths.step.head];
     let layout = &context.layouts[edge.providers.canonical?];
     let spelling = provider::lookup(&program.storage.tokens, &layout.provider.token)
         .ok()?
         .spelling;
     if !program.schedule.strata[index].policy.is_empty()
         || !stratum.keys.is_empty()
-        || stratum.seeds.iter().chain(&stratum.steps).any(|rule| {
+        || cycle.paths.writers().into_iter().any(|rule| {
             !ordinary(&program.holes[rule.hole])
                 || program.storage.seminaive.variants[rule.variant].known.is_some()
         })

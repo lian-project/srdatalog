@@ -215,6 +215,131 @@ The last two contracts do not justify a substitution into a context that
 records the earlier observations. In particular, the graph test below is
 **not** a test of `covers` in `RecursivePlan`.
 
+#### Views, observations and recursive state
+
+[Determinacy](proofs/calculus/Determinacy.v) distinguishes a view `G`, a
+query `Q` and a rewriting language. On reachable inputs, equal views must
+give equal answers. `rewriting_iff_determines` characterizes this by a
+functional relation on the image, **not** a program in the language.
+`monotone_language_limit` separates the two. To update a view without
+consulting the original state, each action must preserve view equality.
+`fgh_run` and `fgh_observe` use an executable commuting step; for a common
+alphabet of total actions `behavioral_coarsest` characterizes the coarsest
+stable equivalence preserving every future observation. For the Stage 1
+distinct-value threshold, a capped count works for fresh insertions but
+not arbitrary repeated ones. Three distinct representatives suffice. This
+models the observation, not the application's bit-table algorithm.
+
+[Elimination](proofs/calculus/Elimination.v) needs **less** than a commuting
+step. Freeze lower strata and include seeds in `A` and `B`. For monotone
+equations `X ≥ B(X,Y)` and `Y ≥ A(X)`, `elimination_iff` gives exactly
+`X* = μX.B(X,A(X))`, `Y* = A(X*)`. `not_lockstep` rules out inferring
+round equality. `liveness_paths` and `phi_paths` specialize this law to
+CodeQL SSA, one variable at a time. Read seeds survive a failed destination
+guard. The initial dominance frontier of writes, in contrast, must already
+pass the liveness guard. The reconstructed frontier itself is unfiltered.
+
+[Unfolding](proofs/calculus/Unfolding.v) proves `unfolding_iff` for finite
+families of ground conjunctive witnesses after evaluating frozen literals.
+Empty conjunctions are seeds; each occurrence independently chooses a
+definition. [Substitution](proofs/calculus/Substitution.v) proves the
+non-ground step. `unfold_occurrence` extends and restricts valuations
+for an arbitrary scoped continuation. `unfold_rule` distributes one call
+over its definitions; `ground_occurrence` connects the two models **given**
+a correct grounding. `wildcard_capture` and `dropped_join` refute removing
+freshness and closed-output restrictions, respectively.
+
+The [Rust rewrite](../../frontends/datalog/passes/stratify/src/unfold.rs)
+checks distinct projections and named actuals, freshens unbound locals per
+occurrence, renames both sides of equalities and all predicate variables,
+and checks both the caller and producer scopes for closed operands.
+`forward` excludes other uses of a forwarded actual. The original
+definitions remain for reconstruction. The standalone entry checks both
+contracts; stage runners check the boundaries and the callback checks each
+new intermediate rule against the unchanged schema and recomputes the
+signed graph in list order. Unaffected rules and labels are moved unchanged;
+a label cannot be duplicated. Replacing calls only shortcuts paths, so a
+previously acyclic relation cannot acquire a recursive evidence obligation.
+The proof assumes well-typed pure total terms, fixed interpretations,
+correct grounding, stratification and termination. It does not verify the
+Rust parser, free-variable analysis, fresh-name generator or expansion
+loop. `make unfolding` reifies a Rust splice with a wildcard, a closed
+output, a join and frozen negation, and checks it against `splice_iff` for
+all interpretations of those tables. It also compares the executed
+[SSA fragment](../../frontends/datalog/tests/unfold.rs) with Rocq on
+three blocks, fixed predecessor and frontier graphs, and all 512 subsets
+of first references, reads and writes. The Stage 1 reverse-flow fragment
+tests the distinction between filtered recursion and unfiltered output.
+
+[ProjectionFold](proofs/calculus/ProjectionFold.v) treats the reverse
+direction: when can a consumer use an existing recursive relation instead
+of repeating its joins? `projection_fold_sound` checks equality of sets of
+projected clause classes. `projection_coverage_iff` proves necessity for
+the law **uniform over all interpretations of those classes**, not for
+equivalence on a particular schema with extra constraints.
+The [Rust pass](../../frontends/datalog/passes/stratify/src/fold_projection.rs)
+numbers variables by first occurrence and checks producer coverage and
+column identity. [ProjectionRules](proofs/calculus/ProjectionRules.v)
+checks the positive rules themselves. `aligns_spec` proves head-first
+backtracking equivalent to existence of a head-preserving map with body
+inclusion. Each `_` becomes its own existential in the Rust matcher and
+exported clauses. The theorem also permits literal `None` positions, which
+map only to `None`. Clause inclusion transports valuations in one direction;
+the checker requires union coverage in both directions. `checked_fold` uses
+`reuse_fixed` to lift this result to positive recursive systems.
+`checked_family` proves simultaneous substitution for one unchanged producer.
+`checked_forest` also permits chains and multiple producers. Its certificate
+checks projected rule coverage and decreasing ranks on **new reads only**.
+Each producer must describe the whole original equation, including rules
+removed by another choice. `cyclic_failure` shows why checking individual
+edges alone is insufficient. `matching_exact` proves that selecting every
+consumer arm equivalent to a projected producer arm covers the union iff
+some subset does, under `aligns`. `projections_discover_exactly_the_removable_unions`
+compares discovery and the actual removed labels with exhaustive subsets
+and all two-element databases for five binary arms with at most two variables.
+`surviving_prefix` and `covered_project`
+justify checking prefixes and isolated positions before trying a joint
+column map. `check_aliases` proves that pointwise equal
+producer bindings preserve the check, including bounds. This permits
+skipping aliases **only in existence tests**, not when comparing costs.
+`Parameters.ParameterTrie.visit_exact` proves that pruning a finite
+label tree by a pin gives the same ordered leaves as filtering after
+flattening. It assumes a well-formed parameter and does not verify the
+Rust stack or the generator. The [graph operation](../../planning/planners/datalog/src/views.rs)
+excludes paths back to the consumer before offering the next choice.
+The proof does not certify the Rust enumerator or completeness for arbitrary
+equivalent queries.
+[ViewExtension](proofs/calculus/ViewExtension.v) proves the complementary
+case of introducing a relation. `union_requirements` characterizes the
+columns needed at all calls. `checked_program` lifts local reconstruction
+to preservation of the original least solution under a positive context.
+[The pass](../../frontends/datalog/passes/stratify/src/factor.rs) checks
+the caller variables against both sides of each interval and the head.
+`fewer_callers` proves monotonicity of the required columns under caller
+inclusion for fixed templates. The planner also checks the exact recovered
+intervals and grouping against the selection. The comparison reifies all
+three DOOP virtual dispatch callers and each of the three pairs, checks
+each expansion against the original body, proves the resulting instances
+and checks that every projected column is needed by a selected caller.
+This checks neither the Rust parser nor the enumeration of repeated subqueries.
+
+`make projection-fold` exports the actual DOOP producer clauses and removed
+rules with their original variable identities, not class numbers. It checks
+the replacement column, proves the original and renamed-main cases, and
+rejects the wrong column and an edge without a reachable-caller premise.
+It also extracts the projected slots and removed rules from a joint
+two-consumer selection, checks them with `checked_family`, checks all
+16 acyclic selections of three interchangeable predicates against
+`checked_program` with independently computed path lengths, and executes
+recursive examples with duplicate witnesses, repeated columns and other
+consumers. For the three-predicate fixture `checked_program` proves
+monotonicity and checks both inclusions between each producer and the
+union of retained and removed clauses at its original head. No assumption
+about producer completeness is required for this positive fragment.
+The Rust parser, reification, typed direct
+copies, correspondence to the surrounding equations and their monotonicity
+remain premises. No bag or round equivalence is claimed.
+
 [FiniteClosure](proofs/calculus/FiniteClosure.v) uses `Iteration.reference`
 on an enumeration containing every fact. For monotone `F`, `close(S)` is
 the least superset of `S` closed under `F`. Repeated entries are harmless.
@@ -223,6 +348,28 @@ gives the same saturation. `local_saturation` proves that replacing the
 step of one group by its entire closure preserves the least common solution
 with another group. Neither theorem proves fair scheduling, race freedom,
 or profitability.
+
+[Propagation](proofs/calculus/Propagation.v) fixes the unchanged columns
+of a row as a key. `guarded_paths` identifies `FiniteClosure.close` with
+reachability from that key's seeds. The guard applies to the **destination
+of each edge**, never to initial membership. `switch_after_prefix` permits
+a handoff from sparse rounds under the two inclusions above. With the edge
+itself as seed and no guards, `positive_paths` proves both left and right
+extension compute the same nonempty paths. `cycle_members` then uses
+[Diagonal](proofs/routes/Diagonal.v): only the diagonal can be replaced
+by membership in a nontrivial SCC or a self-loop.
+
+In [Round](../../frontends/datalog/languages/dl-round/src/propagation.rs),
+`recognize` checks the point, edge orientation and guard permutations;
+`transitive_closure` additionally checks the exact seed and endpoint.
+[Cycle replay](../../frontends/datalog/languages/dl-round/src/cycle.rs)
+checks private use and supported types. The planner and printers use the
+same two writer references. [Sweep eligibility](../../frontends/datalog/passes/optimizations/src/lib.rs)
+is separate: at most one positive guard fits the current mask, and automatic
+selection requires an input edge and a guard on a keyed relation.
+`make propagation` compares recognized column assignments on small graphs
+with the executable closure. The proof assumes the correct per-key inputs;
+neither source recognition, packing nor device iteration is verified by it.
 
 [HornClosure](proofs/calculus/HornClosure.v) specializes this to `Positive`'s
 nonempty witnesses. Frozen predicates have already been evaluated; ground
@@ -340,6 +487,28 @@ must return the same bag as its cached lookup. In contrast, a projected
 union can use `union_support` and `distinct_keys` when only membership
 is observed: two equal witnesses can produce one result instead of two.
 This composes with `Partition.admission`, not with a count of candidates.
+
+[MaterializationPlan](proofs/calculus/MaterializationPlan.v) lifts both
+laws to a publication epoch. A hole is a scheduled occurrence, not a
+rule name. Tag outputs by admission owner. `shared` requires each
+continuation to factor through the live columns of the same prefix; a
+buffer must retain one row per witness, including equal projections.
+`fused` exchanges witness and branch order under the same premise.
+`projected_union` permits duplicate elimination only for membership.
+`substitute` lifts membership through both the witness enumeration and
+the collection of groups. Given a partition of the occurrences,
+`epoch_admission` therefore allows ordinary and projected singletons
+alongside shared groups. A consumer counting candidates needs the
+stronger `epoch_bag` premise. Stale snapshots and changed owners have
+explicit counterexamples.
+
+The [GPU binder](../../backends/gpu/datalog/src/bindings.rs) decodes
+one evaluation per terminal, checks the required projected unions and
+checks the arena independently. [Shared replay](../../backends/gpu/datalog/src/shared.rs)
+reconstructs groups in schedule order within each publication cut.
+Union priority and deepest-prefix selection are policies, not premises
+of these theorems. The proof assumes local equivalences and the partition;
+it does not derive them from Rust syntax or verify the emitted kernels.
 
 These are laws about enumerations. They do not verify Rust dependency
 analysis, storage order, equality of physical snapshots, or the GPU
@@ -2024,6 +2193,22 @@ recorded counterpart up to permutation, and recorded keys lead their
 bound layouts, all reported final lookups are covered. `leading_keys_nested`
 and `incomparable_keys_impossible` justify rejecting incomparable demands
 on a single read. They do not prove that the chosen layouts minimize cost.
+
+`nested_sufficient` proves the converse for freely reorderable columns:
+given nonempty, duplicate-free demands within the schema, adjacent inclusion
+suffices. Stable partition of the remaining columns at each step produces a
+permutation that leads with every requested set. `frozen_prefix` proves that
+excluding just the last demand from the original order recovers the residual.
+`make -C doc/formal column-order` compares `demand_order` with executable
+`refine` for 341 assignments of up to four columns to three demands or the
+remaining payload. This is finite agreement, not a proof of the Rust code.
+
+The same partition puts available columns first for ordinary reads and
+grouping columns first for factored deltas. Only the former are bound keys.
+`direct_scan` characterizes when the partition leaves declaration order
+unchanged. Storage checks the factored order even for a direct delta scan;
+it cannot reorder that scan to meet a conflicting demand. The proofs take
+column roles as input; they do not infer dependencies in Rust expressions.
 
 [`datalog::requirements`](../../planning/planners/datalog/src/datalog.rs)
 links the actual prefix up to physical lowering. `Context::report`

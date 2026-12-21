@@ -411,6 +411,112 @@ fn main() {{
     print('Export, rule and backend choices: one budget and receipt, exact replay, identical separate pipeline, seven CPU rows.')
 
 
+def program_selection(work, outputs, compiler, backend):
+    """One cost search across different sources. Execute the selected macro body."""
+    guide = (ROOT / 'doc/pipeline.md').read_text().split('### Planning a rewritten program\n', 1)[1]
+    graph = guide.split('```text\n', 1)[1].split('\n```', 1)[0]
+    query = guide.split('```datalog\n', 1)[1].split('\n```', 1)[0]
+    (work / 'reuse.dl').write_text(graph)
+    facts = (work / 'facts.json').read_text()
+    binding = f'declared_evidence r##"{facts}"## {{ Edge = "Edge" full [x="x",y="y"]; }}'
+    (work / 'paths.dl').write_text(query.replace('output Reach;', binding + '\noutput Reach;'))
+    cmd = [outputs['cq-compile'], '--graph', 'reuse.dl', '--source', 'paths.dl',
+           '--compiler-hash', compiler, '--schedule', 'strategy.dl']
+    pin = ['--bind', 'reuse.Reach=Path(x,y)']
+
+    def select(out, *args):
+        return json.loads(subprocess.check_output(
+            [*cmd, '--emit', 'program', '--out', out, *args], cwd=work))
+
+    def reject(mode, *args):
+        failed = subprocess.run([*cmd, '--emit', mode, '--out', 'invalid.rs', *args],
+                                cwd=work, capture_output=True)
+        if not failed.returncode or failed.stdout or (work / 'invalid.rs').exists():
+            raise SystemExit('Invalid program search published a result')
+        return failed.stderr.decode()
+
+    if 'different source' not in reject('pipeline', *pin):
+        raise SystemExit('Pipeline-only mode must not detach a rewrite from its query')
+    if 'more than 3 plans' not in reject('program', '--max-plans', '3'):
+        raise SystemExit('Source and delivery choices must share the plan limit')
+    best = select('best-body.rs', '--max-plans', '4')
+    chosen = select('body.rs', *pin, '--max-plans', '2')
+    inline = select('inline.rs', '--bind', 'reuse.Reach=inline')
+    if (chosen['input_hash'] == inline['input_hash'] or best not in (chosen, inline)
+            or dict(chosen['bindings'])['reuse.Reach'] != 'Path(x,y)'):
+        raise SystemExit('Wrong source or bindings on joint plan')
+    packet = (work / 'body.rs').read_text()
+    if 'declared_evidence' in packet or 'Step :' in packet or 'Step :' not in (work / 'inline.rs').read_text():
+        raise SystemExit('Expected just the selected rules, without planning evidence')
+    replay = ['--replay-selection', 'choice.json']
+    saved = work / 'choice.json'
+    saved.write_text(json.dumps(chosen))
+    if select('body-replay.rs', *replay) != chosen or packet != (work / 'body-replay.rs').read_text():
+        raise SystemExit('Program replay did not reproduce the selected rules and pipeline')
+    saved.write_text(json.dumps(dict(chosen, input_hash=inline['input_hash'])))
+    if 'another input' not in reject('program', *replay):
+        raise SystemExit('A different source identity must invalidate replay')
+    strategy = work / 'strategy.dl'
+    strategy.write_text(backend + strategy.read_text())
+    via_backend = select('backend-body.rs', *pin, '--max-plans', '4')
+    if via_backend['input_hash'] != chosen['input_hash'] or (work / 'backend-body.rs').read_text() != packet:
+        raise SystemExit('Backend search lost the selected source')
+
+    # Same input and delivery strategy, but introduce a new recursive IDB.
+    # Program mode must carry it through export, costing, replay and execution.
+    (work / 'reuse.dl').write_text(graph.replace('views::projections[reuse]', 'views::factor[joins]'))
+    site = 'joins.Step@0..2'
+    materialize = ['--bind', f'{site}=materialize']
+    if 'different source' not in reject('pipeline', *materialize):
+        raise SystemExit('A private definition escaped in pipeline-only mode')
+    factored = select('factored.rs', *materialize)
+    original = select('unfactored.rs', '--bind', f'{site}=inline')
+    winner = select('factor-best.rs')
+    if (winner not in (original, factored) or original['input_hash'] != inline['input_hash']
+            or factored['input_hash'] == original['input_hash']
+            or dict(factored['bindings'])[site] != 'materialize'):
+        raise SystemExit('Incorrect factored program identity or selection')
+    saved.write_text(json.dumps(factored))
+    shared = (work / 'factored.rs').read_text()
+    if select('factor-replay.rs', *replay) != factored or (work / 'factor-replay.rs').read_text() != shared:
+        raise SystemExit('Program replay lost the synthesized relation')
+
+    # The third head needs y, but sharing only Step and Extend need not keep it.
+    with_third = query + '\nAlso: Path(*x,*y) :- Reach(x,y), Edge(y,z);\n'
+    (work / 'paths.dl').write_text(with_third.replace('output Reach;', binding + '\noutput Reach;'))
+    pair = 'materialize(Step@0..2,Extend@0..2)'
+    for invalid in ('materialize(Extend@0..2,Step@0..2)', 'materialize(Step@0..2)',
+                    'materialize(Step@0..2,Extend@0..2,Also@0..2)'):
+        reject('program', '--bind', f'{site}={invalid}')
+    selected = select('pair.rs', '--bind', f'{site}={pair}')
+    if dict(selected['bindings'])[site] != pair:
+        raise SystemExit('Caller selection lost its exact binding')
+    saved.write_text(json.dumps(selected))
+    partial = (work / 'pair.rs').read_text()
+    if select('pair-replay.rs', *replay) != selected or (work / 'pair-replay.rs').read_text() != partial:
+        raise SystemExit('Caller selection did not replay exactly')
+
+    source = work / 'paths.rs'
+    source.write_text(f'''#![recursion_limit = "512"]
+fn main() {{
+    let edges: [(i32, i32); {len(EDGES)}] = {EDGES};
+    let mut rows: Vec<_> = cq_datalog::datalog! {{ {packet} }}.collect();
+    let mut shared: Vec<_> = cq_datalog::datalog! {{ {shared} }}.collect();
+    let mut partial: Vec<_> = cq_datalog::datalog! {{ {partial} }}.collect();
+    rows.sort_unstable();
+    shared.sort_unstable();
+    partial.sort_unstable();
+    assert_eq!(partial, rows);
+    assert_eq!(rows, {[(x, y) for x in range(4) for y in range(x + 1, 5)]});
+    assert_eq!(shared, rows);
+}}
+''')
+    build = rustc(outputs, source, 'cq_datalog', 'mini_linq', 'cq_storage')
+    subprocess.run([*build, '-o', work / 'paths'], cwd=ROOT, check=True)
+    subprocess.run([work / 'paths'], cwd=work, check=True)
+    print('Projection, shared join and caller subset: joint search, exact program replay, ten CPU rows each.')
+
+
 def target_selection(work, outputs, compiler):
     """Exercise target-specific graph results and planning, without GPU execution."""
     guide = (ROOT / 'doc/pipeline.md').read_text().split('### Parallel and GPU graph results\n', 1)[1]
@@ -642,6 +748,7 @@ fn main() {{
     subprocess.run([*command, '-o', work / 'replay'], cwd=ROOT, check=True)
     subprocess.run([work / 'replay'], cwd=work, check=True)
     joint_selection(work / 'joint', outputs, compiler, backend)
+    program_selection(work / 'joint', outputs, compiler, backend)
     target_selection(work, outputs, compiler)
     nested(work, outputs, expected)
     specialization(work, outputs)

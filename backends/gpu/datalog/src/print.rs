@@ -833,7 +833,8 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
     crate::storage::check_device(&program.storage)?;
     round::contract::check(program)?;
     let mut rule_inputs = crate::rule_inputs::Inputs::check(program, hooks)?;
-    let shared = crate::bindings::checked(program)?;
+    let crate::bindings::Checked { terminals, heads, shared } = crate::bindings::checked(program)?;
+    let heads = &heads;
     let full_states = FullStates::build(&program.storage)?;
     ensure(
         program.policy.timing == "none",
@@ -977,7 +978,7 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
                     no_work_sharing_holes.insert(rule.hole);
                 }
             }
-            if manual.is_some() && crate::bindings::head_argument(&program.holes[rule.hole]) {
+            if manual.is_some() && heads.contains(&rule.hole) {
                 return Err(syn::Error::new_spanned(rule, format!(
                     "hole hook `{label}` requires a legacy batch; include \"{label}\" in bind_round's legacy(...) exclusions"
                 )));
@@ -1021,14 +1022,13 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
         return Err(syn::Error::new(proc_macro2::Span::call_site(), format!("hole hook `{unknown}` names no rule version")));
     }
     let excluded: BTreeSet<_> = replaced.keys().chain(resume_passes.keys()).copied().collect();
-    let heads = program.holes.iter().enumerate().filter(|(_,h)| crate::bindings::head_argument(h)).map(|(i,_)| i).collect();
     let mut shared_epochs = BTreeMap::new();
     let mut shared_sinks = BTreeMap::new();
     for (epoch,groups) in shared {
         let mut emission = SharedEpoch::default();
         for group in groups {
             if group.holes().any(|i| excluded.contains(&i)) { continue; }
-            shared_sinks.extend(crate::shared::lower(&group, &heads, &mut emission));
+            shared_sinks.extend(crate::shared::lower(&group, heads, &mut emission));
         }
         if emission.slots != 0 { shared_epochs.insert(epoch, emission); }
     }
@@ -1040,9 +1040,8 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
         .filter(|rule| program.storage.seminaive.variants[rule.variant].factorize_delta)
         .map(|rule| rule.hole).collect();
     let writer = |i: usize| {
-        let h = &program.holes[i];
         !observes_witnesses && !replaced.contains_key(&i) && !shared_sinks.contains_key(&i)
-            && !crate::bindings::head_argument(h)
+            && !heads.contains(&i)
     };
     // GPU-WriterLanes: a recursive stratum forks a writer lane for a head only
     // when a grouped-head writer or a syntactically replay-safe private writer
@@ -1052,7 +1051,7 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
             .filter(|(_, s)| !s.steps.is_empty())
             .flat_map(|(index, s)| s.seeds.iter().chain(&s.steps).filter(move |rule| {
                 let h = &program.holes[rule.hole];
-                crate::bindings::head_argument(h)
+                heads.contains(&rule.hole)
                     || (!cursor && writer(rule.hole) && crate::bindings::head_replay_safe(&h.cq))
             }).map(move |rule| (index, rule.head)))
             .collect()
@@ -1168,15 +1167,15 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
         let ordinary = |hole: usize| set_writers.contains(&hole) && terminal(hole);
         for (index, stratum) in context.strata.iter().enumerate() {
             let Some(cycle) = round::cycle::recognize(program, index) else { continue };
-            let writers = [stratum.seeds[0].hole, stratum.steps[0].hole];
-            if selected.is_some_and(|variants| !variants.contains(&cycle.variant))
+            let writers = cycle.paths.writers().map(|rule| rule.hole);
+            if selected.is_some_and(|variants| !variants.contains(&cycle.paths.step.variant))
                 || !ordinary(context.strata[cycle.consumer].seeds[0].hole)
                 || stratum.view_holes.iter().any(|entry| !terminal(entry.hole))
                 || writers.iter().any(|i| !ordinary(*i) || excluded.contains(i)
                     || balanced_holes.contains(i) || factored.contains(i) || shared_sinks.contains_key(i))
-                || [cycle.edge, cycle.closure, cycle.result].iter().any(|&i|
+                || [cycle.paths.edge, cycle.paths.step.head, cycle.result].iter().any(|&i|
                     device.relations[i].input.columns.iter().any(|column| column.codec.is_some()))
-                || context.relations[cycle.edge].providers.canonical.is_none()
+                || context.relations[cycle.paths.edge].providers.canonical.is_none()
             {
                 continue;
             }
@@ -1207,12 +1206,13 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
         }
         let generate = || {
             let mut pipeline = hole.invocation_pipeline()?;
+            // Keep the recorded arena (including its hygiene) even when a
+            // hook displaces a whole shared group. The marker is not a CQ option.
+            pipeline.passes.last_mut().expect("checked terminal").arguments = terminals[index].arena.clone();
             for pass in &mut pipeline.passes {
                 pass.arguments = rule_inputs.respan(std::mem::take(&mut pass.arguments));
             }
             let terminal = pipeline.passes.last_mut().expect("checked GPU batch terminal");
-            let (choice, ordinary) = crate::union_project::split(&crate::shared::unpack(&terminal.arguments)?.1)?;
-            terminal.arguments = ordinary;
             if private.contains(&index) {
                 let arena = &terminal.arguments;
                 terminal.arguments = quote!(private; #arena);
@@ -1248,7 +1248,7 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
             terminal.arguments = quote!(datalog_rule(#label, encoded #encoded); #arena);
             let ordinary = pipeline.start(cq.to_token_stream())?;
             if observes_witnesses { return Ok(ordinary); }
-            let Some(plan) = choice else { return Ok(ordinary) };
+            let Some(plan) = terminals[index].union() else { return Ok(ordinary) };
             // The checked roles name CQ declarations *after* the scan/host
             // substitutions. No dependency on the order parameters were printed.
             let source = |role: &Ident| {
@@ -1258,7 +1258,7 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
             };
             let (driver, lookup) = (source(&plan.driver)?, source(&plan.lookup)?);
             let (witness, group) = (plan.witness_second, plan.group_first);
-            let result = if crate::bindings::head_argument(hole) || private.contains(&index) { quote!(Some(batch)) } else { quote!(batch) };
+            let result = if heads.contains(&index) || private.contains(&index) { quote!(Some(batch)) } else { quote!(batch) };
             let deferred = if private.contains(&index) { quote!(None) } else { quote!(unreachable!("private union without a private writer slot")) };
             syn::parse2(quote!({
                 match ::gpu_datalog_runtime::union_project::execute(
@@ -1305,7 +1305,7 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
             let arena = &device.relations[owners[index]].arena;
             let declared = parameters.iter().map(|(parameter, _, ty)| quote!(#parameter: &#ty));
             let batch = quote!(::gpu_relational_runtime::CandidateBatch);
-            let result = if crate::bindings::head_argument(hole) || private.contains(&index) {
+            let result = if heads.contains(&index) || private.contains(&index) {
                 quote!(::core::option::Option<#batch>)
             } else {
                 batch
@@ -1340,8 +1340,7 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
     let mut initialize = Vec::new();
     let mut union_inventory = Vec::new();
     for rule in context.strata.iter().flat_map(|s| s.seeds.iter().chain(&s.steps)) {
-        let terminal = program.holes[rule.hole].pipeline.passes.last().expect("checked terminal");
-        let (Some(plan), _) = crate::union_project::split(&crate::shared::unpack(&terminal.arguments)?.1)? else { continue };
+        let Some(plan) = terminals[rule.hole].union() else { continue };
         if observes_witnesses || replaced.contains_key(&rule.hole) { continue; }
         let label = version_label(program, rule.variant, rule.head);
         union_inventory.push(format!("gpu_union_plan\t{label}#{}\tdriver={}\tlookup={}\twitness_col={}\tgroup_head_col={}",
@@ -1649,10 +1648,11 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
             let canonical = |i: usize| context.relations[i].providers.canonical_layout();
             // Either canonical edge order is valid: transposing the graph
             // preserves its cycles. Diagonal tuples are their own transpose.
-            let edge = &context.layouts[canonical(cycle.edge)].host;
-            let state = local("layout", canonical(cycle.closure));
-            let fresh = local("fresh", cycle.closure);
-            let size = local("admit_input_len", cycle.closure);
+            let edge = &context.layouts[canonical(cycle.paths.edge)].host;
+            let closure = cycle.paths.step.head;
+            let state = local("layout", canonical(closure));
+            let fresh = local("fresh", closure);
+            let size = local("admit_input_len", closure);
             // The initial state is empty and the emitted batch is already
             // sorted and distinct. Replay the ordinary seed transaction from
             // its publication boundary, including delta and filtered views.
@@ -1685,9 +1685,9 @@ pub fn compile_with(program: &Program, hooks: &HoleHooks) -> syn::Result<syn::Ex
             initial.extend(quote!(let mut #saved = #host.clone();));
             advance.extend(quote!(let #old = ::core::mem::replace(&mut #saved, #host.clone());));
         }
-        let (seed_groups, seed) = phase(program, &full_states, index, round::schedule::SEED, &holes, &shared_epochs, &private, &owner_private, &gates, &old_reads, &lanes)?;
+        let (seed_groups, seed) = phase(program, &full_states, index, round::schedule::SEED, &holes, &shared_epochs, heads, &private, &owner_private, &gates, &old_reads, &lanes)?;
         let seed = quote!(#initial #seed_runner(#[inline] || -> ::gpu_relational_runtime::Result<()> { #seed Ok(()) })?;);
-        let (step_groups, step) = phase(program, &full_states, index, round::schedule::STEP, &holes, &shared_epochs, &private, &owner_private, &gates, &old_reads, &lanes)?;
+        let (step_groups, step) = phase(program, &full_states, index, round::schedule::STEP, &holes, &shared_epochs, heads, &private, &owner_private, &gates, &old_reads, &lanes)?;
         let step = quote!(#step_runner(#[inline] || -> ::gpu_relational_runtime::Result<()> { #advance #step Ok(()) })?;);
         let lengths = stratum
             .termination
@@ -2109,6 +2109,7 @@ fn phase(
     phase: &str,
     holes: &[TokenStream],
     shared: &BTreeMap<(usize,&str,usize),SharedEpoch>,
+    heads: &BTreeSet<usize>,
     private: &BTreeSet<usize>,
     owner_private: &BTreeSet<usize>,
     gates: &[Option<TokenStream>],
@@ -2168,14 +2169,14 @@ fn phase(
             round_shared.is_none() && epoch.publications.len() == 1 && !epoch.rules.is_empty() &&
             epoch.rules.iter().all(|&r| {
                 let rule = &rules[r];
-                rule.head == rel && (crate::bindings::head_argument(&program.holes[rule.hole])
+                rule.head == rel && (heads.contains(&rule.hole)
                     || epoch.rules.len() == 1 && private.contains(&rule.hole))
             })
         );
         for rule_index in epoch.rules {
             let rule = &rules[rule_index];
             let candidates = local("candidates", rule.head);
-            let head = crate::bindings::head_argument(&program.holes[rule.hole]);
+            let head = heads.contains(&rule.hole);
             let member = head || private.contains(&rule.hole);
             // An owner-arena private writer is a cut member that stays on its
             // head's owner stream (no lane move, no lost owner/lane overlap).

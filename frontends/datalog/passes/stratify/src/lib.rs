@@ -3,8 +3,20 @@ use cq_datalog_support::ensure;
 use cq_lang_datalog_source as source;
 use cq_lang_datalog_strata as strata;
 use std::collections::BTreeSet;
+pub mod factor;
+pub mod fold_projection;
 pub mod invariants;
 pub mod shared_filters;
+pub mod unfold;
+
+// Both directions of substitution use direct copies, not arbitrary Rust.
+fn projection(term: &syn::Expr) -> Option<&syn::Ident> {
+    use cq_syntax::rust;
+    match rust::unparen(term) {
+        syn::Expr::Unary(u) if matches!(u.op, syn::UnOp::Deref(_)) => rust::variable(&u.expr),
+        other => rust::variable(other),
+    }
+}
 pub fn compile(source: &source::Program) -> syn::Result<strata::Program> {
     let analysis = source::contract::check(source)?;
     let graph = &analysis.graph;

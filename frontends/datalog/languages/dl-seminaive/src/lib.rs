@@ -8,7 +8,7 @@
 //! order before comparison. Opaque total Rust imposes no written-order chain.
 //! DL-Specialize views head no rule, so they produce no variants; an `R_P`
 //! occurrence is changing iff R's would be, and reads `R_P`'s own delta.
-use cq_datalog_support::{Fresh, ensure};
+use cq_datalog_support::{Fresh, ensure, key_first};
 pub use cq_lang_datalog_strata as strata;
 use cq_syntax::symbol_name;
 use proc_macro2::TokenStream;
@@ -134,7 +134,7 @@ fn delta_root(variant: &Variant) -> Option<&cq_syntax::Atom> {
 // Factorization.factor: only the work before payload restoration must be
 // independent of P. For a rejoin the wildcards mark P explicitly. Otherwise
 // conservatively count even identifiers inside opaque Rust expressions.
-fn delta_payload(variant: &Variant) -> Option<impl Iterator<Item = bool> + '_> {
+fn delta_payload(variant: &Variant) -> Option<impl ExactSizeIterator<Item = bool> + '_> {
     let atom = delta_root(variant)?;
     fn count(tokens: TokenStream, counts: &mut BTreeMap<String, usize>) {
         for token in tokens {
@@ -177,14 +177,8 @@ pub fn can_factor_delta(variant: &Variant) -> bool {
 /// each row's payload P for the head or by DL-RejoinPayload. Storage needs
 /// the stable J ++ P permutation, not just eligibility.
 pub fn factorized_delta(variant: &Variant) -> Option<Vec<usize>> {
-    let mut keys = Vec::new();
-    let mut payload = Vec::new();
-    for (column, deferred) in delta_payload(variant)?.enumerate() {
-        if deferred { payload.push(column) } else { keys.push(column) }
-    }
-    if keys.is_empty() || payload.is_empty() { return None; }
-    keys.extend(payload);
-    Some(keys)
+    let (columns, key) = key_first(delta_payload(variant)?.map(|deferred| !deferred));
+    (key != 0 && key != columns.len()).then_some(columns)
 }
 
 /// Formal rule DL-RejoinPayload (distinct-key rule B): a delta variant with an

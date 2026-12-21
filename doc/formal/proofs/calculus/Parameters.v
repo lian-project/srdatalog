@@ -1,4 +1,4 @@
-From Stdlib Require Import List Sorting.Permutation.
+From Stdlib Require Import List Sorting.Permutation PeanoNat.
 From Calculus Require Import Symbolic.
 Import ListNotations.
 Unset Implicit Arguments.
@@ -206,6 +206,77 @@ Arguments parameter {K V X} _ _ _.
 Arguments subst {K V X Y} _ _.
 Arguments paths {K V X} _.
 
+(* Search::trie refines one parameter, not a sequence of independent
+   parameters. Prefixes have no entry in the environment. At any subtree,
+   pruning by the requested word commutes with flattening its leaves. *)
+Module ParameterTrie.
+Section PrefixSearch.
+  Context {X : Type}.
+  Definition word := list nat.
+  Inductive domain :=
+  | leaf (x : X)
+  | branches (children : list (word * domain)).
+  Definition matches_pin (pin : option word) (s : word) :=
+    match pin with
+    | None => true
+    | Some w => if list_eq_dec Nat.eq_dec s w then true else false
+    end.
+  Fixpoint flatten (s : word) (t : domain) : list (word * X) :=
+    match t with
+    | leaf x => [(s,x)]
+    | branches bs => flat_map (fun b => flatten (s ++ fst b) (snd b)) bs
+    end.
+  Fixpoint visit (pin : option word) (s : word) (t : domain) : list (word * X) :=
+    if match pin with
+       | None => true
+       | Some w => if list_eq_dec Nat.eq_dec (firstn (length s) w) s then true else false
+       end
+    then match t with
+         | leaf x => if matches_pin pin s then [(s,x)] else []
+         | branches bs => flat_map (fun b => visit pin (s ++ fst b) (snd b)) bs
+         end
+    else [].
+
+  Lemma flatten_suffix : forall t s w x, In (w,x) (flatten s t) ->
+    exists r, w = s ++ r.
+  Proof.
+    fix IH 1. intros [y|bs] s w x.
+    - cbn. intros [E|[]]. inversion E. exists []. now rewrite app_nil_r.
+    - cbn. induction bs as [|[p t] bs H]; [contradiction|].
+      cbn. rewrite in_app_iff. intros [K|K]; [|now apply H].
+      destruct (IH t _ _ _ K) as [r ->]. exists (p ++ r). now rewrite app_assoc.
+  Qed.
+
+  Theorem visit_exact pin : forall t s,
+    visit pin s t = filter (fun b => matches_pin pin (fst b)) (flatten s t).
+  Proof.
+    fix IH 1. intros t s.
+    assert (H : match pin with
+      | None => true
+      | Some w => if list_eq_dec Nat.eq_dec (firstn (length s) w) s then true else false
+      end = true \/ filter (fun b => matches_pin pin (fst b)) (flatten s t) = []).
+    { clear IH. destruct pin as [w|]; [|now left].
+      destruct (list_eq_dec Nat.eq_dec (firstn (length s) w) s) as [E|N]; [now left|right].
+      destruct (filter (fun b => matches_pin (Some w) (fst b)) (flatten s t))
+        as [|[u x] l] eqn:F; [reflexivity|].
+      exfalso. assert (I : In (u,x) (filter (fun b => matches_pin (Some w) (fst b)) (flatten s t)))
+        by (rewrite F; now left).
+      apply filter_In in I as [I M]. destruct (flatten_suffix _ _ _ _ I) as [r ->].
+      cbn [matches_pin fst] in M. destruct (list_eq_dec Nat.eq_dec (s ++ r) w);
+        [subst w|discriminate]. apply N. now rewrite firstn_app, firstn_all, Nat.sub_diag, app_nil_r. }
+    destruct t as [x|bs]; cbn [visit flatten];
+      destruct (match pin with
+        | None => true
+        | Some w => if list_eq_dec Nat.eq_dec (firstn (length s) w) s then true else false
+        end); try (destruct H as [H|H]; [discriminate|exact (eq_sym H)]).
+    - cbn. now destruct (matches_pin pin s).
+    - clear H. induction bs as [|[p t] bs H]; [reflexivity|].
+      cbn [flat_map]. rewrite filter_app, IH, H. reflexivity.
+  Qed.
+End PrefixSearch.
+
+Print Assumptions visit_exact.
+End ParameterTrie.
 Print Assumptions valid_subst.
 Print Assumptions equivalent_refl.
 Print Assumptions equivalent_sym.

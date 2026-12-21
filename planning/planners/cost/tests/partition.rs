@@ -318,7 +318,7 @@ fn private_diagonal_requires_both_writers_and_preserves_the_rounds_control() {
     let plan = formula::gpu(&input, &evidence, None).unwrap();
     let replay = device_round(&plain, syn::parse_str(&plan.pipeline).unwrap()).unwrap();
     let cycle = cq_lang_datalog_round::cycle::recognize(&replay, 0).unwrap();
-    assert_eq!(plan.scheduling[&cycle.variant].recursion, Some(Recursion::CycleMembers));
+    assert_eq!(plan.scheduling[&cycle.paths.step.variant].recursion, Some(Recursion::CycleMembers));
     let saved = formula::native::schedule(&input, &plan).unwrap();
     let (compiler, strategy) = formula::native::parse(input.configuration.target, &saved).unwrap();
     let program = strategy.constrain(Default::default()).unwrap().replay(&Default::default()).unwrap();
@@ -334,7 +334,7 @@ fn private_diagonal_requires_both_writers_and_preserves_the_rounds_control() {
             Some(v) => { tuning.variants.insert(v, RuleConstraints::one::<formula::schedule::packages::SplitLevels>(true)); }
         }
         let fallback = formula::plan_constrained(&input, &evidence, None, Default::default(), &tuning, |env| env.standard()).unwrap();
-        assert_eq!(fallback.scheduling[&cycle.variant].recursion, Some(Recursion::Rounds));
+        assert_eq!(fallback.scheduling[&cycle.paths.step.variant].recursion, Some(Recursion::Rounds));
         assert_ne!(fallback.pipeline_hash, plan.pipeline_hash);
     }
 }

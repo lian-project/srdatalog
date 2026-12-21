@@ -23,7 +23,7 @@
 //! rule specialization changed beyond its view reads. The invariants are
 //! certified on the program with its views erased.
 use cq_datalog_support::{Fresh, ensure};
-pub use cq_lang_cq::{BodyItem, Query};
+pub use cq_lang_cq::{BodyItem, Query, group};
 use cq_stage::Language;
 use cq_syntax::{RelationDecl, rust, symbol_name};
 use proc_macro2::TokenStream;
@@ -334,9 +334,10 @@ pub struct Graph {
 }
 impl Graph {
     pub fn index(&self, id: &Ident) -> syn::Result<usize> {
+        let name = symbol_name(id);
         self.names
             .iter()
-            .position(|s| *s == symbol_name(id))
+            .position(|s| *s == name)
             .ok_or_else(|| syn::Error::new_spanned(id, "undeclared relation"))
     }
     pub fn new(p: &Program) -> syn::Result<Self> {
@@ -344,14 +345,6 @@ impl Graph {
         cq_syntax::check_input_declarations(
             p.declarations.iter().filter(|declaration| !p.guard(&declaration.name)),
         )?;
-        let mut declared = BTreeSet::new();
-        for declaration in &p.declarations {
-            ensure(
-                declared.insert(symbol_name(&declaration.name)),
-                &declaration.name,
-                "relation is declared more than once",
-            )?;
-        }
         let names: Vec<_> = p
             .declarations
             .iter()
@@ -362,12 +355,15 @@ impl Graph {
             names,
             edges: Vec::new(),
         };
-        let positions: BTreeMap<_, _> = g
-            .names
-            .iter()
-            .enumerate()
-            .map(|(index, name)| (name.as_str(), index))
-            .collect();
+        // Include guards too: they bypass CQ's declaration check.
+        let mut positions = BTreeMap::new();
+        for (index, name) in g.names.iter().enumerate() {
+            ensure(
+                positions.insert(name.as_str(), index).is_none(),
+                &p.declarations[index].name,
+                "relation is declared more than once",
+            )?;
+        }
         let index = |id: &Ident| {
             positions
                 .get(symbol_name(id).as_str())
@@ -607,6 +603,36 @@ pub fn check_rewrite(source: &Program, target: &Program) -> syn::Result<()> {
     check_rewrite_admitted(source, target)
 }
 
+/// Publication boundary for a new, self-contained program. Unlike an
+/// in-place rewrite it may append private set IDBs. It must not add host
+/// inputs, change existing declarations, or expose extra results or rounds.
+/// As with `check_rewrite`, the provider must establish semantic equivalence.
+pub fn check_extension(source: &Program, target: &Program) -> syn::Result<()> {
+    if target.declarations.len() <= source.declarations.len() {
+        return check_rewrite(source, target);
+    }
+    contract::check(source)?;
+    contract::check(target)?;
+    ensure(
+        !source.specialized()
+            && !target.specialized()
+            && source.invariants.is_empty()
+            && target.invariants.is_empty()
+            && source.observer.is_none()
+            && target.observer.is_none()
+            && source.name == target.name
+            && target.declarations.starts_with(&source.declarations)
+            && target.declarations[source.declarations.len()..]
+                .iter()
+                .all(|d| d.value.is_none())
+            && source.outputs == target.outputs
+            && source.evidence == target.evidence
+            && source.declared_evidence == target.declared_evidence,
+        target,
+        "expected only private derived relations in a Source extension",
+    )
+}
+
 // The stage runner has already checked both operands.
 fn check_rewrite_admitted(source: &Program, target: &Program) -> syn::Result<()> {
     // DL-Specialize: views are definitional, so a rewrite that adds them is
@@ -651,16 +677,12 @@ impl Language for Program {
         check_rewrite_admitted(source, target)
     }
 }
-/// Reusable rule checker with one source-wide fresh-name allocator and schema.
-///
-/// All declarations are validated, including unused ones. Each CQ projection
-/// carries only its referenced declarations, so unrelated schemas are not
-/// cloned, printed, parsed or checked again for every rule. CQ still performs
-/// its own scope checks and relational-predicate validation.
+/// Validate the entire schema once, then project each rule directly into
+/// typed CQ. CQ still checks scope, predicates and the referenced schemas.
 pub struct QueryChecker<'a> {
     name: &'a Ident,
     checked_head: Ident,
-    declarations: BTreeMap<String, (usize, &'a RelationDecl, TokenStream)>,
+    declarations: BTreeMap<String, (usize, &'a RelationDecl)>,
     declaration_check: syn::Result<()>,
     /// DL-ViewGuard: zero-column views and their zero-column deltas (caller
     /// declarations the source does not declare), removed before CQ.
@@ -696,11 +718,20 @@ impl<'a> QueryChecker<'a> {
             }
             context
                 .entry(symbol_name(&declaration.name))
-                .or_insert_with(|| (index, declaration, declaration.to_token_stream()));
+                .or_insert((index, declaration));
         }
+        // Only relation names share the synthetic head's namespace. For a
+        // separately supplied schema retain the standalone collision check:
+        // its extra declarations did not participate in source freshening.
+        let checked_head = if std::ptr::eq(declarations, p.declarations.as_slice()) {
+            let names = p.declarations.iter().map(|d| &d.name);
+            Fresh::new(quote!(#(#names)*)).id("checked_head")
+        } else {
+            Fresh::new(p).id("checked_head")
+        };
         Self {
             name: &p.name,
-            checked_head: Fresh::new(p).id("checked_head"),
+            checked_head,
             declarations: context,
             declaration_check,
             guards,
@@ -712,15 +743,21 @@ impl<'a> QueryChecker<'a> {
         let head = self
             .declarations
             .get(&symbol_name(&q.head.relation))
-            .map(|(_, declaration, _)| *declaration)
+            .map(|(_, declaration)| *declaration)
             .ok_or_else(|| syn::Error::new_spanned(&q.head, "undeclared rule head"))?;
         ensure(
             q.head.args.len() == head.arity(),
             &q.head,
             "head arity mismatch",
         )?;
-        let mut query = q.clone();
-        for item in &query.body {
+        let mut negative = false;
+        let mut resolve = false;
+        for item in &q.body {
+            negative |= matches!(item, BodyItem::Negation(_));
+            resolve |= matches!(
+                item,
+                BodyItem::Constraint(_) | BodyItem::Equality(_) | BodyItem::Block(_)
+            );
             if let BodyItem::Filter(filter) = item {
                 ensure(
                     !matches!(rust::unparen(&filter.condition), Expr::Let(_)),
@@ -729,82 +766,61 @@ impl<'a> QueryChecker<'a> {
                 )?;
             }
         }
-        let bound = cq_lang_cq::blocks::bound(&query.body);
-        // Rule variables are every name a body clause binds or reads, including
-        // branch-local and negated ones. A bare head variable is a relational
-        // projection and must be bound; a Rust head expression is opaque and
-        // must find each rule variable it names bound. Its other free names are
-        // host captures (contract 7: placement by free variables, no recognition).
-        let mut rule_variables: BTreeSet<String> = bound.keys().cloned().collect();
-        for item in cq_lang_cq::blocks::walk(&query.body) {
-            match item {
-                BodyItem::Positive { atom } => {
-                    rule_variables.extend(atom.variables().map(symbol_name))
-                }
-                BodyItem::Negation(negative) => {
-                    rule_variables.extend(negative.atom.variables().map(symbol_name))
-                }
-                BodyItem::Let(binding) => {
-                    rule_variables.extend(rust::bindings(&binding.pattern).iter().map(symbol_name))
-                }
-                BodyItem::For(binding) => {
-                    rule_variables.extend(rust::bindings(&binding.pattern).iter().map(symbol_name))
-                }
-                _ => {}
+        let bound = cq_lang_cq::blocks::bound(&q.body);
+        // Bare names must be bound. Other expressions may also read host
+        // values. Of the rule names, only negative and branch-local ones
+        // can be missing from `bound`; CQ checks branch escape separately.
+        for arg in &q.head.args {
+            if let Some(id) = rust::variable(arg) {
+                ensure(
+                    bound.contains_key(&symbol_name(id)),
+                    arg,
+                    "head variable must be range restricted",
+                )?;
             }
         }
-        for arg in &q.head.args {
-            let needed: BTreeSet<String> = match rust::variable(arg) {
-                Some(id) => BTreeSet::from([symbol_name(id)]),
-                None => rust::free_variables(arg)
-                    .names
-                    .intersection(&rule_variables)
-                    .cloned()
-                    .collect(),
-            };
-            ensure(
-                needed.iter().all(|name| bound.contains_key(name)),
-                arg,
-                "head variable must be range restricted",
-            )?;
-        }
-        // Each projection is an independent CQ program, so reuse precisely the
-        // name that a standalone check would allocate from the source tokens.
+        let mut query = q.clone();
         query.head.relation = self.checked_head.clone();
         let mut output = head.clone();
         output.name = self.checked_head.clone();
-        let locals = bound.keys().cloned().collect();
-        let mut scope = BTreeSet::new();
-        for item in &mut query.body {
-            match item {
-                BodyItem::Negation(negative) => {
-                    for arg in &negative.atom.args {
-                        if matches!(rust::unparen(arg), Expr::Infer(_)) {
-                            continue;
+        if negative {
+            let locals = bound.into_keys().collect();
+            let mut scope = BTreeSet::new();
+            for item in &mut query.body {
+                match item {
+                    BodyItem::Negation(negative) => {
+                        for arg in &negative.atom.args {
+                            if matches!(rust::unparen(arg), Expr::Infer(_)) {
+                                continue;
+                            }
+                            if let Some(id) = rust::variable(arg) {
+                                ensure(
+                                    scope.contains(&symbol_name(id)),
+                                    arg,
+                                    "negation variable must be bound before the clause",
+                                )?;
+                            } else {
+                                let free = rust::free_variables(arg);
+                                ensure(
+                                    !free.opaque && free.dependencies(&locals).is_empty(),
+                                    arg,
+                                    "negation constants must not depend on rule-local bindings",
+                                )?;
+                            }
                         }
-                        if let Some(id) = rust::variable(arg) {
-                            ensure(
-                                scope.contains(&symbol_name(id)),
-                                arg,
-                                "negation variable must be bound before the clause",
-                            )?;
-                        } else {
-                            let free = rust::free_variables(arg);
-                            ensure(
-                                !free.opaque && free.dependencies(&locals).is_empty(),
-                                arg,
-                                "negation constants must not depend on rule-local bindings",
-                            )?;
-                        }
+                        *item = BodyItem::Positive {
+                            atom: negative.atom.clone(),
+                        };
                     }
-                    *item = BodyItem::Positive {
-                        atom: negative.atom.clone(),
-                    };
+                    BodyItem::Positive { atom } => scope.extend(atom.variables().map(symbol_name)),
+                    BodyItem::Let(binding) => {
+                        scope.extend(rust::bindings(&binding.pattern).iter().map(symbol_name))
+                    }
+                    BodyItem::For(binding) => {
+                        scope.extend(rust::bindings(&binding.pattern).iter().map(symbol_name))
+                    }
+                    _ => {}
                 }
-                BodyItem::Positive { atom } => scope.extend(atom.variables().map(symbol_name)),
-                BodyItem::Let(binding) => scope.extend(rust::bindings(&binding.pattern).iter().map(symbol_name)),
-                BodyItem::For(binding) => scope.extend(rust::bindings(&binding.pattern).iter().map(symbol_name)),
-                _ => {}
             }
         }
         self.declaration_check.clone()?;
@@ -817,32 +833,56 @@ impl<'a> QueryChecker<'a> {
                     BodyItem::Positive { atom }
                         if self.guards.contains(&symbol_name(&atom.relation)) =>
                     {
-                        ensure(atom.args.is_empty(), atom, "a zero-column view takes no arguments")?;
+                        ensure(
+                            atom.args.is_empty(),
+                            atom,
+                            "a zero-column view takes no arguments",
+                        )?;
                     }
                     _ => retained.push(item),
                 }
             }
             query.body = retained.into_iter().collect();
         }
-        let mut referenced = BTreeSet::new();
-        // Include a colliding synthetic name from a caller-supplied schema, just as
-        // the full-schema standalone projection did (Fresh reserves source tokens).
-        referenced.insert(symbol_name(&output.name));
+        // Only predicate parsing resolves names against the current body
+        // (including captures). Re-run it for rewritten predicate syntax,
+        // without round-tripping any relation types, host values or domains.
+        if resolve {
+            query = syn::parse2(query.into_token_stream())?;
+        }
+        let mut declarations = Vec::with_capacity(query.body.len() + 1);
+        let mut include = |id: &Ident| {
+            if let Some(&entry) = self.declarations.get(&symbol_name(id)) {
+                declarations.push(entry);
+            }
+        };
+        // Preserve duplicate-head detection for caller-supplied schemas.
+        include(&output.name);
         for item in cq_lang_cq::blocks::walk(&query.body) {
             if let Some(atom) = item.atom() {
-                referenced.insert(symbol_name(&atom.relation));
+                include(&atom.relation);
             }
         }
-        let mut declarations: Vec<_> = referenced
-            .iter()
-            .filter_map(|name| self.declarations.get(name))
+        declarations.sort_unstable_by_key(|&(index, _)| index);
+        declarations.dedup_by_key(|(index, _)| *index);
+        let mut declarations: Vec<_> = declarations
+            .into_iter()
+            .map(|(_, declaration)| declaration.clone())
+            .chain(std::iter::once(output))
             .collect();
-        declarations.sort_unstable_by_key(|(index, _, _)| *index);
-        let declarations = declarations.iter().map(|(_, _, tokens)| tokens);
-        let name = self.name;
-        let cq: cq_lang_cq::Program =
-            syn::parse2(quote!(struct #name; #(#declarations)* #output #query))?;
-        cq_lang_cq::contract::check(&cq)
+        // Same declaration boundary as CQ parse_single, including schemas
+        // assembled by callers rather than parsed as part of this Source.
+        cq_syntax::intern_domains(&mut declarations)?;
+        cq_syntax::intern_logical_types(&mut declarations)?;
+        cq_lang_cq::contract::check(&cq_lang_cq::Program {
+            visibility: syn::Visibility::Inherited,
+            struct_token: Default::default(),
+            name: self.name.clone(),
+            declaration_semi: Default::default(),
+            declared_evidence: None,
+            declarations,
+            query,
+        })
     }
 }
 

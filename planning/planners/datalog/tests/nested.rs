@@ -67,6 +67,1134 @@ fn closure_exports_the_same_valuations_through_fused_and_split_planners() {
         .contains("no planning invocation"));
 }
 
+#[test]
+fn documented_state_graph_preserves_exports_and_exposes_two_guarded_steps() {
+    let graph = include_str!("../../../../doc/pipeline.md")
+        .split_once("### Choosing which predicates stay recursive").unwrap().1
+        .split_once("```text\n").unwrap().1.split_once("```").unwrap().0;
+    let source = quote! {
+        struct Ssa;
+        relation Read(bb:u32,v:u32) = (reads);
+        relation FrAny(bb:u32,v:u32) = (refs);
+        relation Pred(s:u32,bb:u32) = (pred);
+        relation WriteKey(v:u32,bb:u32,i:u32) = (writes);
+        relation Df(a:u32,b:u32) = (df);
+        relation LiveEntry(bb:u32,v:u32); relation LiveExit(bb:u32,v:u32);
+        relation DefBlock(v:u32,bb:u32); relation InDefDF(bb:u32,v:u32); relation PhiKey(v:u32,bb:u32);
+        output LiveEntry, LiveExit, PhiKey, InDefDF;
+        LiveEntry(bb,v) :- Read(bb,v);
+        LiveEntry(bb,v) :- LiveExit(bb,v), !FrAny(bb,v);
+        LiveExit(bb,v) :- LiveEntry(s,v), Pred(s,bb);
+        DefBlock(v,bb) :- WriteKey(v,bb,_);
+        DefBlock(v,bb) :- PhiKey(v,bb);
+        InDefDF(bb,v) :- DefBlock(v,defbb), Df(defbb,bb);
+        PhiKey(v,bb) :- InDefDF(bb,v), LiveEntry(bb,v);
+    };
+    let lib = library().unwrap();
+    let run = lib.compile_graph::<proc_macro2::TokenStream, round::seminaive::source::Program, _>((), graph).unwrap();
+    let reduced = run(source.clone()).unwrap().into_token_stream();
+    let queue = cq_datalog_configuration::DatalogConfiguration::default().resolve_entry(false).unwrap();
+    let program = cq_datalog_configuration::compile_round(&queue, reduced.clone()).unwrap();
+    let mut steps = Vec::new();
+    for (i, component) in program.context.strata.iter().enumerate() {
+        if component.steps.is_empty() { continue; }
+        let shape = round::propagation::recognize(&program, i).unwrap();
+        steps.push((program.context.relations[shape.relation].declaration.name.to_string(), shape.guards[0].positive));
+    }
+    assert_eq!(steps, [("LiveEntry".into(), false), ("PhiKey".into(), true)]);
+    let compiler = host::compiler().unwrap();
+    host::export(&compiler, &reduced.to_string(), &program, cpu()).unwrap().check().unwrap();
+    assert!(host::export(&compiler, &source.to_string(), &program, cpu()).is_err());
+}
+
+#[test]
+fn documented_dispatch_reuses_exactly_the_call_graph_targets() {
+    use round::seminaive::source::{self, BodyItem};
+    let graph = include_str!("../../../../doc/pipeline.md")
+        .split_once("### Reusing a recursive projection")
+        .unwrap()
+        .1
+        .split_once("```text\n")
+        .unwrap()
+        .1
+        .split_once("```")
+        .unwrap()
+        .0;
+    let text = include_str!("../../../../applications/doop/srd/src/generated.rs")
+        .lines()
+        .skip_while(|line| line.trim() != "struct SrdDoop;")
+        .take_while(|line| line.trim() != "};")
+        .collect::<Vec<_>>()
+        .join("\n");
+    let original: source::Program = syn::parse_str(&text).unwrap();
+    let lib = library().unwrap();
+    let run = lib
+        .compile_graph::<proc_macro2::TokenStream, source::Program, _>((), graph)
+        .unwrap();
+    let folded = run(text.parse().unwrap()).unwrap();
+    source::check_rewrite(&original, &folded).unwrap();
+
+    let discovery = include_str!("../../../../doc/pipeline.md")
+        .split_once("### Discovering recursive projections")
+        .unwrap()
+        .1
+        .split_once("```text\n")
+        .unwrap()
+        .1
+        .split_once("```")
+        .unwrap()
+        .0;
+    assert_eq!(
+        lib.search::<proc_macro2::TokenStream, source::Program, _>((), discovery, || Ok(text.parse().unwrap()))
+            .unwrap()
+            .replay(&Bindings::from([("dispatch.r_reachable".into(), "r_callgraphedge(c1)".into())]))
+            .unwrap(),
+        folded
+    );
+    let restricted = discovery.replace("[dispatch]", "[dispatch, r_callgraphedge]");
+    let discovery = restricted.as_str();
+    let search = || {
+        lib.search::<proc_macro2::TokenStream, source::Program, _>((), discovery, || {
+            Ok(text.parse().unwrap())
+        })
+        .unwrap()
+    };
+    let mut seen = Vec::new();
+    let (receipt, chosen) = search()
+        .select(&Bindings::new(), |p| {
+            seen.push(p.rules.len());
+            Ok(p.rules.len())
+        })
+        .unwrap();
+    seen.sort_unstable();
+    assert_eq!(seen, [folded.rules.len(), original.rules.len()]);
+    assert_eq!(chosen, folded);
+    assert_eq!(
+        receipt,
+        Bindings::from([("dispatch.r_reachable".into(), "r_callgraphedge(c1)".into())])
+    );
+    assert_eq!(search().replay(&receipt).unwrap(), folded);
+    assert_eq!(
+        search()
+            .replay(&Bindings::from([(
+                "dispatch.r_reachable".into(),
+                "inline".into()
+            )]))
+            .unwrap(),
+        original
+    );
+
+    let mut producers = Vec::new();
+    let mut matched = Vec::new();
+    let mut retained = folded
+        .rules
+        .iter()
+        .zip(&folded.labels)
+        .filter(|(_, l)| l.is_some())
+        .peekable();
+    for (rule, label) in original.rules.iter().zip(&original.labels) {
+        assert!(label.is_some());
+        if retained.peek().is_some_and(|(_, l)| *l == label) {
+            assert_eq!(retained.next(), Some((rule, label)));
+            if rule.head.relation == "r_callgraphedge" {
+                producers.push(rule);
+            }
+        } else {
+            assert_eq!(rule.head.relation, "r_reachable");
+            matched.push(rule);
+        }
+    }
+    assert!(retained.next().is_none());
+    assert_eq!((producers.len(), matched.len()), (4, 4));
+    let mut added = folded
+        .rules
+        .iter()
+        .zip(&folded.labels)
+        .filter(|(_, l)| l.is_none());
+    let (project, _) = added.next().unwrap();
+    assert!(added.next().is_none());
+    assert_eq!(project.head.relation, "r_reachable");
+    assert_eq!(project.body.len(), 1);
+    let BodyItem::Positive { atom } = &project.body[0] else {
+        panic!("expected projection")
+    };
+    assert_eq!(atom.relation, "r_callgraphedge");
+    assert!(matches!(atom.args[0], syn::Expr::Infer(_)));
+    assert_eq!(project.head.args[0], atom.args[1]);
+
+    // Main already has a matching consumer, despite the different binder.
+    let mut extra = original.clone();
+    extra
+        .rules
+        .push(syn::parse_quote!(r_callgraphedge(x,x) :- r_mainmethoddeclaration(x);));
+    extra.labels.push(None);
+    let with_main = run(extra.to_token_stream()).unwrap();
+    assert!(
+        !with_main
+            .labels
+            .iter()
+            .flatten()
+            .any(|l| l == "Reachable_Main")
+    );
+    let main = original
+        .labels
+        .iter()
+        .position(|l| l.as_ref().is_some_and(|l| l == "Reachable_Main"))
+        .unwrap();
+    let renamed = extra.rules.pop().unwrap();
+
+    // Unlike static dispatch, this arm has no reachable-caller premise.
+    extra
+        .rules
+        .push(syn::parse_quote!(r_callgraphedge(i,m) :- r_staticmethodinvocation(i,m,_);));
+    extra.check().unwrap();
+    let error = run(extra.to_token_stream()).unwrap_err();
+    assert!(
+        error.to_string().contains("no matching consumer"),
+        "{error}"
+    );
+
+    if let Some(path) = std::env::var_os("CQ_ROCQ_PROJECTION_FOLD") {
+        let mut encode = encode_rules(&original);
+        let p = producers
+            .into_iter()
+            .map(&mut encode)
+            .collect::<Vec<_>>()
+            .join(";");
+        let m = matched
+            .into_iter()
+            .map(&mut encode)
+            .collect::<Vec<_>>()
+            .join(";");
+        let covered = encode(&renamed);
+        let seed = encode(&original.rules[main]);
+        let uncovered = encode(extra.rules.last().unwrap());
+        std::fs::write(
+            path,
+            format!(
+                r#"
+From Stdlib Require Import List.
+From Calculus Require Import ProjectionRules.
+Import ListNotations.
+Definition producers := [{p}].
+Definition removed := [{m}].
+Theorem dispatch : fold_law [1] producers removed.
+Proof. apply checked_fold. vm_compute. reflexivity. Qed.
+Theorem renamed_main : fold_law [1] ({covered} :: producers) ({seed} :: removed).
+Proof. apply checked_fold. vm_compute. reflexivity. Qed.
+Example extra_edge : check [1] ({uncovered} :: producers) removed = false.
+Proof. vm_compute. reflexivity. Qed.
+Example wrong_column : check [0] producers removed = false.
+Proof. vm_compute. reflexivity. Qed.
+"#
+            ),
+        )
+        .unwrap();
+    }
+}
+
+// Intern spellings across *all* clauses. Do not share the compiler's
+// alpha-numbering, head projection, matching or class assignment.
+fn encode_rules(
+    program: &round::seminaive::source::Program,
+) -> impl FnMut(&round::seminaive::source::Query) -> String {
+    use round::seminaive::source::{BodyItem, Query};
+    let mut names = std::collections::BTreeMap::new();
+    let mut wildcard = 0;
+    let mut intern = move |name: String| {
+        let next = names.len();
+        *names.entry(name).or_insert(next)
+    };
+    fn variable(e: &syn::Expr) -> &syn::Ident {
+        match e {
+            syn::Expr::Path(p) => p.path.get_ident().unwrap(),
+            _ => panic!("not a variable: {e:?}"),
+        }
+    }
+    move |q: &Query| {
+        let body = q
+            .body
+            .iter()
+            .map(|item| {
+                let BodyItem::Positive { atom } = item else {
+                    panic!("not a positive read")
+                };
+                // Reads and equation owners must share the same symbol table.
+                let r = program
+                    .declarations
+                    .iter()
+                    .position(|d| d.name == atom.relation)
+                    .unwrap();
+                let args = atom
+                    .args
+                    .iter()
+                    .map(|e| match e {
+                        // Each anonymous argument is its own existential,
+                        // including when mapped to a named binder.
+                        syn::Expr::Infer(_) => {
+                            wildcard += 1;
+                            format!("Some {}", intern(format!("#{wildcard}")))
+                        }
+                        _ => format!("Some {}", intern(variable(e).to_string())),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(";");
+                format!("({r},[{args}])")
+            })
+            .collect::<Vec<_>>()
+            .join(";");
+        let head = q
+            .head
+            .args
+            .iter()
+            .map(|e| {
+                let e = match e {
+                    syn::Expr::Unary(u) if matches!(u.op, syn::UnOp::Deref(_)) => u.expr.as_ref(),
+                    _ => e,
+                };
+                intern(variable(e).to_string()).to_string()
+            })
+            .collect::<Vec<_>>()
+            .join(";");
+        format!("rule [{body}] [{head}]")
+    }
+}
+
+#[test]
+fn documented_dispatch_multiple_consumers_replay_like_individual_folds() {
+    use round::seminaive::source::{self, BodyItem};
+    let original: source::Program = syn::parse_quote! {
+        struct Multi;
+        relation Seed(x:u32) = (seed);
+        relation Link(x:u32,y:u32) = (links);
+        relation Next(x:u32,y:u32) = (next);
+        relation Jump(x:u32,y:u32) = (jump);
+        relation Edges(from:u32,to:u32);
+        relation Reach(x:u32);
+        relation Trail(a:u32,b:u32,c:u32);
+        output Reach, Edges, Trail;
+        Start: Reach(x) :- Seed(x);
+        E1: Edges(x,y) :- Reach(x), Link(x,y);
+        T1: Trail(v,u,v) :- Reach(u), Link(u,v);
+        R1: Reach(y) :- Reach(x), Link(x,y);
+        L1: Reach(x) :- Reach(x), Link(x,y);
+        E2: Edges(x,y) :- Trail(x,_,_), Next(x,y);
+        R2: Reach(b) :- Trail(a,_,_), Next(a,b);
+        T2: Trail(y,x,y) :- Trail(x,_,_), Next(x,y);
+        L2: Reach(x) :- Trail(x,_,_), Next(x,y);
+        Resume: Reach(z) :- Edges(_,y), Jump(y,z);
+    };
+    let library = library().unwrap();
+    fn search<'a>(
+        library: &cq_datalog_schedules::Library,
+        source: &'a source::Program,
+    ) -> cq_schedule::symbolic::Search<'a, source::Program, cq_cost_model::record::ExportError>
+    {
+        library
+            .search::<_, source::Program, _>(
+                (),
+                "fn(s) { t <- views::projections[use_edges, Edges](s); return t; }",
+                move || Ok(source.clone()),
+            )
+            .unwrap()
+    }
+    let pins = |reach: &str, trail: &str| {
+        Bindings::from([
+            ("use_edges.Reach".into(), reach.into()),
+            ("use_edges.Trail".into(), trail.into()),
+        ])
+    };
+    let mut visited = 0;
+    search(&library, &original)
+        .select(&Bindings::new(), |_| {
+            visited += 1;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(visited, 6);
+    for reach in ["inline", "Edges(from)", "Edges(to)"] {
+        for trail in ["inline", "Edges(to,from,to)"] {
+            let mut expected = original.clone();
+            for (consumer, arm) in [("Trail", trail), ("Reach", reach)] {
+                if arm != "inline" {
+                    expected = cq_datalog_configuration::passes::fold_projection(
+                        &expected,
+                        format!("{consumer}, {arm}").parse().unwrap(),
+                    )
+                    .unwrap();
+                }
+            }
+            let actual = search(&library, &original)
+                .replay(&pins(reach, trail))
+                .unwrap();
+            assert_eq!(actual, expected);
+        }
+    }
+    assert!(
+        search(&library, &original)
+            .replay(&pins("inline", "Edges(to,to,to)"))
+            .is_err()
+    );
+    assert!(
+        search(&library, &original)
+            .replay(&Bindings::new())
+            .is_err()
+    );
+    let mut partial = original.clone();
+    partial
+        .rules
+        .push(syn::parse_quote!(Edges(a,b) :- Jump(a,b);));
+    partial.labels.push(None);
+    assert_eq!(
+        search(&library, &partial).replay(&Bindings::new()).unwrap(),
+        partial
+    );
+    assert!(
+        search(&library, &partial)
+            .replay(&pins("inline", "inline"))
+            .is_err()
+    );
+    let mut observed = original.clone();
+    observed.observer = Some(syn::parse_quote!(observer));
+    assert!(
+        search(&library, &observed)
+            .replay(&Bindings::new())
+            .is_err()
+    );
+
+    if let Some(path) = std::env::var_os("CQ_ROCQ_PROJECTION_FAMILY") {
+        let result = search(&library, &original)
+            .replay(&pins("Edges(to)", "Edges(to,from,to)"))
+            .unwrap();
+        let mut encode = encode_rules(&original);
+        let mut by_name = |name: &str| {
+            original
+                .rules
+                .iter()
+                .zip(&original.labels)
+                .filter(|(q, l)| {
+                    q.head.relation == name && (name == "Edges" || !result.labels.contains(l))
+                })
+                .map(|(q, _)| encode(q))
+                .collect::<Vec<_>>()
+                .join(";")
+        };
+        let producer = by_name("Edges");
+        let mut sites = Vec::new();
+        for (q, _) in result
+            .rules
+            .iter()
+            .zip(&result.labels)
+            .filter(|(_, l)| l.is_none())
+        {
+            assert_eq!(q.body.len(), 1);
+            let BodyItem::Positive { atom } = &q.body[0] else {
+                panic!()
+            };
+            assert_eq!(atom.relation, "Edges");
+            let slots = q
+                .head
+                .args
+                .iter()
+                .map(|e| atom.args.iter().position(|x| x == e).unwrap().to_string())
+                .collect::<Vec<_>>()
+                .join(";");
+            let clauses = by_name(&q.head.relation.to_string());
+            sites.push(format!("view {} [{slots}] [{clauses}]", sites.len()));
+        }
+        assert_eq!(sites.len(), 2);
+        let family = sites.join(";");
+        std::fs::write(
+            path,
+            format!(
+                r#"
+From Stdlib Require Import List.
+From Calculus Require Import ProjectionRules.
+Import ListNotations.
+Theorem joint : family_law [{producer}] [{family}].
+Proof. apply checked_family. vm_compute. reflexivity. Qed.
+"#
+            ),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn projections_discover_a_union_even_with_strictly_redundant_producers() {
+    use round::seminaive::source::Program;
+    let original: Program = syn::parse_quote! {
+        struct Paths;
+        relation E(x:u32,y:u32) = (edges);
+        relation S(x:u32) = (seeds);
+        relation A(x:u32);
+        relation B(x:u32);
+        output B;
+        P: A(v) :- B(u), E(u,v);
+        Strict: A(v) :- B(u), E(u,v), S(v);
+        Seed: B(v) :- S(v);
+        Q: B(y) :- E(x,y), E(x,_), B(x);
+        Back: B(x) :- A(x);
+    };
+    let library = library().unwrap();
+    let picked = all_projections(&library, &original)
+        .replay(&Bindings::from([("reuse.B".into(), "A(x)".into())]))
+        .unwrap();
+    let expected =
+        cq_datalog_configuration::passes::fold_projection(&original, quote!(B, A(x))).unwrap();
+    assert_eq!(picked, expected);
+    assert!(picked.labels[3].is_none());
+    if let Some(path) = std::env::var_os("CQ_ROCQ_CONTAINMENT") {
+        let mut encode = encode_rules(&original);
+        let p = encode(&original.rules[0]);
+        let strict = encode(&original.rules[1]);
+        let q = encode(&original.rules[3]);
+        std::fs::write(
+            path,
+            format!(
+                "From Stdlib Require Import List.
+From Calculus Require Import ProjectionRules.
+Import ListNotations.
+Theorem projected : fold_law [0] [{p};{strict}] [{q}].
+Proof. apply checked_fold. vm_compute. reflexivity. Qed.
+Example insufficient : check [0] [{strict}] [{q}] = false.
+Proof. vm_compute. reflexivity. Qed."
+            ),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn projections_discover_exactly_the_removable_unions() {
+    use cq_datalog_stratify::fold_projection::Projections;
+    use round::seminaive::source::Program;
+    use std::ops::ControlFlow;
+
+    // Each arm uses at most two variables. Its canonical database fits
+    // in {0,1}, so all 16 interpretations of B suffice for containment.
+    // Pack the four possible output tuples of each interpretation in u64.
+    // The fourth arm is symmetric: both singleton checks can choose x,
+    // while (x,x) need not be a valid joint witness.
+    let arms = [
+        "(x,y) :- B(x,y);",
+        "(y,x) :- B(x,y);",
+        "(x,y) :- B(x,y), B(y,x);",
+        "(x,y) :- B(x,x), B(y,y);",
+        "(x,x) :- B(x,y);",
+    ];
+    let mut rows = [[0u64; 5]; 4];
+    for db in 0..16usize {
+        let has = |x: usize, y: usize| db & (1usize << (2 * x + y)) != 0;
+        for x in 0..2usize {
+            for y in 0..2usize {
+                let answers = [
+                    (has(x, y), [x, y]),
+                    (has(x, y), [y, x]),
+                    (has(x, y) && has(y, x), [x, y]),
+                    (has(x, x) && has(y, y), [x, y]),
+                    (has(x, y), [x, x]),
+                ];
+                for (i, (present, tuple)) in answers.into_iter().enumerate() {
+                    if present {
+                        for (map, values) in rows.iter_mut().enumerate() {
+                            values[i] |= 1 << (4 * db + 2 * tuple[map / 2] + tuple[map % 2]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let union = |mask: usize, map: usize| {
+        rows[map].iter().enumerate().fold(0, |acc, (i, bits)| {
+            if mask & (1 << i) == 0 {
+                acc
+            } else {
+                acc | bits
+            }
+        })
+    };
+    let mut query: Program = syn::parse_quote! {
+        struct Union;
+        relation A(a:u32,b:u32); relation B(a:u32,b:u32); output B;
+        Loop: B(x,y) :- A(x,y);
+    };
+    let producer = query.declarations[0].name.clone();
+    let append = |name: &str, mask: usize, program: &mut Program| {
+        for (i, arm) in arms.iter().enumerate() {
+            if mask & (1 << i) != 0 {
+                program
+                    .rules
+                    .push(syn::parse_str(&format!("{name}{arm}")).unwrap());
+                program.labels.push(Some(quote::format_ident!("{name}{i}")));
+            }
+        }
+    };
+    let labels = ["A(a,a)", "A(a,b)", "A(b,a)", "A(b,b)"];
+    for ps in 1..32 {
+        query.rules.truncate(1);
+        query.labels.truncate(1);
+        append("A", ps, &mut query);
+        for qs in 1..32 {
+            let mut original = query.clone();
+            append("B", qs, &mut original);
+            let space = Projections::discover(original, Some(&producer)).unwrap();
+            let mut found = [false; 4];
+            let mut stack = vec![(String::new(), space.choices())];
+            while let Some((prefix, node)) = stack.pop() {
+                match node.expand() {
+                    ControlFlow::Continue(children) => {
+                        stack.extend(
+                            children
+                                .into_iter()
+                                .map(|(s, child)| (format!("{prefix}{s}"), child)),
+                        );
+                    }
+                    ControlFlow::Break(choice) if prefix != "inline" => {
+                        let map = labels.iter().position(|&s| s == prefix).unwrap();
+                        assert!(!found[map]);
+                        found[map] = true;
+                        let result = choice.finish().unwrap();
+                        let mut removed = qs;
+                        for label in result.labels.iter().flatten() {
+                            if let Some(id) = label.to_string().strip_prefix('B') {
+                                removed &= !(1 << id.parse::<usize>().unwrap());
+                            }
+                        }
+                        assert_eq!(union(ps, map), union(removed, 1));
+                    }
+                    ControlFlow::Break(_) => {}
+                }
+            }
+            for map in 0..4 {
+                let exists = (1..32).any(|ms| ms & qs == ms && union(ms, 1) == union(ps, map));
+                assert_eq!(
+                    found[map], exists,
+                    "producer {ps} consumer {qs} {}",
+                    labels[map]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn projections_discover_and_replay_a_wide_repeated_head_lazily() {
+    use cq_schedule::policy::{self, Mode, PlanError};
+    use round::seminaive::source::Program;
+    let columns = (0..12)
+        .map(|i| format!("c{i}:u32"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let args = ["x"; 12].join(",");
+    let original: Program = syn::parse_str(&format!(
+        "struct Wide;
+        relation S(x:u32) = (seeds);
+        relation A({columns}); relation B({columns}); output B;
+        A({args}) :- B({args});
+        B({args}) :- B({args});
+        B({args}) :- A({args}), S(x);"
+    ))
+    .unwrap();
+    let library = library().unwrap();
+    let search = || all_projections(&library, &original);
+    let arm = format!("A({})", ["c11"; 12].join(","));
+    let picked = search()
+        .replay(&Bindings::from([("reuse.B".into(), arm.clone())]))
+        .unwrap();
+    let manual = format!("B,{arm}").parse().unwrap();
+    assert_eq!(
+        picked,
+        cq_datalog_configuration::passes::fold_projection(&original, manual).unwrap()
+    );
+    let result = policy::plan(
+        search().constrain(Bindings::new()),
+        Mode::Search { limit: 2 },
+        |_| Ok(true),
+        |_| Ok(()),
+        |_| -> Result<(), _> { panic!("published a partial minimum") },
+    );
+    assert!(matches!(result, Err(PlanError::Limit(2))));
+
+    // The first eleven positions match all 12 input columns. Only the
+    // last position reveals that no complete assignment can work.
+    let different = format!("{},y", ["x"; 11].join(","));
+    let impossible: Program = syn::parse_str(&format!(
+        "struct Wide;
+        relation S(x:u32) = (seeds);
+        relation A({columns}); relation B({columns}); output B;
+        A({args}) :- B({different});
+        B({different}) :- B({different});
+        B({args}) :- A({args}), S(x);"
+    ))
+    .unwrap();
+    let untouched = all_projections(&library, &impossible)
+        .replay(&Bindings::new())
+        .unwrap();
+    assert_eq!(untouched, impossible);
+}
+
+#[test]
+fn documented_dispatch_factors_the_three_virtual_outputs() {
+    use cq_datalog_schedules::views::factor_bindings;
+    use cq_datalog_stratify::factor;
+    use round::seminaive::source::{self, BodyItem};
+    let text = include_str!("../../../../applications/doop/srd/src/generated.rs")
+        .lines()
+        .skip_while(|line| line.trim() != "struct SrdDoop;")
+        .take_while(|line| line.trim() != "};")
+        .collect::<Vec<_>>()
+        .join("\n");
+    let original: source::Program = syn::parse_str(&text).unwrap();
+    let graph = include_str!("../../../../doc/pipeline.md")
+        .split_once("### Sharing a join across rules")
+        .unwrap()
+        .1
+        .split_once("```text\n")
+        .unwrap()
+        .1
+        .split_once("```")
+        .unwrap()
+        .0;
+    let library = library().unwrap();
+    let search = || {
+        library
+            .search::<proc_macro2::TokenStream, source::Program, _>((), graph, || {
+                Ok(text.parse().unwrap())
+            })
+            .unwrap()
+    };
+    let mut proof = String::from(
+        "From Stdlib Require Import List.\nFrom Calculus Require Import ProjectionFold ProjectionRules ViewExtension.\nImport ListNotations.\n",
+    );
+    let key = "joins.VirtualDispatch_MultiHead_0@0..4";
+    for (mask, width) in [(7usize, 4), (3, 4), (5, 3), (6, 2)] {
+        let arms = (0..3)
+            .filter(|i| mask & (1 << i) != 0)
+            .map(|i| format!("VirtualDispatch_MultiHead_{i}@0..4"))
+            .collect::<Vec<_>>();
+        let arm = if mask == 7 {
+            "materialize".to_owned()
+        } else {
+            format!("materialize({})", arms.join(","))
+        };
+        let pins = factor_bindings(
+            &syn::parse_quote!(joins),
+            original.clone(),
+            Bindings::from([(key.into(), arm)]),
+        )
+        .unwrap();
+        if mask == 7 {
+            let mut stale = pins.clone();
+            stale.insert(
+                "joins.VirtualDispatch_MultiHead_2@1..3".into(),
+                "inline".into(),
+            );
+            assert!(factor_bindings(&syn::parse_quote!(joins), original.clone(), stale).is_err());
+        }
+        let result = search().replay(&pins).unwrap();
+        factor::check(&original, &result).unwrap();
+        source::check_extension(&original, &result).unwrap();
+        let helper = result.rules.last().unwrap();
+        let name = &helper.head.relation;
+        assert_eq!(result.rules.len(), original.rules.len() + 1);
+        assert_eq!(helper.head.args.len(), width);
+        proof.push_str(&format!("Module Choice{mask}.\n"));
+        let mut encode = encode_rules(&original);
+        let definition = encode(helper);
+        let mut calls = Vec::new();
+        let mut equalities = String::new();
+        for (index, (old, new)) in original.rules.iter().zip(&result.rules).enumerate() {
+            if old == new {
+                continue;
+            }
+            let label = original.labels[index].as_ref().unwrap();
+            assert!(arms.contains(&format!("{label}@0..4")));
+            assert_eq!(old.body, helper.body);
+            assert_eq!(new.head, old.head);
+            let [BodyItem::Positive { atom }] = new.body.iter().collect::<Vec<_>>()[..] else {
+                panic!("expected a single helper call");
+            };
+            assert_eq!(atom.relation, *name);
+            assert_eq!(atom.args, helper.head.args);
+            let owner = original
+                .declarations
+                .iter()
+                .position(|d| d.name == old.head.relation)
+                .unwrap();
+            let clause = encode(old);
+            // All three DOOP arms use the same seven binders in the same order.
+            // Check each original body against the expansion, not just its head.
+            let call = format!("use {owner} [call 0 [0;1;2;3;4;5;6]] (head ({clause}))");
+            equalities.push_str(&format!("Example restored{index} : expand hs (parts ({call})) = body ({clause}). Proof. reflexivity. Qed.\n"));
+            calls.push(call);
+        }
+        assert_eq!(calls.len(), arms.len());
+        let uses = calls.join(";");
+        proof.push_str(&format!(
+            "Definition hs := [{definition}].
+Definition cs := [{uses}].
+{equalities}
+Theorem dispatch : ViewExtension.program_law hs cs.
+Proof. apply ViewExtension.checked_program. vm_compute. reflexivity. Qed.
+Example no_unused_column : classes_in (head (template hs 0)) (required hs cs 0) = true.
+Proof. vm_compute. reflexivity. Qed.
+End Choice{mask}.\n"
+        ));
+    }
+    if let Some(path) = std::env::var_os("CQ_ROCQ_VIEW_EXTENSION") {
+        std::fs::write(path, proof).unwrap();
+    }
+}
+
+#[test]
+fn factor_subsets_replay_without_enumerating_billions_of_subsets() {
+    use cq_schedule::policy::{self, Mode, PlanError};
+    use round::seminaive::source::Program;
+    let mut text = String::from(
+        "struct Many;
+        relation E(x:u32,y:u32) = (edges);
+        relation A(x:u32); output A;",
+    );
+    for i in 0..32 {
+        text.push_str(&format!("R{i}: A(x) :- E(x,y), E(y,z);"));
+    }
+    let library = library().unwrap();
+    let original: Program = syn::parse_str(&text).unwrap();
+    let search = || {
+        library
+            .search::<_, Program, _>(
+                (),
+                "fn(s) { t <- views::factor[reuse](s); return t; }",
+                || Ok(original.clone()),
+            )
+            .unwrap()
+    };
+    let chosen = search()
+        .replay(&Bindings::from([(
+            "reuse.R0@0..2".into(),
+            "materialize(R1@0..2,R31@0..2)".into(),
+        )]))
+        .unwrap();
+    let changes: Vec<_> = original
+        .rules
+        .iter()
+        .zip(&chosen.rules)
+        .enumerate()
+        .filter_map(|(i, (old, new))| (old != new).then_some(i))
+        .collect();
+    assert_eq!(changes, [1, 31]);
+    let result = policy::plan(
+        search().constrain(Bindings::new()),
+        Mode::Search { limit: 2 },
+        |_| Ok(true),
+        |_| Ok(()),
+        |_| -> Result<(), _> { panic!("published a partial minimum") },
+    );
+    assert!(matches!(result, Err(PlanError::Limit(2))));
+}
+
+fn all_projections<'a>(
+    library: &cq_datalog_schedules::Library,
+    source: &'a round::seminaive::source::Program,
+) -> cq_schedule::symbolic::Search<
+    'a,
+    round::seminaive::source::Program,
+    cq_cost_model::record::ExportError,
+> {
+    library
+        .search::<_, round::seminaive::source::Program, _>(
+            (),
+            "fn(s) { t <- views::projections[reuse](s); return t; }",
+            move || Ok(source.clone()),
+        )
+        .unwrap()
+}
+
+fn projection_trio() -> round::seminaive::source::Program {
+    syn::parse_quote! {
+        struct Trio;
+        relation Seed(x:u32) = (seed);
+        relation Link(x:u32,y:u32) = (links);
+        relation A(a:u32);
+        relation B(b:u32);
+        relation C(c:u32);
+        output A, B, C;
+        A0: A(x) :- Seed(x);
+        B0: B(x) :- Seed(x);
+        C0: C(x) :- Seed(x);
+        AA: A(y) :- A(x), Link(x,y);
+        BA: B(y) :- A(x), Link(x,y);
+        CA: C(y) :- A(x), Link(x,y);
+        AB: A(y) :- B(x), Link(x,y);
+        BB: B(y) :- B(x), Link(x,y);
+        CB: C(y) :- B(x), Link(x,y);
+        AC: A(y) :- C(x), Link(x,y);
+        BC: B(y) :- C(x), Link(x,y);
+        CC: C(y) :- C(x), Link(x,y);
+    }
+}
+
+// Reconstruct the selected edges from actual emitted rules, independently
+// of the compiler's site order, cycle test and canonical body numbers.
+fn emit_forest(
+    proof: &mut String,
+    case: usize,
+    original: &round::seminaive::source::Program,
+    selected: &round::seminaive::source::Program,
+) {
+    use round::seminaive::source::BodyItem;
+    use std::fmt::Write;
+    let mut encode = encode_rules(original);
+    let mut parent = std::collections::BTreeMap::new();
+    let mut kept = std::collections::BTreeMap::<usize, Vec<String>>::new();
+    let mut edges = Vec::new();
+    let id = |name: &syn::Ident| {
+        original
+            .declarations
+            .iter()
+            .position(|d| d.name == *name)
+            .unwrap()
+    };
+    for (q, label) in selected.rules.iter().zip(&selected.labels) {
+        if label.is_some() {
+            kept.entry(id(&q.head.relation)).or_default().push(encode(q));
+            continue;
+        }
+        assert_eq!(q.body.len(), 1);
+        let BodyItem::Positive { atom } = &q.body[0] else {
+            panic!()
+        };
+        let c = id(&q.head.relation);
+        let p = id(&atom.relation);
+        assert!(parent.insert(c, p).is_none());
+        let mut clauses = |owner: usize, removed: bool| {
+            original
+                .rules
+                .iter()
+                .zip(&original.labels)
+                .filter(|(r, l)| {
+                    id(&r.head.relation) == owner && (!removed || !selected.labels.contains(l))
+                })
+                .map(|(r, _)| encode(r))
+                .collect::<Vec<_>>()
+                .join(";")
+        };
+        let producers = clauses(p, false);
+        let removed = clauses(c, true);
+        let slots = q
+            .head
+            .args
+            .iter()
+            .map(|arg| atom.args.iter().position(|a| a == arg).unwrap().to_string())
+            .collect::<Vec<_>>()
+            .join(";");
+        edges.push(format!("edge {c} {p} [{slots}] [{producers}] [{removed}]"));
+    }
+    let mut ranks = String::new();
+    for &c in parent.keys() {
+        let mut rank = 0;
+        let mut at = c;
+        while let Some(next) = parent.get(&at) {
+            rank += 1;
+            assert!(rank <= parent.len());
+            at = *next;
+        }
+        write!(ranks, "| {c} => {rank} ").unwrap();
+    }
+    writeln!(
+        proof,
+        "Definition edges{case} : list reuse_edge := [{}].",
+        edges.join(";")
+    )
+    .unwrap();
+    let mut clauses = String::new();
+    for (k, rules) in kept {
+        write!(clauses, "| {k} => [{}] ", rules.join(";")).unwrap();
+    }
+    writeln!(proof, "Definition kept{case} (k : nat) : list clause := match k with {clauses}| _ => [] end.
+Theorem forest{case} : program_law kept{case} edges{case}.
+Proof. apply (checked_program (fun x => match x with {ranks}| _ => 0 end) kept{case} edges{case}); vm_compute; reflexivity. Qed.").unwrap();
+}
+
+fn trio_receipt(a: &str, b: &str, c: &str) -> Bindings {
+    Bindings::from([
+        ("reuse.A".into(), a.into()),
+        ("reuse.B".into(), b.into()),
+        ("reuse.C".into(), c.into()),
+    ])
+}
+
+#[test]
+fn projections_discover_exactly_the_acyclic_reuse_forests() {
+    const A: &str = "A(a)";
+    const B: &str = "B(b)";
+    const C: &str = "C(c)";
+    let original = projection_trio();
+    let library = library().unwrap();
+    let search = || all_projections(&library, &original);
+    let mut expected = Vec::new();
+    let mut proof = String::from("From Stdlib Require Import List.\nFrom Calculus Require Import ProjectionRules.\nImport ListNotations.\n");
+    let certificate = std::env::var_os("CQ_ROCQ_PROJECTION_FOREST");
+    for a in ["inline", B, C] {
+        for b in ["inline", A, C] {
+            for c in ["inline", A, B] {
+                let receipt = trio_receipt(a, b, c);
+                let replay = search().replay(&receipt);
+                if matches!(
+                    [a, b, c],
+                    [B, A, _] | [C, _, A] | [_, C, B] | [B, C, A] | [C, A, B]
+                ) {
+                    assert!(replay.is_err(), "accepted cycle {receipt:?}");
+                    continue;
+                }
+                // Fold leaves first: in either direction of a chain the middle
+                // relation must still have its original arms when read.
+                let mut folds = [("A", A, a), ("B", B, b), ("C", C, c)];
+                folds.sort_unstable_by_key(|(_, name, _)| [a, b, c].contains(name));
+                let mut manual = original.clone();
+                for (consumer, _, arm) in folds {
+                    if arm != "inline" {
+                        manual = cq_datalog_configuration::passes::fold_projection(
+                            &manual,
+                            format!("{consumer}, {arm}").parse().unwrap(),
+                        )
+                        .unwrap();
+                    }
+                }
+                let actual = replay.unwrap();
+                assert_eq!(actual, manual, "{receipt:?}");
+                if certificate.is_some() {
+                    emit_forest(&mut proof, expected.len(), &original, &actual);
+                }
+                expected.push(manual);
+            }
+        }
+    }
+    assert_eq!(expected.len(), 16);
+    if let Some(path) = certificate {
+        std::fs::write(path, proof).unwrap();
+    }
+    search()
+        .select(&Bindings::new(), |program| {
+            let i = expected.iter().position(|p| p == program).unwrap();
+            expected.swap_remove(i);
+            Ok(())
+        })
+        .unwrap();
+    assert!(expected.is_empty());
+
+    // Either producer for C would close a cycle, but its site is still active.
+    let mut partial = trio_receipt(B, C, "inline");
+    partial.remove("reuse.C");
+    assert!(search().replay(&partial).is_err());
+    let (receipt, _) = search().select(&partial, |_| Ok(())).unwrap();
+    assert_eq!(receipt, trio_receipt(B, C, "inline"));
+}
+
+#[test]
+fn projections_keep_an_unsupported_arm_only_on_the_consumer_side() {
+    let mut original = projection_trio();
+    original
+        .rules
+        .push(syn::parse_quote!(C(x) :- Seed(x), where x > 0;));
+    original.labels.push(Some(syn::parse_quote!(Filtered)));
+    let library = library().unwrap();
+    let search = || all_projections(&library, &original);
+    let mut visited = 0;
+    search()
+        .select(&Bindings::new(), |_| {
+            visited += 1;
+            Ok(())
+        })
+        .unwrap();
+    // A and B have three acyclic combinations; C can use either or neither.
+    assert_eq!(visited, 9);
+    for receipt in [
+        trio_receipt("C(c)", "inline", "inline"),
+        trio_receipt("inline", "C(c)", "inline"),
+    ] {
+        assert!(search().replay(&receipt).is_err());
+    }
+    let folded = search()
+        .replay(&trio_receipt("inline", "A(a)", "B(b)"))
+        .unwrap();
+    let first =
+        cq_datalog_configuration::passes::fold_projection(&original, quote!(C, B(b))).unwrap();
+    let manual =
+        cq_datalog_configuration::passes::fold_projection(&first, quote!(B, A(a))).unwrap();
+    assert_eq!(folded, manual);
+    assert_eq!(folded.rules.last(), original.rules.last());
+    assert_eq!(folded.labels.last(), original.labels.last());
+}
+
+#[test]
+fn projections_do_not_offer_a_matching_producer_in_another_component() {
+    let original = syn::parse_quote! {
+        struct Separate;
+        relation Seed(x:u32) = (seed);
+        relation Link(x:u32,y:u32) = (links);
+        relation A(a:u32);
+        relation B(b:u32);
+        output A, B;
+        A(x) :- Seed(x);
+        A(y) :- A(x), Link(x,y);
+        B(x) :- Seed(x);
+        B(y) :- A(x), Link(x,y);
+        B(y) :- B(x), Link(x,y);
+    };
+    let library = library().unwrap();
+    let search = || all_projections(&library, &original);
+    assert_eq!(search().replay(&Bindings::new()).unwrap(), original);
+    for arm in ["inline", "A(a)"] {
+        let receipt = Bindings::from([("reuse.B".into(), arm.into())]);
+        assert!(search().replay(&receipt).is_err());
+    }
+}
+
+#[test]
+fn projections_combine_independent_components_without_admitting_cycles() {
+    let original = syn::parse_quote! {
+        struct Pairs;
+        relation Seed(x:u32) = (seed);
+        relation Link(x:u32,y:u32) = (links);
+        relation A(a:u32);
+        relation B(b:u32);
+        relation C(c:u32);
+        relation D(d:u32);
+        output A, B, C, D;
+        A(x) :- Seed(x);
+        B(x) :- Seed(x);
+        C(x) :- Seed(x);
+        D(x) :- Seed(x);
+        A(y) :- A(x), B(x), Link(x,y);
+        B(y) :- A(x), B(x), Link(x,y);
+        C(y) :- C(x), D(x), Link(x,y);
+        D(y) :- C(x), D(x), Link(x,y);
+    };
+    let library = library().unwrap();
+    let search = || all_projections(&library, &original);
+    let mut visited = 0;
+    search()
+        .select(&Bindings::new(), |_| {
+            visited += 1;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(visited, 9);
+    let mut receipt = trio_receipt("B(b)", "inline", "D(d)");
+    receipt.insert("reuse.D".into(), "inline".into());
+    let folded = search().replay(&receipt).unwrap();
+    let first =
+        cq_datalog_configuration::passes::fold_projection(&original, quote!(A, B(b))).unwrap();
+    let manual =
+        cq_datalog_configuration::passes::fold_projection(&first, quote!(C, D(d))).unwrap();
+    assert_eq!(folded, manual);
+    receipt.insert("reuse.B".into(), "A(a)".into());
+    receipt.insert("reuse.D".into(), "C(c)".into());
+    assert!(search().replay(&receipt).is_err());
+}
+
 const PATHS: &str = "
     struct Paths;
     relation Edge(x:i32,y:i32) = (edges);

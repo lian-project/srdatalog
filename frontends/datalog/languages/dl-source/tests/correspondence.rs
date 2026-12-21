@@ -27,7 +27,7 @@ fn unsafe_unstratified_modes_and_optional_syntax_are_rejected() {
 }
 
 #[test]
-fn negation_rejects_keys_bound_only_by_let() {
+fn negation_checks_the_scope_of_typed_and_inferred_keys() {
     for binding in [quote!(let y = *x), quote!(let y:i32 = *x)] {
         let program: Program = syn::parse2(quote! {
             struct OwnedKey;
@@ -38,7 +38,10 @@ fn negation_rejects_keys_bound_only_by_let() {
             Out(*x) :- D(x), #binding, !R(y);
         })
         .unwrap();
-        assert!(contract::check(&program).is_err());
+        contract::check(&program).unwrap();
+        let mut late = program;
+        late.rules[0] = syn::parse_quote!(Out(*x) :- D(x), !R(y), #binding;);
+        assert!(contract::check(&late).is_err());
     }
 }
 
@@ -118,5 +121,8 @@ fn generated_bindings_follow_let_negation_scope_restrictions() {
         output Out;
         Out(y) :- D(x), for y in [*x], !R(y);
     };
-    assert!(contract::check(&program).is_err());
+    contract::check(&program).unwrap();
+    let mut late = program;
+    late.rules[0] = syn::parse_quote!(Out(y) :- D(x), !R(y), for y in [*x];);
+    assert!(contract::check(&late).is_err());
 }

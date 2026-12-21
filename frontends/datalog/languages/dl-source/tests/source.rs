@@ -307,6 +307,31 @@ fn negative_edges_preserve_stratification_and_edge_order() {
 }
 
 #[test]
+fn typed_projection_checks_rewritten_scope_and_schema_ids() {
+    use cq_lang_datalog_source::check_query;
+    let p: Program = syn::parse_quote! {
+        struct P;
+        relation E(x:u32 in (names)) = (edges);
+        relation T(x:u32 in (names)) = (tags);
+        relation A(x:u32);
+        output A;
+        A(x) :- E(x), E(x), !T(x);
+    };
+    let mut schema = p.declarations.clone();
+    schema[0].columns[0].domain.as_mut().unwrap().id = Some(cq_syntax::DomainId(u32::MAX));
+    schema[1].columns[0].domain.as_mut().unwrap().id = None;
+    assert!(check_query(&p, &p.rules[0], &schema).is_err());
+    for q in [
+        syn::parse_quote!(A(x) :- E(x), !T(y);),
+        syn::parse_quote!(A(x) :- E(x), T(x,x);),
+        syn::parse_quote!(A(x) :- E(x), where y == x, T(y);),
+        syn::parse_quote!(A(x) :- E(x), if *y > 1, T(y);),
+    ] {
+        assert!(check_query(&p, &q, &p.declarations).is_err());
+    }
+}
+
+#[test]
 fn reusable_query_context_preserves_full_schema_projection() {
     use cq_lang_datalog_source::{QueryChecker, check_query};
     use quote::quote;

@@ -14,6 +14,40 @@ optimization:
 	CQ_ROCQ_GRAPH="$$dir/CompareGraph.v" cargo test --quiet --locked -p cq-schedule-graph --test private; \
 	test -s "$$dir/CompareGraph.v"; \
 	$${COQC:-coqc} -Q proofs/routes Routes -Q proofs/calculus Calculus "$$dir/CompareGraph.v"
+.PHONY: unfolding
+unfolding:
+	@set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
+	CQ_ROCQ_UNFOLDING="$$dir/CompareUnfolding.v" CQ_ROCQ_SUBSTITUTION="$$dir/CompareSubstitution.v" \
+	    cargo test --quiet --locked -p cq-datalog --test unfold; \
+	for file in "$$dir/CompareSubstitution.v" "$$dir/CompareUnfolding.v"; do \
+	    test -s "$$file"; \
+	    $${COQC:-coqc} -Q proofs/routes Routes -Q proofs/calculus Calculus "$$file"; \
+	done
+.PHONY: projection-fold
+projection-fold:
+	@set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
+	cargo test --quiet --locked -p cq-datalog --test fold_projection; \
+	CQ_ROCQ_PROJECTION_FOLD="$$dir/CompareFold.v" CQ_ROCQ_PROJECTION_FAMILY="$$dir/CompareFamily.v" \
+	    CQ_ROCQ_PROJECTION_FOREST="$$dir/CompareForest.v" CQ_ROCQ_CONTAINMENT="$$dir/CompareContainment.v" \
+	    CQ_ROCQ_VIEW_EXTENSION="$$dir/CompareExtension.v" \
+	    cargo test --quiet --locked -p cq-datalog-schedules --test nested -- documented_dispatch projections_discover; \
+	for name in Fold Family Forest Containment Extension; do \
+	    file="$$dir/Compare$$name.v"; \
+	    test -s "$$file"; \
+	    $${COQC:-coqc} -Q proofs/routes Routes -Q proofs/calculus Calculus "$$file"; \
+	done
+.PHONY: propagation
+propagation:
+	@set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
+	CQ_ROCQ_PROPAGATION="$$dir/ComparePropagation.v" cargo test --quiet --locked -p cq-datalog-fork --test diagonal_closure; \
+	test -s "$$dir/ComparePropagation.v"; \
+	$${COQC:-coqc} -Q proofs/routes Routes -Q proofs/calculus Calculus "$$dir/ComparePropagation.v"
+.PHONY: column-order
+column-order:
+	@set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
+	CQ_ROCQ_COLUMNS="$$dir/CompareColumns.v" cargo test --quiet --locked -p cq-datalog-storage --lib nested_column_orders; \
+	test -s "$$dir/CompareColumns.v"; \
+	$${COQC:-coqc} -Q proofs/calculus Calculus "$$dir/CompareColumns.v"
 .PHONY: layout-replay
 layout-replay:
 	@set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
@@ -55,7 +89,7 @@ new-provider:
 	cargo test --quiet --test representation; \
 	cargo run --quiet -- 7; cargo run --quiet -- 7 single; \
 	$(MAKE) proofs
-linker: orders optimization layout-replay selective-views prefix provider new-provider neighbors
+linker: orders optimization propagation unfolding projection-fold column-order layout-replay selective-views prefix provider new-provider neighbors
 	@set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
 	cargo run --quiet --locked -p cq-datalog-schedules --example linker_correspondence > "$$dir/Compare.v"; \
 	$${COQC:-coqc} -Q proofs/routes Routes -Q proofs/calculus Calculus "$$dir/Compare.v"; \

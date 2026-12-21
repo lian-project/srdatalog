@@ -590,6 +590,7 @@ name = "cq-gpu-datalog-core"
 version = "0.1.0"
 dependencies = [
  "cq-datalog-fork",
+ "cq-datalog-optimizations",
  "cq-datalog-print",
  "cq-datalog-seminaive",
  "cq-datalog-specialize",

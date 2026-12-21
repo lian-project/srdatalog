@@ -142,6 +142,37 @@ fn authored_constant_keys_are_optional_but_new_variables_and_wildcards_are_not_k
 }
 
 #[test]
+fn direct_factored_delta_requires_declaration_order_to_be_key_first() {
+    let strata = cq_datalog_stratify::compile(&syn::parse_quote! {
+        struct Groups;
+        relation Seed(a:i32,b:i32) = (seeds);
+        relation Edge(x:i32,y:i32) = (edges);
+        relation R(a:i32,b:i32);
+        output R;
+        R(*a,*b) :- Seed(a,b);
+        R(b,c) :- R(a,b), Edge(a,c);
+        R(a,c) :- R(a,b), Edge(b,c);
+    }).unwrap();
+    let mut variants = cq_datalog_seminaive::compile(&strata).unwrap();
+    seminaive::factorize_deltas(&mut variants, false);
+    let mut storage = cq_datalog_storage::compile(&variants).unwrap();
+    let mut roots = storage.reads.iter_mut().filter(|r| {
+        r.position == 0 && variants.variants[r.variant].factorize_delta
+    });
+    let direct = roots.next().unwrap();
+    assert!(direct.kind == "direct");
+    let permuted = roots.next().unwrap();
+    assert_eq!(permuted.columns, [1, 0]);
+    // Both scans read R's delta. Substituting the direct scan satisfies
+    // arity, lifetime and declaration order, but groups on the wrong field.
+    permuted.kind = direct.kind.clone();
+    permuted.index = direct.index;
+    permuted.columns = direct.columns.clone();
+    storage.rebind_demands();
+    assert!(contract::check(&storage).err().unwrap().to_string().contains("J ++ P"));
+}
+
+#[test]
 fn delta_layouts_require_idb_relations_and_available_keys() {
     let original: Program = authored(include_str!("fixtures/written_order.datalog"));
     let mutations: &[fn(&mut Program)] = &[

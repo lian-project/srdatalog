@@ -1,6 +1,6 @@
 use crate::{Analysis, BodyItem, Program};
-use cq_datalog_support::{columns, ensure, equalities, filters};
-use cq_syntax::{rust, symbol_name};
+use cq_datalog_support::{available, columns, ensure, equalities, filters};
+use cq_syntax::symbol_name;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Check declared representations and each recorded occurrence binding.
@@ -103,7 +103,7 @@ pub(crate) fn check(program: &Program, analysis: &Analysis) -> syn::Result<()> {
                         syn::Error::new_spanned(atom, "storage omitted a read binding")
                     })?;
                     let is_delta = variant.reads_delta(entry);
-                    if source.guard(&atom.relation) {
+                    let key = if source.guard(&atom.relation) {
                         // DL-ViewGuard (Storage): a zero-column view
                         // occurrence is a guard read of the view, delta exactly
                         // at the variant's delta position, with no layout.
@@ -114,6 +114,7 @@ pub(crate) fn check(program: &Program, analysis: &Analysis) -> syn::Result<()> {
                             atom,
                             "a zero-column view occurrence must be a guard read of the view, delta exactly at the delta position",
                         )?;
+                        None
                     } else if read.kind == "direct" {
                         ensure(
                             is_delta
@@ -122,6 +123,7 @@ pub(crate) fn check(program: &Program, analysis: &Analysis) -> syn::Result<()> {
                             atom,
                             "direct read must scan its delta relation in declaration order",
                         )?;
+                        Some(0)
                     } else {
                         ensure(
                             if is_delta {
@@ -145,26 +147,26 @@ pub(crate) fn check(program: &Program, analysis: &Analysis) -> syn::Result<()> {
                             atom,
                             "read relation or column permutation differs from its layout",
                         )?;
-                        if position == 0 && variant.factorize_delta {
-                            ensure(
-                                is_delta && layout.key == 0
-                                    && Some(&read.columns) == crate::seminaive::factorized_delta(variant).as_ref(),
-                                atom,
-                                "a factored delta root reads its unkeyed J ++ P delta layout",
-                            )?;
-                        }
                         for &column in &layout.columns[..layout.key] {
                             let arg = &atom.args[column];
-                            let available = match rust::variable(arg) {
-                                Some(id) => bound.contains(&symbol_name(id)),
-                                None => !matches!(rust::unparen(arg), syn::Expr::Infer(_)),
-                            };
                             ensure(
-                                available,
+                                available(arg, bound),
                                 arg,
                                 "layout key column must be bound before this occurrence or constant",
                             )?;
                         }
+                        Some(layout.key)
+                    };
+                    // DL-KeyFactorization constrains the scan order, even when
+                    // no layout was allocated. J is not a bound lookup key.
+                    if position == 0 && variant.factorize_delta {
+                        ensure(
+                            is_delta
+                                && key == Some(0)
+                                && crate::seminaive::factorized_delta(variant).as_ref() == Some(&read.columns),
+                            atom,
+                            "a factored delta root reads its unkeyed J ++ P delta layout",
+                        )?;
                     }
                 }
                 BodyItem::Negation(negative) => {

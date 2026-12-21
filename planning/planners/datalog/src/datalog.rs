@@ -40,9 +40,9 @@ fn requirements(compiler: &Compiler, hole: &Hole) -> syn::Result<Option<demands:
 
 pub(super) fn with_compiler(compiler: std::rc::Rc<Compiler>) -> Result<Library> {
     let mut lib = Library::default();
-    lib.translation::<TokenStream, source::Program>("surface_if_let", |tokens, arguments| {
-        syn::parse2(passes::surface_if_let(tokens, arguments)?)
-    })?;
+    lib.translation::<TokenStream, source::Program>("surface_if_let", passes::surface_source)?;
+    lib.rewrite("unfold", passes::unfold)?;
+    lib.rewrite("fold_projection", passes::fold_projection)?;
     lib.translation("stratify", passes::stratify)?;
     lib.rewrite("hoist_invariants", |input, arguments| {
         passes::no_arguments(arguments)?;
