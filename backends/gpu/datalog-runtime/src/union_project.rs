@@ -1219,11 +1219,13 @@ pub fn execute<KD: ScalarTuple, WD: Word + 'static, KR: ScalarTuple, WR: Word + 
     // A set of binary rows contributes at most one pair per input pair.
     // If even that bound cannot select union, leave the native append kernel
     // on its asynchronous cursor without a pilot or per-hole count readback.
-    // The grouped writer can also try append before paying for a pilot.
-    // This is not a proof that the sum of all writers fits. HeadAttempt
-    // discards a short or wrapped trial before repeating normal selection.
-    if append_raw && (raw_bound < crossover || head.is_some_and(|h|
-        h.try_append(arena.head_capacity(), raw_bound, crossover))) {
+    // Bound both forms of speculative driver traversal by the same 8 MiB
+    // of packed edges. Above that budget sample first: a small lease says
+    // nothing about the work lost if a full expansion has to be discarded.
+    // The proven small-bag path needs neither a trial nor a pilot.
+    const SPECULATIVE_EDGES: usize = (8 << 20) / size_of::<u64>();
+    if append_raw && (raw_bound < crossover || (n <= SPECULATIVE_EDGES &&
+        head.is_some_and(|h| h.try_append(arena.head_capacity(), raw_bound, crossover)))) {
         return Ok(Outcome::Fallback);
     }
     let empty = |arena: &mut CandidateArena| -> gpu_relational_runtime::Result<_> {
@@ -1283,7 +1285,7 @@ pub fn execute<KD: ScalarTuple, WD: Word + 'static, KR: ScalarTuple, WR: Word + 
                 }
                 // Materialize at most 8 MiB speculatively; a failed pilot
                 // leaves edges unwritten and no consumer ever reads them.
-                let edge = if n <= 1 << 20 {
+                let edge = if n <= SPECULATIVE_EDGES {
                     let edge = u64s(n)?;
                     let threshold = (u128::from(crossover) * sample as u128).div_ceil(n as u128) as u64;
                     m.up_delta(stream, &m.prepare_up_delta::<WD>(cfg(n))?, dv, p, edge.ptr(),

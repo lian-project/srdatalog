@@ -23,10 +23,11 @@ fn layout(pool: Arc<Pool>, runs: Vec<Vec<(i16, i16)>>) -> Result<Layout> {
 #[test]
 fn pilot_raw_stripe_and_interned_agree_on_exact_signed_support() -> Result<()> {
     let pool = Pool::new(0, 0, 0)?;
-    for (groups, witnesses, children, witness_second, group_first) in [
-        (5i16, 4i16, 9i16, false, true),
-        (128, 64, 512, true, false), // ~3M witnesses, striped
-        (1024, 192, 512, false, false), // >50M, exactly three source sets
+    for (groups, witnesses, children, witness_second, group_first, grouped_head) in [
+        (5i16, 4i16, 9i16, false, true, false),
+        (128, 64, 512, true, false, false), // ~3M witnesses, striped
+        (1024, 192, 512, false, false, false), // >50M, exactly three source sets
+        (4097, 384, 12, false, true, true), // >8 MiB of driver edges; raw bound still fits u32
     ] {
         let mut edges = Vec::new();
         let mut spans = [Vec::new(), Vec::new()];
@@ -60,8 +61,17 @@ fn pilot_raw_stripe_and_interned_agree_on_exact_signed_support() -> Result<()> {
         let r = layout(pool.clone(), spans.into_iter().collect())?;
         assert_eq!(r.run_count(), 2);
         let mut arena = CandidateArena::new(pool.clone());
+        // A cold grouped cursor must not make a large driver enumerate
+        // every witness before discovering that it needs grouped union.
+        let mut attempt = gpu_datalog_runtime::HeadAttempt::default();
+        let head = if grouped_head {
+            use gpu_relational_runtime::{EpochCut, EpochMember};
+            let cut = EpochCut::new(pool.clone(), &[EpochMember::Head])?;
+            arena.begin_head(&cut, 0, out.clone(), 1)?;
+            Some(&mut attempt)
+        } else { None };
         let gpu_datalog_runtime::union_project::Outcome::Detached(batch) =
-            gpu_datalog_runtime::union_project::execute(&mut arena, &d, &r, witness_second, group_first, None)?
+            gpu_datalog_runtime::union_project::execute(&mut arena, &d, &r, witness_second, group_first, head)?
             else { panic!("dense coordinates fit and no private validation slot was offered") };
         if groups > 5 { assert_eq!(batch.len(), expected.len(), "grouped writes once"); }
         else { assert!(batch.len() > expected.len(), "raw route preserves multiple witnesses"); }

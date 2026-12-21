@@ -137,7 +137,9 @@ reads, computed outputs and multiplicity-sensitive terminals do not qualify.
 The [runtime](datalog-runtime/src/union_project.rs) samples at most 1,024
 driver edges and uses grouped union when estimated bag cardinality reaches
 `2,000,000 + 4 * driver_rows`. Below that capacity a grouped head can first
-try ordinary append when the single writer's upper bound fits `u32`.
+try ordinary append when the single writer's upper bound fits `u32`
+and the driver fits the pilot's 8 MiB speculative edge budget. Larger
+drivers sample first unless a proven bound already rules out grouped union.
 If the group runs short or overflows, it discards the trial and repeats
 selection with the pilot enabled. The union ORs every matching run's exact word
 fragments. Large invocations can compare and intern entire source lists;
