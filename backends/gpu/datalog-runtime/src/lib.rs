@@ -7,6 +7,8 @@ pub mod bitvector_closure;
 pub mod output;
 pub mod pointer_jumping;
 pub mod union_project;
+#[cfg(feature = "single-profile")]
+pub mod single;
 
 /// A group of pure writers appending to the same unpublished u32 cursor.
 /// A trial can replace a projected union with its ordinary enumeration.

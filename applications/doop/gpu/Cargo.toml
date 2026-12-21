@@ -8,6 +8,7 @@ publish = false
 [features]
 # Capture the generated plan's inputs and candidate counts.
 capture-joins = ["dep:serde_json"]
+single-profile = ["gpu-datalog-runtime/single-profile"]
 
 [dependencies]
 serde_json = { workspace = true, optional = true }

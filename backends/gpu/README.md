@@ -655,6 +655,44 @@ are the admission and publication operations (`hash/unique`, `hash/fallback`,
 `sort/portion-unique`, `subtract`, `merge`, ...). Every boundary synchronizes the stream, so a
 profiled run is slower than an unprofiled one and is not a timing sample.
 
+#### One recursive writer before admission
+
+Build `doop-gpu` with `single-profile` to time individual invocations of
+the ordinary generated plan. The default build emits no probes. Use the
+`#hole` numbers from that plan and the step round numbers from
+`GPU_DATALOG_TRACE_ROUNDS`. For example, from `backends/gpu`:
+
+```sh
+cargo oxide build --arch sm_89 -- --locked --release -p doop-gpu --features single-profile
+export SINGLE_ROUNDS='119:187 129:226'
+mkdir -p gate
+GPU_DATALOG_PROFILE=1 SINGLE_GATE_DIR=gate target/release/doop-gpu /tmp/doop-data/scala --gpu-only
+```
+
+`SINGLE_ROUNDS` is a whitespace-separated list of unique `hole:round`
+pairs. A missing, skipped or shared-prefix invocation has no independent
+dispatch clock; the diagnostic fails if any requested pair was not observed.
+Do not combine this feature with `capture-joins`.
+
+The tab-separated stderr records are:
+
+- `single_profile Label@delta#hole round delta_rows seconds`: context-synchronized
+  host time around one dispatch attempt. Sum all attempts for the same pair.
+- `single_distinct hole round candidate_rows distinct_rows seconds`: once per
+  validated writer. Copy only its packed interval (or detached result) on
+  device, then sort and deduplicate privately. Includes the append end-cursor
+  read and synchronization, not sorter construction or export. A retry
+  invalidates the earlier interval, even if only a sibling overflowed.
+
+This is **not** the change to the relation. Neither old rows nor sibling
+outputs are subtracted. A set-producing operator can already have removed
+duplicate witnesses. With `SINGLE_GATE_DIR` set, each `hole-round.u32`
+contains the distinct rows in candidate column order as little-endian
+`u32` fields; values must fit. Use a fresh directory for validation.
+For timing, omit `SINGLE_GATE_DIR`, add the two clocks within each process,
+then take the median across measured processes after a separate warm run.
+Do not use this instrumented run to time the whole fixpoint.
+
 #### Relational heads (2026-10-31)
 
 Historical `c1b75718` comparison. Later same-workload P6b acceptance

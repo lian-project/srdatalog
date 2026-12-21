@@ -5,6 +5,9 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 publish = false
 
+[features]
+single-profile = []
+
 [dependencies]
 gpu-relational-runtime.workspace = true
 cq-gpu-runtime.workspace = true

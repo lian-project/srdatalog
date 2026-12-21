@@ -45,6 +45,15 @@ fn hooks(args: proc_macro2::TokenStream) -> syn::Result<cq_gpu_datalog_core::pri
         let mut hooks = cq_gpu_datalog_core::print::HoleHooks::default();
         while !input.is_empty() {
             let name: syn::Ident = input.parse()?;
+            if name == "single_profile" {
+                if std::mem::replace(&mut hooks.single_profile, true) {
+                    return Err(syn::Error::new_spanned(name, "duplicate single_profile"));
+                }
+                if !input.is_empty() {
+                    input.parse::<syn::Token![,]>()?;
+                }
+                continue;
+            }
             if name == "recursion" {
                 let content;
                 syn::parenthesized!(content in input);
@@ -77,7 +86,7 @@ fn hooks(args: proc_macro2::TokenStream) -> syn::Result<cq_gpu_datalog_core::pri
                 continue;
             }
             if name != "resume_passes" && name != "observe" && name != "balance_expansions" && name != "work_sharing" && name != "resident" {
-                return Err(syn::Error::new_spanned(name, "expected resume_passes(...), balance_expansions(...), work_sharing(...), resident(...), observe(...) or recursion(bitvector_closure)"));
+                return Err(syn::Error::new_spanned(name, "expected resume_passes(...), balance_expansions(...), work_sharing(...), resident(...), observe(...), single_profile or recursion(bitvector_closure)"));
             }
             let content;
             syn::parenthesized!(content in input);

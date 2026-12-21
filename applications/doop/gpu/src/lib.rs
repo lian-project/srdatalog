@@ -98,8 +98,14 @@ macro_rules! engine {
     };
 }
 
-#[cfg(not(feature = "capture-joins"))]
+#[cfg(not(any(feature = "capture-joins", feature = "single-profile")))]
 engine!();
+
+#[cfg(all(feature = "single-profile", not(feature = "capture-joins")))]
+engine!(@emit [factorize_deltas;] [] [, single_profile]);
+
+#[cfg(all(feature = "single-profile", feature = "capture-joins"))]
+compile_error!("single-profile requires the ordinary plan, not capture-joins");
 
 #[cfg(feature = "capture-joins")]
 engine!(observe(
