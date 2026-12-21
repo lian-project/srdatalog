@@ -28,10 +28,10 @@
 use crate::bitvector_closure::{decline, trace};
 use cuda_core::LaunchConfig1D;
 use gpu_relational_runtime::{
-    interval::read_u64, Buffer, OutputStaging, PackedField, RadixDirectoryRun, RadixLayout, Result, SortedBatch,
-    Word,
+    interval::read_u64, Buffer, OutputStaging, PackedField, RadixDirectoryRun, RadixLayout, Result, ScalarTuple,
+    SortedBatch, Word,
 };
-use std::{any::Any, sync::Arc};
+use std::{any::Any, marker::PhantomData, sync::Arc};
 
 thread_local! {
     static MODULE: std::cell::RefCell<Option<(Arc<cuda_core::CudaContext>, std::rc::Rc<kernels::LoadedModule>)>> =
@@ -56,7 +56,7 @@ fn module(pool: &gpu_relational_runtime::Pool) -> Result<std::rc::Rc<kernels::Lo
 /// single-word unsigned keys. With `whole`, each committed row precedes the
 /// rows it derives, so the result is the whole relation. `point`, `from` and
 /// `to` are field indices of the respective packings.
-pub fn closure<K: 'static, W: Word + 'static, EK: 'static, EW: Word + 'static>(
+pub fn closure<K: ScalarTuple, W: Word + 'static, EK: 'static, EW: Word + 'static>(
     state: &RadixDirectoryRun<W, u64, ()>,
     relation: &RadixLayout<K, (), W, u64, ()>,
     point: usize,
@@ -76,7 +76,7 @@ pub fn closure<K: 'static, W: Word + 'static, EK: 'static, EW: Word + 'static>(
     let fields: Vec<PackedField> = seeds.packing().packed_fields().collect();
     let ends: Vec<PackedField> = graph.packing().packed_fields().collect();
     let narrow = |field: &PackedField| field.signed == 0 && field.bits <= 32;
-    if !fields.iter().all(narrow) || ![from, to].iter().all(|&end| narrow(&ends[end])) {
+    if !Row::<K>::inverts(&fields) || ![from, to].iter().all(|&end| narrow(&ends[end])) {
         return decline("packing", started);
     }
     let (rows, arcs) = (seeds.len(), graph.len());
@@ -197,41 +197,106 @@ pub fn sorted<W: Word>(state: &RadixDirectoryRun<W, u64, ()>, rows: &Buffer<W>) 
     unsafe { state.sort_known_unique(rows, rows.len()) }
 }
 
-/// One of the closure's rows at the output boundary, in `relation`'s
-/// packing. `closure` only returns single-word rows of unsigned fields, so a
-/// field is its shifted and masked bits, as a published run's `PackedRow`
-/// field is for such a packing.
-#[derive(Clone, Copy)]
-pub struct Row<'a> {
-    word: u64,
-    /// Each field's shift and mask.
-    fields: &'a [(u32, u64)],
+/// A single word holds at most this many columns: a column has eight bits or more.
+const COLUMNS: usize = 8;
+
+/// Each field's shift and mask in the packing of `K`'s columns
+/// (DL-DevicePacking: native widths, most significant first), when that is
+/// one word of unsigned fields of at most 32 bits. Any other schema has no
+/// closure row, and every mask is zero.
+const fn schema<K: ScalarTuple>() -> [(u32, u64); COLUMNS] {
+    let columns = K::COLUMNS;
+    let mut fields = [(0, 0); COLUMNS];
+    let (mut bits, mut column) = (0, 0);
+    while column < columns.len() {
+        if columns[column].is_signed() || columns[column].bits() > 32 {
+            return fields;
+        }
+        bits += columns[column].bits();
+        column += 1;
+    }
+    if bits > 64 {
+        return fields;
+    }
+    column = 0;
+    while column < columns.len() {
+        bits -= columns[column].bits();
+        fields[column] = (bits, u64::MAX >> (64 - columns[column].bits()));
+        column += 1;
+    }
+    fields
 }
 
-impl Row<'_> {
+/// One of the closure's rows at the output boundary. `closure` only returns
+/// rows in the packing of the relation's schema `K`, so a field's shift and
+/// mask are constants of the program: the inversion costs what it costs in
+/// a loop written for that one schema.
+pub struct Row<K> {
+    word: u64,
+    schema: PhantomData<fn() -> K>,
+}
+
+impl<K: ScalarTuple> Row<K> {
+    const FIELDS: [(u32, u64); COLUMNS] = schema::<K>();
+
+    /// Whether `fields` are this schema's, so that `field` inverts them.
+    fn inverts(fields: &[PackedField]) -> bool {
+        fields.len() == K::COLUMNS.len() && fields.len() <= COLUMNS && fields.iter().zip(Self::FIELDS).all(|(field, (shift, mask))| {
+            field.signed == 0 && field.bits <= 32 && field.shift == shift && u64::MAX >> (64 - field.bits) == mask
+        })
+    }
+
     // DECODE P: inverts one field of a downloaded closure row for final host answer rows.
     #[inline(always)]
     pub fn field(&self, index: usize) -> u64 {
-        let (shift, mask) = self.fields[index];
+        let (shift, mask) = Self::FIELDS[index];
         (self.word >> shift) & mask
     }
 }
 
 /// The closure's rows as host answers, in device order: for a relation that
 /// is only returned, so that no reader needs them in a sorted run.
-pub fn download<K, W: Word, T: Copy + Send>(
+pub fn download<K: ScalarTuple, W: Word, T: Copy + Send>(
     staging: &mut OutputStaging,
     relation: &RadixLayout<K, (), W, u64, ()>,
     rows: &Buffer<W>,
-    row: impl Fn(Row<'_>) -> T + Sync,
+    row: impl Fn(Row<K>) -> T + Sync,
 ) -> Result<Vec<T>> {
-    let fields = relation.packing().packed_fields().map(|field| {
-        if W::BITS != 64 || field.signed != 0 || field.bits > 32 {
-            return Err("closure rows are single words of unsigned fields".into());
+    if W::BITS != 64 || !Row::<K>::inverts(&relation.packing().packed_fields().collect::<Vec<_>>()) {
+        return Err("closure rows are single words in their schema's packing".into());
+    }
+    staging.download_mapped(rows, |word| row(Row { word: word.lane(0), schema: PhantomData }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The constant fields are the ones `derive_packing` gives the layout,
+    /// and they invert `pack_row`; a schema `closure` cannot write has none.
+    #[test]
+    fn schema_fields_are_the_derived_packing() -> Result<()> {
+        fn fields<K: ScalarTuple>() -> Result<Vec<PackedField>> {
+            Ok(RadixLayout::<K, (), u64, u64, ()>::derive_packing()?.packed_fields().collect())
         }
-        Ok((field.shift, u64::MAX >> (64 - field.bits)))
-    }).collect::<Result<Vec<_>>>()?;
-    staging.download_mapped(rows, |word| row(Row { word: word.lane(0), fields: &fields }))
+        assert!(Row::<(u32, u32)>::inverts(&fields::<(u32, u32)>()?));
+        assert!(Row::<(u32,)>::inverts(&fields::<(u32,)>()?));
+        assert!(Row::<(u8, u16, u32)>::inverts(&fields::<(u8, u16, u32)>()?));
+        assert!(Row::<(u16, u16, u16, u16)>::inverts(&fields::<(u16, u16, u16, u16)>()?));
+        assert!(!Row::<(i32, u32)>::inverts(&fields::<(i32, u32)>()?));
+        assert!(!Row::<(u64,)>::inverts(&fields::<(u64,)>()?));
+        // Another schema's fields are not this one's.
+        assert!(!Row::<(u32, u32)>::inverts(&fields::<(u16, u32)>()?));
+        assert!(!Row::<(u16, u32)>::inverts(&fields::<(u32, u32)>()?));
+
+        let row = |word| Row::<(u8, u16, u32)> { word, schema: PhantomData };
+        let word = <(u8, u16, u32)>::pack_row::<u64>((&0xa5, &0xbeef, &0xdead_c0de));
+        assert_eq!([row(word).field(0), row(word).field(1), row(word).field(2)], [0xa5, 0xbeef, 0xdead_c0de]);
+        let word = <(u32, u32)>::pack_row::<u64>((&u32::MAX, &7));
+        let row = Row::<(u32, u32)> { word, schema: PhantomData };
+        assert_eq!([row.field(0), row.field(1)], [u32::MAX as u64, 7]);
+        Ok(())
+    }
 }
 
 #[cuda_host::cuda_module]
