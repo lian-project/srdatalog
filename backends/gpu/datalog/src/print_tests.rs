@@ -1344,8 +1344,8 @@ fn closure_does_not_displace_binary_union_or_ignore_residual_predicates() {
 }
 
 /// DL-PointerJumping: only key evidence on the edge's source column proposes
-/// the closure. A pin on rounds removes it, a pin on sweep keeps the sweep
-/// behind it, and only a relation that nothing else reads skips the sort.
+/// the closure. Pinning rounds removes it; pinning bit-vector closure keeps
+/// the sweep as a fallback. Only a relation that nothing else reads skips the sort.
 #[test]
 fn key_evidence_proposes_pointer_jumping_and_only_a_returned_relation_skips_the_sort() {
     let ancestors = |evidence: proc_macro2::TokenStream, read: bool| {

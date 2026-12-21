@@ -1,6 +1,7 @@
 //! Bind a logical propagation to the actual canonical layouts. In particular
 //! the guard's storage order need not match the recursive relation's order.
-use cq_lang_datalog_round::{Program, propagation};
+use cq_datalog_optimizations::{Sweep, sweep};
+use cq_lang_datalog_round::Program;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 
@@ -22,12 +23,11 @@ pub(crate) struct Plan {
 }
 
 pub(crate) fn plan(program: &Program, index: usize, automatic: bool) -> Option<Plan> {
-    let shape = propagation::recognize(program, index)?;
-    let guarded_input = shape.guarded_input(program);
+    let Sweep { propagation: shape, guarded_input } = sweep(program, index)?;
     // DL-PointerJumping: key evidence proposes it; the runtime checks the edges.
     let functional = shape.functional(program);
     let swept = !automatic || guarded_input;
-    if !(swept || functional) || shape.guards.iter().filter(|g| g.positive).count() > 1 {
+    if !(swept || functional) {
         return None;
     }
     let context = &program.context;
