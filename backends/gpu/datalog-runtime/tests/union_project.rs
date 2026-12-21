@@ -61,7 +61,7 @@ fn pilot_raw_stripe_and_interned_agree_on_exact_signed_support() -> Result<()> {
         assert_eq!(r.run_count(), 2);
         let mut arena = CandidateArena::new(pool.clone());
         let gpu_datalog_runtime::union_project::Outcome::Detached(batch) =
-            gpu_datalog_runtime::union_project::execute(&mut arena, &d, &r, witness_second, group_first)?
+            gpu_datalog_runtime::union_project::execute(&mut arena, &d, &r, witness_second, group_first, None)?
             else { panic!("dense coordinates fit and no private validation slot was offered") };
         if groups > 5 { assert_eq!(batch.len(), expected.len(), "grouped writes once"); }
         else { assert!(batch.len() > expected.len(), "raw route preserves multiple witnesses"); }

@@ -2225,14 +2225,21 @@ The physical record checks the changing occurrence, resolved layout and codec,
 variable bijection and branch cut. One immutable tuple of live columns per
 prefix witness (not per distinct key) feeds each suffix independently. A
 short witness buffer is replayed before use; a short branch lease replays
-only that branch. No publication lies inside the epoch, and every candidate
-still reaches the original admission owner. The native realization covers
+only that branch. No publication lies inside the epoch, and every branch
+retains its original admission owner. The native realization covers
 positive variable-only ranges over unsigned 32-bit fields or symbol codes.
 Within one epoch, a shared group and the remaining singleton occurrences
-form parts of a partition. A shared group preserves the bag of outputs
-tagged by admission owner; a projected union singleton need only preserve
-their support. Thus the whole partition preserves set admission, but not
-in general a count of candidates. The binder reserves eligible projected
+form parts of a partition. Before set admission a shared group produces
+the bag tagged by admission owner; a projected union need only preserve
+support. A direct set projection may then suppress repeated keys. For
+committed set $K$, projection bag $B$, retained bag $R$ and sibling bag
+$S$, require $\mathrm{supp}(R)\subseteq\mathrm{supp}(B)$ and
+$\mathrm{supp}(B)\subseteq K\cup\mathrm{supp}(R)$. Then
+$\mathrm{supp}(R\uplus S)\setminus K=\mathrm{supp}(B\uplus S)\setminus K$.
+An exact hit must cite an earlier emission for the same owner, committed
+or retained in this attempt. No failed attempt may establish a hit.
+This preserves admission, not a count of candidates.
+The binder reserves eligible projected
 unions before grouping the remaining occurrences by deepest common prefix.
 As a separate physical selection premise, let $k(a)$ be the leading bound
 key length of a non-root probe $a$, with $\mathrm{rel}(a)$ its resolved

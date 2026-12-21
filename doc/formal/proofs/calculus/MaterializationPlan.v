@@ -105,6 +105,43 @@ Section Epoch.
   Qed.
 End Epoch.
 
+(* A final set projection may remember positive answers across insert-only
+   epochs. History is ghost state, NOT an injective or lossless hash table.
+   A full-key hit cites an earlier emission for this owner. A collision,
+   eviction or uncacheable key can always emit again. Order by the atomic
+   exchanges; a successful attempt has space for every miss. *)
+Section CachedProjection.
+  Context {A : Type}.
+  Inductive project : list A -> list A -> list A -> Prop :=
+  | finished history : project history [] []
+  | hit history x xs ys : In x history ->
+      project history xs ys -> project history (x :: xs) ys
+  | emit history x xs ys : project (x :: history) xs ys ->
+      project history (x :: xs) (x :: ys).
+
+  Lemma projection_history history xs ys : project history xs ys ->
+      forall x, In x history \/ In x ys <-> In x history \/ In x xs.
+  Proof.
+    intros P. induction P as [h|h k xs ys K P IH|h k xs ys P IH]; intro x; cbn.
+    - tauto.
+    - specialize (IH x). assert (k = x -> In x h) by (intros <-; exact K). tauto.
+    - specialize (IH x). cbn in IH. tauto.
+  Qed.
+
+  (* Admission sees the union with siblings, modulo the old set. The cache
+     need not preserve candidate membership for already committed rows. *)
+  Theorem cached_admission (dec : forall x y : A, {x = y} + {x <> y})
+      (known : Facts A) history xs ys siblings :
+      (forall x, In x history -> known x = true) -> project history xs ys ->
+      forall x, In x (admit dec known (ys ++ siblings)) <->
+                In x (admit dec known (xs ++ siblings)).
+  Proof.
+    intros K P x. pose proof (projection_history _ _ _ P x) as H.
+    unfold admit. rewrite !filter_In, !nodup_In, !in_app_iff.
+    specialize (K x). destruct (known x); cbn; intuition discriminate.
+  Qed.
+End CachedProjection.
+
 (* Reusing a prefix from before a publication can lose even membership.
    Keeping the value but changing its owner is also observable. *)
 Example stale_prefix : ~ In true (flat_map (fun x : bool => [x]) []) /\
@@ -121,5 +158,7 @@ Print Assumptions projected_union.
 Print Assumptions epoch_bag.
 Print Assumptions epoch_support.
 Print Assumptions epoch_admission.
+Print Assumptions projection_history.
+Print Assumptions cached_admission.
 Print Assumptions stale_prefix.
 Print Assumptions wrong_owner.

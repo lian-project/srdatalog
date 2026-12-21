@@ -502,6 +502,15 @@ alongside shared groups. A consumer counting candidates needs the
 stronger `epoch_bag` premise. Stale snapshots and changed owners have
 explicit counterexamples.
 
+`cached_admission` allows a final set projector to omit a key already
+emitted for this owner, either in this successful attempt or in a previous
+publication. Its premise is history inclusion, not equality of candidate
+bags. The [GPU emitter](../../backends/gpu/datalog/src/shared_emit.rs) keeps
+a separate table per projection. Only equal nonzero full keys hit. A short
+witness or output lease cannot update the table, and a successful projection
+is retained across sibling retries. The proof models the order of these
+events, not CUDA atomic semantics, allocation or the generated Rust.
+
 The [GPU binder](../../backends/gpu/datalog/src/bindings.rs) decodes
 one evaluation per terminal, checks the required projected unions and
 checks the arena independently. [Shared replay](../../backends/gpu/datalog/src/shared.rs)

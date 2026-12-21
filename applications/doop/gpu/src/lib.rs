@@ -47,7 +47,7 @@ macro_rules! engine {
                 plan(CallGraphEdge_SpecialCall, delta(varpointsto), order(specialmethodinvocation_base, varpointsto, instruction_method, reachable, methodinvocation_method, thisvar));
                 plan(VPT_SpecialCall, delta(varpointsto), order(specialmethodinvocation_base, varpointsto, instruction_method, reachable, methodinvocation_method, thisvar));
             );
-            storage_rewrites = [::cq_datalog_canonical::canonical(ordered), ::cq_gpu_datalog::device_storage(symbols(IStr => [0] crate::DoopSymbols))];
+            storage_rewrites = [::cq_datalog_canonical::canonical(ordered), ::cq_gpu_datalog::device_storage(symbols(IStr => [0] crate::DoopSymbols), ratios(varpointsto => 2))];
             cq = pipeline {
                 physical = [::cq_gpu_sequence::capture_constants];
                 structures = [::cq_gpu_datalog::bind_inputs, ::cq_gpu_sequence::bind_runs, ::cq_gpu_sequence::select_catalog];

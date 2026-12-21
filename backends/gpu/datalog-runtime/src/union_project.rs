@@ -1174,6 +1174,7 @@ pub fn execute<KD: ScalarTuple, WD: Word + 'static, KR: ScalarTuple, WR: Word + 
     rhs: &RadixLayout<KR, (), WR, u64, ()>,
     witness_second: bool,
     group_first: bool,
+    head: Option<&mut crate::HeadAttempt>,
 ) -> gpu_relational_runtime::Result<Outcome> {
     use cuda_core::LaunchConfig1D;
     let pool = arena.pool().clone();
@@ -1218,7 +1219,11 @@ pub fn execute<KD: ScalarTuple, WD: Word + 'static, KR: ScalarTuple, WR: Word + 
     // A set of binary rows contributes at most one pair per input pair.
     // If even that bound cannot select union, leave the native append kernel
     // on its asynchronous cursor without a pilot or per-hole count readback.
-    if append_raw && raw_bound < crossover {
+    // The grouped writer can also try append before paying for a pilot.
+    // This is not a proof that the sum of all writers fits. HeadAttempt
+    // discards a short or wrapped trial before repeating normal selection.
+    if append_raw && (raw_bound < crossover || head.is_some_and(|h|
+        h.try_append(arena.head_capacity(), raw_bound, crossover))) {
         return Ok(Outcome::Fallback);
     }
     let empty = |arena: &mut CandidateArena| -> gpu_relational_runtime::Result<_> {

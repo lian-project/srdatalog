@@ -78,6 +78,51 @@ fn $name(start: &Vec<(u32,)>, edge: &Vec<(u32, u32, u32)>) -> Answer {
 evaluate_with!(evaluate, binding = 5, head_cursor);
 evaluate_with!(evaluate_plain, binding = 5);
 
+// A single root overflows both the initial witness lease and the direct
+// projectors' bootstrap. More than 2^16 distinct unary keys force collisions.
+// The second wave repeats earlier projections and introduces a fresh pair.
+#[test]
+fn shared_projections_keep_zero_collisions_and_replayed_rows() {
+    let seed = vec![(100_000u32,)];
+    let mut edge: Vec<_> = (0..70_000u32).map(|y| (100_000u32, y, 0u32)).collect();
+    edge.extend([(0, 0, 0), (1, 1, 0), (2, 1, 1), (3, 70_000, 1), (4, 70_000, 1)]);
+    let (reach, seen) = cq_datalog::datalog! {
+        pipeline {
+            seminaive = ::cq_datalog::passes::seminaive(driver(delta_first););
+            storage_rewrites = [::cq_datalog_canonical::canonical(ordered), ::cq_gpu_datalog::device_storage];
+            cq = pipeline {
+                physical = [::cq_gpu_sequence::capture_constants];
+                structures = [::cq_gpu_datalog::bind_inputs, ::cq_gpu_sequence::bind_runs, ::cq_gpu_sequence::select_catalog];
+                sequence = ::mini_linq::passes::sequence;
+                decompose = [::cq_gpu_sequence::decompose, ::cq_gpu_sequence::output(reserve_previous), ::cq_gpu_sequence::roots(spread)];
+                stage = ::cq_gpu_sequence::stage;
+                grade = ::cq_gpu_sequence::machine_grade;
+                print = ::cq_gpu_sequence::translate_arena;
+            };
+            terminals = [::cq_gpu_sequence::translate_arena => batch];
+            round = [::cq_gpu_datalog::bind_round(binding = 5, head_cursor)];
+            print = ::cq_gpu_datalog::print_rounds;
+        }
+        struct SharedProjection;
+        relation Seed(x: u32) = (&seed);
+        relation Edge(x: u32, y: u32, k: u32) = (&edge);
+        relation Reach(x: u32);
+        relation Seen(y: u32, k: u32);
+        output Reach, Seen;
+        Reach(*x) :- Seed(x);
+        Reach(*y) :- Reach(x), Edge(x, y, k);
+        Seen(*y, *k) :- Reach(x), Edge(x, y, k);
+        Reach(*k) :- Seen(y, k);
+    };
+    let mut reach: Vec<_> = reach.collect();
+    reach.sort_unstable();
+    assert_eq!(reach, (0..=70_000).chain([100_000]).map(|x| (x,)).collect::<Vec<_>>());
+    let mut seen: Vec<_> = seen.collect();
+    seen.sort_unstable();
+    let expected: BTreeSet<_> = edge.iter().map(|&(_, y, k)| (y, k)).collect();
+    assert!(seen.into_iter().eq(expected));
+}
+
 fn expected(starts: u32, edge: &[(u32, u32, u32)]) -> Answer {
     let mut children: BTreeMap<u32, Vec<(u32, u32)>> = BTreeMap::new();
     for &(x, y, k) in edge {

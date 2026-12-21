@@ -136,7 +136,10 @@ column and output order. The variables must be distinct; guards, additional
 reads, computed outputs and multiplicity-sensitive terminals do not qualify.
 The [runtime](datalog-runtime/src/union_project.rs) samples at most 1,024
 driver edges and uses grouped union when estimated bag cardinality reaches
-`2,000,000 + 4 * driver_rows`. It ORs every matching run's exact word
+`2,000,000 + 4 * driver_rows`. Below that capacity a grouped head can first
+try ordinary append when the single writer's upper bound fits `u32`.
+If the group runs short or overflows, it discards the trial and repeats
+selection with the pilot enabled. The union ORs every matching run's exact word
 fragments. Large invocations can compare and intern entire source lists;
 other groups are processed in bounded stripes. Output groups can occupy
 either head column, independently of which driver column supplied the witness.
@@ -153,13 +156,19 @@ witness, without deduplication; branches keep their original head arenas and
 admission. For the eight-atom virtual-dispatch prefix this stores `(heap,
 invocation, target)` per `methodlookup` witness. Only the VPT branch expands
 `thisvar`, including zero or multiple matches. No source hook is required.
+At the final set projection only, a direct branch can skip a previously
+emitted packed key. Collisions evict rather than suppress different keys;
+zero always emits. A short attempt cannot populate the cache. Expansion
+counters use the original unshared enumerations.
 
 `doop-gpu` authors 12 rule-version orders (`plan(...)` in
 [`../../applications/doop/gpu/src/lib.rs`](../../applications/doop/gpu/src/lib.rs); evidence in
 `/data/design-notes/join-lab/plan-advice.md`): e.g. the cast rule probes
 `heapallocation_type` by the bound heap before expanding `supertypeof` (95.65%
 fewer children), and jython's field load starts from the static load
-relation (2.49 s -> 0.28 s). The cost planner keeps the written orders: its
+relation (2.49 s -> 0.28 s). The same schedule sets
+`ratios(varpointsto => 2)` for every input to merge its sorted runs earlier.
+The cost planner keeps the written orders: its
 static evidence has no recursive row or round facts.
 
 Admission maintenance: subtraction tests a capped (2 GiB) exact membership
@@ -244,7 +253,9 @@ Under GPU-CallerOwned, eligible rules writing the same head share one buffer,
 a cursor and a sticky failure flag. Heads publishing together validate in
 one readback. A short head replays before any of those publications. For a
 retry and for the next hint in that phase, reserve 1.5 times the observed
-count (round up), with at most 64 MiB of extra rows. Headroom alone never
+count (round up), with at most 64 MiB of extra rows. On a retry only, a
+multi-writer recursive head starts from at least 1 MiB before headroom.
+A discarded speculative count does not size the retry. Headroom alone never
 pushes a reusable slot over the 1 GiB retention limit. Each attempt can use
 the entire slot it leases; only the validated prefix is published.
 `GPU_DATALOG_TRACE_ROUNDS=1` reports `head_replays` (heads retried, not

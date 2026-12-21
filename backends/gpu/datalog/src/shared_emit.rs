@@ -223,7 +223,11 @@ pub(crate) fn lower(group: &SharedJoinPrefix, heads: &std::collections::BTreeSet
         }
         arg
     };
-    let prefix_inputs = group.prefix.iter().enumerate().map(|(i,a)| bind(a,i)).collect::<Vec<_>>();
+    // The split pair uses a radix view for its first lookup. Do not build
+    // the hash index that the serial traversal would have used instead.
+    let prefix_inputs = group.prefix.iter().enumerate()
+        .filter(|(i,_)| *i != 1 || split.is_none())
+        .map(|(i,a)| bind(a,i)).collect::<Vec<_>>();
     let mut next = group.prefix.len();
     let mut branches = BTreeMap::new();
     let root = &group.prefix[0].host;
@@ -252,7 +256,7 @@ pub(crate) fn lower(group: &SharedJoinPrefix, heads: &std::collections::BTreeSet
             let prepare_a = format_ident!("prepare_{split_a}");
             let prepare_b = format_ident!("prepare_{split_b}");
             let first = &prefix_inputs[0];
-            let rest = &prefix_inputs[2..];
+            let rest = &prefix_inputs[1..];
             let launch = quote! {{
                     let __split_view = #host1.view_on(&__cq_gpu_pool)?;
                     let __dcap = ::gpu_relational_runtime::shared_prefix::SPLIT_DESCRIPTORS;
@@ -288,7 +292,30 @@ pub(crate) fn lower(group: &SharedJoinPrefix, heads: &std::collections::BTreeSet
             let slot = DeviceAtomicU64::from_ptr(cursor).fetch_add(1,Relaxed);
             if slot < cap { *out.add(slot as usize) = #packed; }
         }};
-        let checked_write = if direct { write.clone() } else { quote!(#write #exhausted) };
+        // MaterializationPlan.cached_admission: only the final set
+        // projection can discard a duplicate. Keep the
+        // witness bag intact for every other continuation. Cache the full
+        // packed key, not its hash; zero bypasses the empty sentinel.
+        let cache = format_ident!("__cq_round_shared_seen_{}", sink.hole);
+        let cache_arg = direct.then(|| quote!(seen: *mut u64,));
+        let cache_ptr = direct.then(|| quote!(#cache.ptr(),));
+        let bits = if sink.head.len() == 1 { 16u32 } else { 20u32 };
+        if direct {
+            epoch.state.extend(quote! {
+                let #cache = ::gpu_relational_runtime::Buffer::<u64>::zeroed(__cq_gpu_pool.clone(), 1usize << #bits)?;
+            });
+        }
+        let checked_write = if direct {
+            quote! {
+                let key = #packed;
+                let hash = key.wrapping_mul(0x9e3779b97f4a7c15u64) >> (64 - #bits);
+                let cell = DeviceAtomicU64::from_ptr(seen.add(hash as usize));
+                if key == 0 || (cell.load(Relaxed) != key && cell.swap(key, Relaxed) != key) {
+                    let slot = DeviceAtomicU64::from_ptr(cursor).fetch_add(1, Relaxed);
+                    *out.add(slot as usize) = key;
+                }
+            }
+        } else { quote!(#write #exhausted) };
         let checked_body = loops(&sink.suffix,next,checked_write);
         let body = loops(&sink.suffix,next,write);
         next += sink.suffix.len();
@@ -300,11 +327,18 @@ pub(crate) fn lower(group: &SharedJoinPrefix, heads: &std::collections::BTreeSet
         kernels.extend(quote!{ #attr pub fn #proj #bounds(#(#params,)* rows:*const u32, n:usize, out:*mut u64, cap:u64, cursor:*mut u64) { unsafe {
             #ordinary_traversal
         }}});
-        kernels.extend(quote!{ #attr pub fn #gated #bounds(#(#params,)* rows:*const u32, extent:usize, count:*const u64, out:*mut u64, cap:u64, cursor:*mut u64) { unsafe {
+        kernels.extend(quote!{ #attr pub fn #gated #bounds(#(#params,)* #cache_arg rows:*const u32, extent:usize, count:*const u64, out:*mut u64, cap:u64, cursor:*mut u64) { unsafe {
             let n = if count.is_null() { extent as u64 } else { *count };
             // An undersized witness buffer is a count-only probe; no suffix
             // may turn its truncated contents into apparently valid output.
-            if n > extent as u64 || (#direct && n > cap) { return; }
+            if n > extent as u64 { return; }
+            // A direct projection has at most n outputs. Request room for
+            // all of them before mutating persistent state: a failed attempt
+            // must not make an unpublished key appear committed on replay.
+            if #direct && n > cap {
+                if shared_tid() == 0 { *cursor = n; }
+                return;
+            }
             let n = n as usize;
             #checked_traversal
         }}});
@@ -312,18 +346,16 @@ pub(crate) fn lower(group: &SharedJoinPrefix, heads: &std::collections::BTreeSet
         let arena = format_ident!("__cq_gpu_arena_{}",sink.owner);
         let hole = sink.hole;
         let sink_attempt = format_ident!("__cq_round_shared_output_{hole}");
-        let suffix_slot = if direct { quote!(None) } else {
-            let offset = epoch.slots;
-            epoch.slots += 1;
-            quote!(Some(#offset))
-        };
+        let offset = epoch.slots;
+        epoch.slots += 1;
+        let suffix_slot = quote!(Some(#offset));
         attempts.extend(quote!(let mut #sink_attempt = ::gpu_relational_runtime::shared_prefix::ProjectionAttempt::default();));
         epoch.outputs.insert(hole,sink_attempt.clone());
         epoch.submit.extend(quote! {
             unsafe { #sink_attempt.launch(#arena.hole(#hole), &#packing, __cq_gpu_shared_cursors,
                 &#pending, #prefix_slot, #suffix_slot, |rows,extent,count,out,cap,cursor| {
                     #instance.#gated(__cq_gpu_pool.stream(), &#instance.#gated_prepare #words (::gpu_relational_runtime::shared_prefix::grid(extent))?,
-                        #(#inputs,)* rows,extent,count,out,cap,cursor)?;
+                        #(#inputs,)* #cache_ptr rows,extent,count,out,cap,cursor)?;
                     Ok(())
                 })?; }
             __cq_gpu_shared_pending |= #sink_attempt.pending();

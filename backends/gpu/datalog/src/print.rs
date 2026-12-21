@@ -953,7 +953,7 @@ fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<
     for (epoch,groups) in shared {
         let mut emission = SharedEpoch::default();
         for group in groups {
-            if group.holes().any(|i| resume_passes.contains_key(&i)) { continue; }
+            if observes_witnesses || group.holes().any(|i| resume_passes.contains_key(&i)) { continue; }
             shared_sinks.extend(crate::shared::lower(&group, heads, &mut emission));
         }
         if emission.slots != 0 { shared_epochs.insert(epoch, emission); }
@@ -1120,6 +1120,7 @@ fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<
         let encoded = rule_inputs.lower(&mut cq)?;
         // Staged view constants are read by the generated input reads.
         let standalone = !reads_environment(&cq) && !rule_inputs.reads_staged_view(&cq);
+        let union_head = heads.contains(&index) && !observes_witnesses && terminals[index].union().is_some();
         let mut parameters = Vec::new();
         if standalone {
             for declaration in &mut cq.declarations {
@@ -1184,11 +1185,12 @@ fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<
             };
             let (driver, lookup) = (source(&plan.driver)?, source(&plan.lookup)?);
             let (witness, group) = (plan.witness_second, plan.group_first);
+            let trial = if union_head { quote!(Some(__cq_gpu_attempt)) } else { quote!(None) };
             let result = if heads.contains(&index) || private.contains(&index) { quote!(Some(batch)) } else { quote!(batch) };
             let deferred = if private.contains(&index) { quote!(None) } else { quote!(unreachable!("private union without a private writer slot")) };
             syn::parse2(quote!({
                 match ::gpu_datalog_runtime::union_project::execute(
-                    &mut *__cq_gpu_arena, #driver, #lookup, #witness, #group
+                    &mut *__cq_gpu_arena, #driver, #lookup, #witness, #group, #trial
                 ).expect("checked UnionProject execution") {
                     ::gpu_datalog_runtime::union_project::Outcome::Detached(batch) => #result,
                     ::gpu_datalog_runtime::union_project::Outcome::Private => #deferred,
@@ -1222,15 +1224,17 @@ fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<
         } else {
             batch
         };
+        let trial_param = union_head.then(|| quote!(__cq_gpu_attempt: &mut ::gpu_datalog_runtime::HeadAttempt,));
+        let trial_arg = union_head.then(|| quote!(__cq_gpu_attempt,));
         hole_items.push(quote!(
             fn #function(
                 __cq_gpu_arena: &mut #arena,
-                #scan_parameter #(#declared,)*
+                #trial_param #scan_parameter #(#declared,)*
             ) -> #result {
                 #invocation
             }
         ));
-        Ok(quote!(#function(&mut *__cq_gpu_arena, #scan_argument #(#arguments,)*)))
+        Ok(quote!(#function(&mut *__cq_gpu_arena, #trial_arg #scan_argument #(#arguments,)*)))
     })?;
     // GPU-ViewHole: a filtered view of an input is loaded while the input
     // loads, by a hole that may read staged rule inputs, so the staged inputs
@@ -1959,6 +1963,12 @@ fn head_attempts(
                 let packing = local("packing", head);
                 let previous = local("previous", head);
                 let live = &head_live[&head];
+                let attempt = local("attempt", head);
+                // A short recursive group replays every writer. Bootstrap
+                // one reusable MiB on a miss, not on every head or seed.
+                let floor = if phase == round::schedule::STEP && live.len() > 1 {
+                    quote!((1 << 20) / (#packing.word_bits() as usize / 8))
+                } else { quote!(0usize) };
                 // A head whose producers all have an empty positive input opens
                 // no lease or cursor; its slot stays inactive, so the cut never
                 // reads it (an all-inactive cut performs no download).
@@ -1969,13 +1979,13 @@ fn head_attempts(
                         #arena.skip_empty_head(#phase_index);
                     }
                     let mut #previous = 0usize;
+                    let mut #attempt = ::gpu_datalog_runtime::HeadAttempt::default();
                 });
                 quote! {
                     let (rows, failure) = #group.record(&__cq_gpu_words, #slot);
-                    if failure { return Err("Sequence device count or fold overflow".into()); }
-                    if rows > #arena.head_capacity() {
+                    if let Some(reserve) = #attempt.retry_rows(rows, failure, #arena.head_capacity(), #floor)? {
                         #candidates.clear();
-                        #arena.retry_head(rows)?;
+                        #arena.retry_head(reserve)?;
                         if __cq_gpu_trace_rounds { __cq_gpu_head_replays += 1; }
                         #previous = 0;
                         retry = true;
@@ -2283,13 +2293,15 @@ fn phase(
                 let arena_ty = &device.relations[rule.head].arena;
                 let batches_ty = &device.relations[rule.head].candidates;
                 functions.push(quote! {
-                    let #function = |#arena: &mut #arena_ty, #candidates: &mut #batches_ty, __cq_gpu_last: &mut usize| -> ::gpu_relational_runtime::Result<()> {
+                    let #function = |#arena: &mut #arena_ty, #candidates: &mut #batches_ty, __cq_gpu_last: &mut usize,
+                        __cq_gpu_attempt: &mut ::gpu_datalog_runtime::HeadAttempt| -> ::gpu_relational_runtime::Result<()> {
                         #launch
                         Ok(())
                     };
                 });
                 let previous = local("previous", rule.head);
-                let call = quote!(#function(&mut #arena, &mut #candidates, &mut #previous)?;);
+                let attempt = local("attempt", rule.head);
+                let call = quote!(#function(&mut #arena, &mut #candidates, &mut #previous, &mut #attempt)?;);
                 if let Some(output) = output {
                     // Keep this detached lease outside a sibling's head retry.
                     // Re-record its insertion point on each retry, since a
