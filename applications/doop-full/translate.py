@@ -9,8 +9,6 @@ Optimized GPU builds parallelize acyclic host stages. Use --parallel-host
 for the same preparation on CPU-only builds. RAYON_NUM_THREADS sets the width.
 Use --gpu --resident-inputs to retain immutable indexes across string requests
 within one analysis. Prefer the default for single-pass workloads.
-The default uses generated rules. --manual-gpu selects the separate hand-tuned
-benchmark; add --values16 to enable its compact field-composition kernel.
 The compiler uses Soufflé for component expansion and symbol order only.
 """
 import argparse
@@ -22,12 +20,11 @@ from pathlib import Path
 import re
 import subprocess
 
-import manual
 import oracle
 import preprocess
 import source
 from lower import (Atom, Expr, Rule, UNUSED, atoms, encode_contexts, flatten, normalize,
-                   reductions, schedule, specialize, var, variables)
+                   reductions, schedule, specialize, value_domain, var, variables)
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -71,7 +68,7 @@ def pieces(x):
         yield x
 
 
-def stage_strings(p, rules, tune):
+def stage_strings(p, rules):
     """Replace recursive string construction by a monotone demand/answer loop.
 
     Each device fixpoint uses only previously interned answers. Emit distinct
@@ -81,7 +78,6 @@ def stage_strings(p, rules, tune):
     tables = {}
     generated, initial = [], []
     seen = set()
-    predicted = set()
     heads = {r.head.name for r in rules}
     for r in rules:
         if any(a.neg and a.name in heads for a in atoms(r)):
@@ -109,13 +105,6 @@ def stage_strings(p, rules, tune):
                     p.types[name] = p.types[request]
                     initial.append(Rule(Atom(name, keys), r.body, r.line))
                 else:
-                    if tune and tag not in predicted and (pre := manual.predict_strings(r.body)):
-                        if not heads.isdisjoint(a.name for a in pre):
-                            raise ValueError(f'recursive string prefetch at {r.line}')
-                        name = 'initial' + tag
-                        p.types[name] = p.types[request]
-                        initial.append(Rule(Atom(name, keys), pre, r.line))
-                        predicted.add(tag)
                     missing = Atom(answer, keys + (UNUSED,), True)
                     generated.append(Rule(query, r.body + (missing,), r.line))
                 seen.add((query, r.body))
@@ -128,10 +117,8 @@ def stage_strings(p, rules, tune):
 
 
 class Generator:
-    def __init__(self, p, order, literals, gpu, compact, optimize, intern=False, tune=False, values16=False,
+    def __init__(self, p, order, literals, gpu, compact, optimize, intern=False, values16=False,
                  advice=None, planner_source=None, parallel_host=False, resident_inputs=False):
-        if tune and (advice or planner_source):
-            raise ValueError('manual GPU overrides cannot be combined with checked planning')
         self.advice = advice
         self.planner_source = planner_source
         self.p, self.gpu = p, gpu
@@ -147,25 +134,11 @@ class Generator:
         if optimize:
             specialize(p)
         self.stages, levels = schedule(p, self.folds)
-        self.tuned = gpu and optimize and tune
         self.parallel_host = optimize and (gpu or parallel_host)
         self.resident_inputs = resident_inputs
-        self.variable_demand = ()
-        if self.tuned:
-            manual.specialize_device(p, self.stages[-1], self.stages[-2])
-        self.tables, initial = stage_strings(p, self.stages[-1], self.tuned) if gpu else ({}, [])
-        if self.tuned:
-            manual.fuse_flows(p, self.stages[-1])
+        self.tables, initial = stage_strings(p, self.stages[-1]) if gpu else ({}, [])
         self.stages[-2].extend(initial)
-        if self.tuned:
-            manual.split_throws(p, self.stages[-1], self.stages[0])
-            preprocess.factor_handlers(p, self.stages[0], self.stages[-1])
-            preprocess.remove_invocation_membership(p, self.stages)
-            self.variable_demand = preprocess.variable_demand(p, self.stages)
-        self.device_heads = {r.head.name for r in self.stages[-1]}
-        self.value_columns = manual.value_domain(p, self.stages[-1]) if values16 else {}
-        self.field_unions = [self.label(r, i) for i, r in enumerate(self.stages[-1])
-                             if self.tuned and values16 and manual.field_union(r, self.value_columns)]
+        self.value_columns = value_domain(p, self.stages[-1]) if values16 else {}
         self.initial = {r.head.name for r in initial}
         self.requests = {r.head.name for r in self.stages[-1] if r.head.name.startswith('request')}
         self.levels = levels
@@ -197,11 +170,9 @@ class Generator:
             for name in self.initial:
                 self.last[name] = len(self.stages) - 1
             for i, rules in enumerate(self.stages[:-1]):
-                parts = preprocess.split(rules)
-                # A DAG needs one ordered pass, not a fixpoint engine. Keep
-                # recursive stages intact outside the hand-tuned benchmark.
-                if self.tuned or not parts[1]:
-                    self.host_parts[i] = parts
+                order = preprocess.dag_order(rules)
+                if order is not None:
+                    self.host_parts[i] = order
                     self.fields.update(r.head.name for r in rules)
         for idx, lit in enumerate(self.literals):
             self.literals[lit] = idx
@@ -252,33 +223,13 @@ class Generator:
             return f'(heap_{self.literals[v.value]})'
         return self.expr(v)
 
-    def columns(self, name):
-        cols = range(len(self.p.types[name]))
-        # Reverse the flattened VPT row: variable and (variable, context)
-        # probes now share a single order, regardless of context depth.
-        # The permutation is its own inverse at the output boundary.
-        return cols[::-1] if self.device and self.tuned and name == manual.VPT else cols
-
     def atom(self, a):
-        args = ','.join(self.field(a, j) for j in self.columns(a.name))
+        args = ','.join(self.field(a, j) for j in range(len(a.args)))
         return ('!' if a.neg else '') + ident(a.name) + '(' + args + ')'
 
     @staticmethod
     def label(r, idx):
         return f'L{r.line}_{idx}_{ident(r.head.name)}'
-
-    def gpu_pipeline(self):
-        if not self.field_unions:
-            return GPU_PIPELINE
-        hooks = {}
-        for label in self.field_unions:
-            load = ident('mainAnalysis.LoadHeapInstanceField')
-            field = ident('mainAnalysis.InstanceFieldPointsTo')
-            hooks[f'"{label}@0"'] = f'"delta {load}", "{field}[2, 3, 4, 0, 1]"'
-            hooks[f'"{label}@1"'] = f'"delta {field}", "{load}[3, 4, 5, 0, 1, 2]"'
-        paths = ','.join(f'{key} => crate::field_union::compose[{args}]' for key, args in hooks.items())
-        pipeline = GPU_PIPELINE.replace('head_cursor)', f'head_cursor, legacy({",".join(hooks)}))')
-        return pipeline.replace('work_sharing()', f'work_sharing(), manual({paths})')
 
     def clause(self, r, idx):
         positive = [a for a in atoms(r) if not a.neg]
@@ -288,10 +239,7 @@ class Generator:
         for j, a in enumerate(positive):
             if any(variables(a)):
                 continue
-            # Ground EDB predicates are load-time flags. Only derived GPU
-            # predicates need a witness, or one atom in an all-ground body.
-            witness_required = self.device and (not self.tuned or a.name in self.device_heads)
-            if not witness_required and (j or has_scan):
+            if not self.device and (j or has_scan):
                 continue
             value = a.args[0]
             witness = var(f'witness{j}')
@@ -335,15 +283,11 @@ class Generator:
             if f.source not in reads and self.last[f.source] == i:
                 w.append(f'data.{ident(f.source)} = Vec::new();')
         if i in self.host_parts:
-            first, core, tail = self.host_parts[i]
             # Raw inputs are canonical. Outputs collected from a recursive
             # stage, fold or literal seed may not be in prefix-probe order.
             unordered = reads - self.p.inputs.keys()
-            w.extend(preprocess.emit(self, rules, first, ident, tup, unordered))
-            if core:
-                w.extend(self.datalog(i, core))
-                unordered.update(r.head.name for r in core)
-            w.extend(preprocess.emit(self, rules, tail, ident, tup, unordered))
+            w.extend(preprocess.emit(self, rules, self.host_parts[i], ident, tup, unordered))
+            w.extend(['{', '}'])
             for n in sorted((heads | reads) - self.p.outputs.keys()):
                 if self.last.get(n, i) == i:
                     w.append(f'data.{ident(n)} = Vec::new();')
@@ -411,7 +355,7 @@ class Generator:
         pattern = tup(names) if len(names) > 1 else names[0]
         w.append(f'let {pattern} = cq_datalog::datalog! {{')
         if not (self.device and self.advice):
-            passes = self.gpu_pipeline() if self.device else CPU_PIPELINE
+            passes = GPU_PIPELINE if self.device else CPU_PIPELINE
             if resident:
                 labels = ','.join(json.dumps(ident(n)) for n in sorted(resident))
                 passes = passes.replace('work_sharing()', f'work_sharing(), resident({labels})')
@@ -425,22 +369,20 @@ class Generator:
                       for j, t in enumerate(self.p.types[n])]
             if self.device:
                 schema = [col.replace('i64', 'i32') for col in schema]
+            cols = ','.join(schema)
             if n in heads:
-                cols = ','.join(schema[j] for j in self.columns(n))
                 w.append(f'relation {name}({cols});')
                 if n not in self.facts:
                     continue
                 args = ','.join(f'v{j}' for j in range(len(self.p.types[n])))
-                physical = ','.join(f'v{j}' for j in self.columns(n))
-                seeds.append(f'{name}({physical}) :- seed_{name}({args});')
+                seeds.append(f'{name}({args}) :- seed_{name}({args});')
                 name = 'seed_' + name
-            cols = ','.join(schema)
             access = f'data.{ident(n)}'
             if n in resident:
                 access = '&retained_' + ident(n)
             elif n in narrowed:
                 access = '&device_' + ident(n)
-            elif repeated or (n not in heads and (i in self.host_parts or self.last[n] > i)):
+            elif repeated or (n not in heads and self.last[n] > i):
                 access = '&' + access
             else:
                 access = f'std::mem::take(&mut {access})'
@@ -460,10 +402,9 @@ class Generator:
         w.append('};')
         for n in outputs:
             rows = ident(n)
-            columns = self.columns(n)
-            if n in value_cols or columns.step < 0:
-                row = tup(f'heap.decode(x.{j})' if k in value_cols.get(n, ()) else f'x.{j}'
-                          for k, j in enumerate(columns))
+            if n in value_cols:
+                row = tup(f'heap.decode(x.{j})' if j in value_cols[n] else f'x.{j}'
+                          for j in range(len(self.p.types[n])))
                 rows += f'.map(|x| {row})'
             w.append(f'data.{ident(n)} = {rows}.collect();')
         if repeated:
@@ -535,8 +476,6 @@ class Generator:
             w.append((HERE / 'host.rs').read_text())
         if self.value_columns:
             w.append((HERE / 'heap.rs').read_text())
-        if self.field_unions:
-            w.extend(['mod field_union {', (HERE / 'field_union.rs').read_text(), '}'])
         if self.packed:
             w.append((HERE / 'context.rs').read_text())
             for tag, width in self.packed.values():
@@ -608,7 +547,6 @@ def main():
     layout.add_argument('--intern', action='store_true', help='use native host u32 IDs for multi-field contexts')
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument('--baseline', action='store_true', help='disable rule rewrites')
-    mode.add_argument('--manual-gpu', action='store_true', help='opt in to the hand-tuned GPU benchmark')
     mode.add_argument('--resident-inputs', action='store_true',
                       help='GPU: retain immutable indexes across string-closure iterations')
     mode.add_argument('--advice', nargs=3, metavar=('PLANS', 'EVIDENCE', 'INPUT_HASH'),
@@ -635,8 +573,8 @@ def main():
         ap.error('--resident-inputs requires --gpu')
     if args.gpu and args.intern:
         ap.error('host-only context dictionaries cannot be captured on the GPU')
-    if (args.manual_gpu or args.advice or args.planner_source) and not args.gpu:
-        ap.error('GPU planning and manual benchmarks require --gpu')
+    if (args.advice or args.planner_source) and not args.gpu:
+        ap.error('--advice and --planner-source require --gpu')
     if args.values16 and (not args.gpu or args.baseline):
         ap.error('--values16 requires --gpu with rule rewrites')
     rel = f'verify/bench/programs/{args.family}.souffle-noplan.dl'
@@ -647,7 +585,7 @@ def main():
     p = source.load(path)
     order, literals = oracle.symbol_plan(path)
     gen = Generator(p, order, literals, args.gpu, not args.flat, not args.baseline, args.intern,
-                    args.manual_gpu, args.values16, args.advice, args.planner_source,
+                    args.values16, args.advice, args.planner_source,
                     parallel_host=args.parallel_host, resident_inputs=args.resident_inputs)
     if args.resident_inputs and not gen.requests:
         ap.error('--resident-inputs requires a program with repeated string requests')
@@ -665,7 +603,7 @@ def main():
     print(json.dumps({'revision': REV, 'family': args.family, 'sha256': hashlib.sha256(pinned).hexdigest(),
                       'inputs': len(p.inputs), 'outputs':len(p.outputs), 'folds':len(gen.folds),
                       'stage_rules':list(map(len,gen.stages)), 'constants':list(gen.constants),
-                      'interned':gen.packed, 'recursive_device': args.gpu, 'manual_gpu': gen.tuned,
+                      'interned':gen.packed, 'recursive_device': args.gpu,
                       'demand_tables':len(gen.tables)}))
 
 

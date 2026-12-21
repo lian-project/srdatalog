@@ -747,7 +747,7 @@ fn changed_variants_pin_and_check_the_recorded_admit_owner() {
     assert_eq!(constraint.hint, model::AdmissionHint::Admit {});
     cost::advice::check_admission_constraints(&input, &report).unwrap();
     let plans: AdviceList = syn::parse_str(&report.advice).unwrap();
-    assert_eq!(plans.0[0].known, Some(cq_datalog_seminaive::Known::Admit));
+    assert_eq!(plans.0[0].difference, Some(cq_datalog_seminaive::Difference::AtMerge));
     cost::advice::check_datalog_advice(&input, &report, &plans.0).unwrap();
     for mutation in 0..7 {
         let mut changed = report.clone();
@@ -763,7 +763,7 @@ fn changed_variants_pin_and_check_the_recorded_admit_owner() {
         }
         assert!(cost::advice::check_admission_constraints(&input, &changed).is_err(), "accepted mutation {mutation}");
     }
-    let mut removed = plans.0.clone(); removed[0].known = None;
+    let mut removed = plans.0.clone(); removed[0].difference = None;
     assert!(cost::advice::check_datalog_advice(&input, &report, &removed).is_err());
 }
 
@@ -788,7 +788,7 @@ fn automatic_inplan_owner_is_held_fixed_when_the_new_order_would_choose_admit() 
     let owner = |program: &cq_lang_datalog_round::Program| program.context.strata.iter()
         .flat_map(|s| s.seeds.iter().chain(&s.steps)).next().unwrap().known;
     assert_eq!(owner(&checked), cq_lang_datalog_round::Admission::InPlan);
-    let mut unpinned = plans.0.clone(); unpinned[0].known = None;
+    let mut unpinned = plans.0.clone(); unpinned[0].difference = None;
     assert_eq!(owner(&compile_datalog_advice(&input, &unpinned).unwrap()), cq_lang_datalog_round::Admission::Admit);
     assert!(cost::advice::check_datalog_advice(&input, &report, &unpinned).is_err());
 }

@@ -1,4 +1,4 @@
-//! GPU-ReplayProof end to end: recursive W31B rules that decode, intern and
+//! GPU-ReplayProof end to end: recursive PatchedWindow32 rules that decode, intern and
 //! look up dictionary words with staged captures and relational constraints
 //! are private cut writers. Their candidates grow fourfold per round, beyond
 //! the per-hole capacity hint, so the cut sees shortfalls and replays the

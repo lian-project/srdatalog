@@ -1,5 +1,5 @@
 //! A composition crate using only public APIs. The planner has no batch
-//! field; the target already accepts MiniLinq's staging pass.
+//! field; the target already accepts MiniLinq's vectorization pass.
 use super::{Fixture, evidence, program};
 use cq_cost::{
     cost::formula::{
@@ -122,7 +122,7 @@ fn application_rule_property_is_checked_printed_and_replayed() {
             let call = queue.stage.as_ref()?;
             let syn::Expr::Call(expr) = syn::parse2(call.arguments.clone()).ok()? else { return None };
             let n = syn::parse2::<syn::LitInt>(expr.args.first()?.to_token_stream()).ok()?.base10_parse().ok()?;
-            (call.to_token_stream().to_string() == staging(n).to_token_stream().to_string()).then_some(n)
+            (call.to_token_stream().to_string() == vectorize(n).to_token_stream().to_string()).then_some(n)
         }
         fn reported(plan: &PhysicalPlan, _: usize) -> Result<Option<usize>> { Ok(Some(size(plan))) }
     }
@@ -166,9 +166,9 @@ impl Domain for Batch {
     });
 }
 
-fn staging(n: usize) -> cq_stage::Invocation {
+fn vectorize(n: usize) -> cq_stage::Invocation {
     let size = syn::Index::from(n);
-    syn::parse_quote!(::mini_linq::passes::stage(batch(#size)))
+    syn::parse_quote!(::mini_linq::passes::vectorize(batch(#size)))
 }
 
 impl Request for Batch {
@@ -180,7 +180,7 @@ impl Request for Batch {
         Ok(())
     }
     fn check(&self, output: &CodegenPlan) -> Result<()> {
-        let expected = staging(self.0).to_token_stream().to_string();
+        let expected = vectorize(self.0).to_token_stream().to_string();
         for queue in output.program.cq.iter().chain(output.routes.values()) {
             if queue.stage.to_token_stream().to_string() != expected {
                 return Err(ExportError("lost batch size".into()));
@@ -215,7 +215,7 @@ fn package() -> Result<Library> {
 
 fn set_batch(plan: &mut CodegenPlan, n: usize) {
     for queue in plan.program.cq.iter_mut().chain(plan.routes.values_mut()) {
-        queue.stage = Some(staging(n));
+        queue.stage = Some(vectorize(n));
     }
 }
 fn compile(env: &PlanningContext<'_, '_>) -> Result<CodegenPlan> {

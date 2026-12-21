@@ -141,9 +141,9 @@ pub fn library() -> Result<Library> {
     lib.constant("hash", base::declaration("hash_index"))?;
     lib.constant("sorted_run", base::declaration("sorted_run"))?;
     lib.constant("sort", base::declaration("sort"))?;
-    lib.rewrite("materialize", cq_structure_selection::build_host_reads)?;
+    lib.rewrite("materialize", cq_structure_selection::materialize_base_relations)?;
     lib.rewrite("lookahead", |input: &Realization, args| {
-        let structures = cq_staging::compile_with(&input.physical, &input.structures, args)?;
+        let structures = cq_vectorize::compile_with(&input.physical, &input.structures, args)?;
         Ok(Realization::new(input.physical.clone(), structures))
     })?;
     lib.optimization::<Realization, Realization, ()>("probe_provider", |names, args| {

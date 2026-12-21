@@ -1,8 +1,8 @@
 //! Generate covering semi-naive delta rules (Bancilhon, 1986; Abiteboul, Hull & Vianu, 1995, ch. 13).
 use cq_datalog_support::{Fresh, ensure};
 mod advice;
-/// ADM-InPlan advice carried by [`RulePlan::known`].
-pub use cq_lang_datalog_seminaive::Known;
+/// ADM-InPlan advice carried by [`RulePlan::difference`].
+pub use cq_lang_datalog_seminaive::Difference;
 use cq_lang_datalog_seminaive::{AdviceStep, Delta, Program, Variant, contract, has_delta};
 use cq_lang_datalog_strata as strata;
 /// CQ `plan(order(...))` atom selectors, shared by rule plan advice.
@@ -21,16 +21,16 @@ pub use cq_lang_datalog_seminaive::DriverPolicy;
 /// written priority after them. `delta` selects the semi-naive version whose
 /// changing occurrence is that atom; without it the advice targets every
 /// version of the rule. A version-specific plan overrides a rule-wide plan.
-/// An empty `order` (known-only advice) keeps the driver-policy order.
+/// An empty `order` (difference-only advice) keeps the driver-policy order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RulePlan {
     pub rule: syn::Member,
     pub delta: Option<OrderAtom>,
     pub order: Vec<OrderAtom>,
     /// Exact occurrence sets; each must name an admissible intersection after CQ lowering.
-    pub smallest: Vec<Vec<OrderAtom>>,
-    /// `known(admit)` or `known(at(level k))` (ADM-InPlan advice).
-    pub known: Option<Known>,
+    pub min_driven: Vec<Vec<OrderAtom>>,
+    /// `difference(at_merge)` or `difference(at(level k))` (ADM-InPlan advice).
+    pub difference: Option<Difference>,
 }
 pub fn compile(source: &strata::Program) -> syn::Result<Program> {
     compile_with_driver(source, DriverPolicy::WrittenOrder)
@@ -83,8 +83,8 @@ pub fn compile_with_advice(
                 query: permuted(query.clone(), &order),
                 authored: authored.is_some(),
                 steps: authored.map_or_else(Vec::new, |plan| plan.steps.clone()),
-                smallest: authored.map_or_else(Vec::new, |plan| plan.smallest.clone()),
-                known: plan.and_then(|plan| plan.known),
+                min_driven: authored.map_or_else(Vec::new, |plan| plan.min_driven.clone()),
+                difference: plan.and_then(|plan| plan.difference),
                 factorize_delta: false,
                 rejoin_payload: false,
                 order,
@@ -114,8 +114,8 @@ pub fn compile_with_advice(
                 order,
                 authored: authored.is_some(),
                 steps: authored.map_or_else(Vec::new, |plan| plan.steps.clone()),
-                smallest: authored.map_or_else(Vec::new, |plan| plan.smallest.clone()),
-                known: plan.and_then(|plan| plan.known),
+                min_driven: authored.map_or_else(Vec::new, |plan| plan.min_driven.clone()),
+                difference: plan.and_then(|plan| plan.difference),
                 factorize_delta: false,
                 rejoin_payload: false,
                 query,
@@ -264,11 +264,11 @@ fn crossing(query: &Query, named: &[usize]) -> Result<Vec<usize>, String> {
 }
 
 struct ResolvedPlan {
-    /// `None` for known-only advice: the version keeps its driver order.
+    /// `None` for difference-only advice: the version keeps its driver order.
     order: Option<Vec<usize>>,
     steps: Vec<AdviceStep>,
-    smallest: Vec<Vec<usize>>,
-    known: Option<Known>,
+    min_driven: Vec<Vec<usize>>,
+    difference: Option<Difference>,
 }
 
 /// Resolve advice to source-occurrence certificates keyed by `(rule, delta
@@ -333,14 +333,14 @@ fn resolve_plans(
             None => None,
         };
         ensure(
-            !plan.order.is_empty() || plan.known.is_some(),
+            !plan.order.is_empty() || plan.difference.is_some(),
             &plan.rule,
-            "plan advice needs order(...) or known(...)",
+            "plan advice needs order(...) or difference(...)",
         )?;
         ensure(
-            !plan.order.is_empty() || plan.smallest.is_empty(),
+            !plan.order.is_empty() || plan.min_driven.is_empty(),
             &plan.rule,
-            "smallest(...) requires order(...) advice",
+            "min_driven(...) requires order(...) advice",
         )?;
         let prefix = positive_prefix(query);
         let mut order = Vec::with_capacity(query.body.len());
@@ -387,32 +387,32 @@ fn resolve_plans(
         if !explicit_steps {
             steps.clear();
         }
-        let smallest = plan
-            .smallest
+        let min_driven = plan
+            .min_driven
             .iter()
             .map(|site| {
                 ensure(
                     site.len() >= 2,
                     &plan.rule,
-                    "smallest requires at least two occurrences",
+                    "min_driven requires at least two occurrences",
                 )?;
                 let mut positions = Vec::new();
                 for selector in site {
                     ensure(
                         selector.columns.is_none(),
                         &selector.relation,
-                        "smallest selects whole occurrences",
+                        "min_driven selects whole occurrences",
                     )?;
                     let position = resolve(selector)?;
                     ensure(
                         prefix.contains(&position),
                         &selector.relation,
-                        "smallest requires positive prefix occurrences",
+                        "min_driven requires positive prefix occurrences",
                     )?;
                     ensure(
                         !positions.contains(&position),
                         &selector.relation,
-                        "duplicate smallest occurrence",
+                        "duplicate min-driven occurrence",
                     )?;
                     positions.push(position);
                 }
@@ -426,8 +426,8 @@ fn resolve_plans(
                     ResolvedPlan {
                         order: (!plan.order.is_empty()).then_some(complete),
                         steps,
-                        smallest,
-                        known: plan.known,
+                        min_driven,
+                        difference: plan.difference,
                     },
                 )
                 .is_none(),

@@ -588,7 +588,7 @@ pub(crate) fn check_storage_with_analysis(
                     }
                 }
                 // DL-Fanout: the recorded fact agrees with the variant's reads
-                // and recorded keys. FK-Known: advice decides; otherwise a hole
+                // and recorded keys. FK-Difference: advice decides; otherwise a hole
                 // with a recorded planning invocation is in plan iff a later
                 // read is recorded `multiply`.
                 let strata_source = &source.seminaive.strata.source;
@@ -599,9 +599,9 @@ pub(crate) fn check_storage_with_analysis(
                     source,
                     "fork must record the fan-out of every variant read",
                 )?;
-                let expected = match variant.known {
-                    Some(seminaive::Known::At(_)) => Admission::InPlan,
-                    Some(seminaive::Known::Admit) => Admission::Admit,
+                let expected = match variant.difference {
+                    Some(seminaive::Difference::At(_)) => Admission::InPlan,
+                    Some(seminaive::Difference::AtMerge) => Admission::Admit,
                     None if source.device.is_none()
                         && target.holes[rule.hole].plan.is_some()
                         && crate::fanout_follows(&rule.fanout, crate::head_level(&query).0) =>
@@ -654,7 +654,7 @@ pub(crate) fn check_storage_with_analysis(
                 ensure(
                     planning.order == order
                         && planning.authored == variant.authored
-                        && planning.smallest == variant.smallest
+                        && planning.min_driven == variant.min_driven
                         && planning.steps.len() == variant.steps.len()
                         && planning
                             .steps
@@ -671,19 +671,19 @@ pub(crate) fn check_storage_with_analysis(
                 ensure(
                     match (rule.known, planning.known) {
                         (Admission::Admit, None) => true,
-                        (Admission::InPlan, None) => variant.known.is_none(),
+                        (Admission::InPlan, None) => variant.difference.is_none(),
                         (Admission::InPlan, Some(level)) => {
                             level >= last.max(1)
                                 && level <= reads
-                                && match variant.known {
-                                    Some(seminaive::Known::At(authored)) => level == authored,
+                                && match variant.difference {
+                                    Some(seminaive::Difference::At(authored)) => level == authored,
                                     _ => false,
                                 }
                         }
                         _ => false,
                     },
                     hole,
-                    "known level must respect head binding and authored admission advice",
+                    "difference level must respect head binding and authored admission advice",
                 )?;
                 if rule.known == Admission::InPlan {
                     admission_suffix(&mut query, hole, context, rule.head, &mut add_name)?;
@@ -921,7 +921,7 @@ fn remove_positions(query: &mut cq::Query, positions: &[usize]) {
         .collect();
 }
 
-/// Fork correspondence of an FK-Known record: an `in_plan` hole is its variant followed by exactly
+/// Fork correspondence of an FK-Difference record: an `in_plan` hole is its variant followed by exactly
 /// one synthetic suffix: optional `let h: T = e;` bindings naming computed head
 /// terms (`T` the declared head column type, `e` the variant's head term), then
 /// `!C(x̄)` over the head's committed canonical layout with the complete head

@@ -222,7 +222,7 @@ fn device_search_keeps_unpriced_offers_and_replays_the_joint_winner() {
     assert_eq!(restored.plan().maintenance["R"].ratio, 3);
     assert!(restored.program().overrides.contains(&1));
 
-    // A manual ratio need not be in any family. Resume passes require spread,
+    // A manual ratio need not be in any family. Resume passes require dynamic root tiles,
     // so neither selected coordinate should require a receipt entry now.
     let pinned = "require size_ratio(R) == 5; recursive { require factor_root == false; require expansion_strategy == resume_passes(3); }";
     let fixed = plans(pinned).replay(&Default::default()).unwrap();
@@ -233,7 +233,7 @@ fn device_search_keeps_unpriced_offers_and_replays_the_joint_winner() {
     assert!(plans(pinned).replay(&bindings).is_err());
     let conflict = "require size_ratio(R) == 5; recursive { require factor_root == false; require expansion_strategy == resume_passes(3); require distribute_roots == false; }";
     let failure = plans(conflict).replay(&Default::default()).err().unwrap();
-    assert!(failure.to_string().contains("resume passes require spread"), "{failure}");
+    assert!(failure.to_string().contains("resume passes require dynamic root tiles"), "{failure}");
 }
 
 fn diagonal() -> (Program, Database) {
@@ -339,6 +339,41 @@ fn private_diagonal_requires_both_writers_and_preserves_the_rounds_control() {
     }
 }
 
+/// DL-PointerJumping: only key evidence on the edge's source column makes an
+/// unguarded step adaptive, and the rounds control still keeps rounds.
+#[test]
+fn key_evidence_on_the_edge_source_selects_the_adaptive_driver() {
+    use cq_cost::cost::formula::{self, PlanConstraints, Recursion};
+    let (x, y, z) = (Var("x"), Var("y"), Var("z"));
+    let p = Program {
+        inputs: vec![("E", 2)],
+        derived: vec![("P", 2)],
+        rules: vec![
+            rule(atom("P", &[x,y]), &[atom("E", &[x,y])]),
+            rule(atom("P", &[x,z]), &[atom("P", &[x,y]), atom("E", &[y,z])]),
+        ],
+    };
+    let db = Database::from([("E", (0..8).map(|i| vec![i, i + 1]).collect())]);
+    // Key evidence precedes the dataset attachment and the outputs.
+    let source = |key: Option<&'static str>| move |text: String| {
+        let text = text.replace("i64", "u32");
+        let Some(column) = key else { return text };
+        let at = text.find("declared_evidence").or_else(|| text.find("output ")).unwrap();
+        format!("{}evidence from \"test: one row per {column}\" {{ key E [{column}]; }}\n{}", &text[..at], &text[at..])
+    };
+    for (key, expected) in [(None, Recursion::Rounds), (Some("c1"), Recursion::Rounds), (Some("c0"), Recursion::Adaptive)] {
+        let (input, evidence, plain) = gpu_input_with(&p, &db, source(key));
+        let plan = formula::gpu(&input, &evidence, None).unwrap();
+        let replay = device_round(&plain, syn::parse_str(&plan.pipeline).unwrap()).unwrap();
+        let shape = cq_lang_datalog_round::propagation::recognize(&replay, 0).unwrap();
+        assert_eq!(shape.functional(&replay), key == Some("c0"));
+        assert_eq!(plan.scheduling[&shape.variant].recursion, Some(expected));
+        let tuning = PlanConstraints { input_hash: Some(input.input_hash.clone()), sweep: Some(false), ..Default::default() };
+        let rounds = formula::plan_constrained(&input, &evidence, None, Default::default(), &tuning, |env| env.standard()).unwrap();
+        assert_eq!(rounds.scheduling[&shape.variant].recursion, Some(Recursion::Rounds));
+    }
+}
+
 fn guarded() -> (PlannerInput, DatasetEvidence, String) {
     let mut p = program();
     p.rules[1] = rule(atom("R", &[Var("a"), Var("c")]), &[
@@ -375,7 +410,7 @@ fn offered_rules_keep_coupled_fields_and_bind_the_driver_after_expansion() {
     application.offer::<RuleCandidate>(|_, &v| {
         let small = RuleCandidate {
             expansion: Expansion { factor_root: false, split_levels: false, pool: ExpansionPolicy::Private },
-            recursion: Some(Recursion::Rounds), reserve_previous: false, spread: false,
+            recursion: Some(Recursion::Rounds), reserve_previous: false, tile_roots_dynamically: false,
         };
         Ok(if v == 1 { vec![small, small] } else { vec![] })
     });
@@ -407,9 +442,9 @@ fn offered_rules_keep_coupled_fields_and_bind_the_driver_after_expansion() {
     // one. The complete offer must not create a product of its fields.
     assert_eq!(seen.len(), 6);
     assert!(seen.contains(&(ExpansionPolicy::ResumePasses(3), false, Recursion::Rounds, true, true)));
-    for spread in [true, false] {
-        assert!(seen.contains(&(ExpansionPolicy::Private, false, Recursion::Adaptive, true, spread)));
-        assert!(seen.contains(&(ExpansionPolicy::Shared, true, Recursion::Rounds, true, spread)));
+    for tile_roots_dynamically in [true, false] {
+        assert!(seen.contains(&(ExpansionPolicy::Private, false, Recursion::Adaptive, true, tile_roots_dynamically)));
+        assert!(seen.contains(&(ExpansionPolicy::Shared, true, Recursion::Rounds, true, tile_roots_dynamically)));
     }
     assert!(seen.contains(&(ExpansionPolicy::Private, false, Recursion::Rounds, false, false)));
     assert!(winner.program().overrides.contains(&1));
@@ -459,7 +494,7 @@ fn device_offers_cannot_authorize_an_unimplemented_rule() {
     let (input, evidence, _) = guarded();
     let seed = RuleCandidate {
         expansion: Expansion { factor_root: false, split_levels: false, pool: ExpansionPolicy::Private },
-        recursion: None, reserve_previous: false, spread: true,
+        recursion: None, reserve_previous: false, tile_roots_dynamically: true,
     };
     let step = RuleCandidate { recursion: Some(Recursion::Adaptive), ..seed };
     for (variant, candidate, reason) in [
@@ -470,8 +505,8 @@ fn device_offers_cannot_authorize_an_unimplemented_rule() {
         (1, RuleCandidate { expansion: Expansion { pool: ExpansionPolicy::ResumePasses(1), ..step.expansion }, ..step }, "at least two passes"),
         (1, RuleCandidate {
             expansion: Expansion { pool: ExpansionPolicy::ResumePasses(3), ..step.expansion },
-            recursion: Some(Recursion::Rounds), spread: false, ..step
-        }, "resume passes require spread"),
+            recursion: Some(Recursion::Rounds), tile_roots_dynamically: false, ..step
+        }, "resume passes require dynamic root tiles"),
     ] {
         let mut library = Library::default();
         library.offer::<RuleCandidate>(move |_, &v| Ok(if v == variant { vec![candidate] } else { vec![] }));
@@ -519,7 +554,7 @@ fn guarded_step_can_be_pinned_without_changing_its_seed_or_expansion_policy() {
     use cq_cost::cost::formula::{self, Recursion, PlanConstraints};
     let (input, evidence, plain) = guarded();
     let mut hashes = std::collections::BTreeSet::new();
-    for (pin, expected) in [(None, Recursion::Adaptive), (Some(false), Recursion::Rounds), (Some(true), Recursion::Sweep)] {
+    for (pin, expected) in [(None, Recursion::Adaptive), (Some(false), Recursion::Rounds), (Some(true), Recursion::BitvectorClosure)] {
         let tuning = PlanConstraints { sweep: pin, input_hash: Some(input.input_hash.clone()), ..Default::default() };
         let plan = formula::plan_constrained(&input, &evidence, None, Default::default(), &tuning, |env| env.standard()).unwrap();
         assert_eq!(plan.scheduling[&0].recursion, None);

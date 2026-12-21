@@ -78,7 +78,7 @@ mod tests {
                 components <- stratify(src);
                 frozen <- hoist_invariants(components);
                 views <- specialize(frozen);
-                variants <- seminaive[driver(delta_first); plan(Start, known(admit));](views);
+                variants <- seminaive[driver(delta_first); plan(Start, difference(at_merge));](views);
                 layouts <- storage(variants);
                 rounds <- fork(layouts);
                 return rounds;
@@ -95,7 +95,7 @@ mod tests {
             Reach(*x,*z) :- Reach(x,y), Edge(1u8,y,z), !Block(z);
         })?;
         let variants = &program.storage.seminaive;
-        assert_eq!(variants.variants[0].known, Some(seminaive::Known::Admit));
+        assert_eq!(variants.variants[0].difference, Some(seminaive::Difference::AtMerge));
         assert_eq!(variants.strata.source.invariants[0].rule, 1);
         assert_eq!(program.context.views.len(), 1);
         let erased = strata::invariants::erase(&strata::views::erase(&variants.strata)?)?;
@@ -121,7 +121,7 @@ mod tests {
             "fn(src) {
                 s <- stratify(src);
                 i <- seminaive[
-                    plan(Start, order(Edge@1, Seed@0), smallest(Edge@1, Seed@0), known(at(level 1)));
+                    plan(Start, order(Edge@1, Seed@0), min_driven(Edge@1, Seed@0), difference(at(level 1)));
                     factorize_deltas(rejoin_payload, 1, 2);
                 ](s);
                 return i;
@@ -140,8 +140,8 @@ mod tests {
         };
         let variants = run(input.clone())?.variants;
         assert_eq!(variants[0].order, [1, 0]);
-        assert_eq!(variants[0].smallest, [vec![1, 0]]);
-        assert_eq!(variants[0].known, Some(seminaive::Known::At(1)));
+        assert_eq!(variants[0].min_driven, [vec![1, 0]]);
+        assert_eq!(variants[0].difference, Some(seminaive::Difference::At(1)));
         assert!(variants[1].factorize_delta && !variants[1].rejoin_payload);
         assert!(variants[2].factorize_delta && variants[2].rejoin_payload);
         let invalid = lib.compile_graph::<source::Program, seminaive::Program, _>((),
@@ -162,7 +162,7 @@ mod tests {
             (),
             "fn(src) {
                 s <- stratify(src);
-                i <- invariant_bridges[plan(Start, known(admit));](s);
+                i <- invariant_bridges[plan(Start, difference(at_merge));](s);
                 return i;
             }",
         )?;
@@ -176,7 +176,7 @@ mod tests {
             Step: R(*k,*x,*q) :- R(k,x,p), R(k,y,q), Map(x,y);
         })?;
         assert_eq!(result.driver, seminaive::DriverPolicy::DeltaFirst);
-        assert_eq!(result.variants[0].known, Some(seminaive::Known::Admit));
+        assert_eq!(result.variants[0].difference, Some(seminaive::Difference::AtMerge));
         for (delta, order) in [[0, 2, 1], [1, 2, 0]].into_iter().enumerate() {
             let version = &result.variants[delta + 1];
             assert_eq!(version.delta, Some(delta));

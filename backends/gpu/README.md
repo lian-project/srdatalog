@@ -2,7 +2,7 @@
 
 The [Datalog printer](datalog/src/print.rs) emits checked rounds of GPU
 Sequence work. [`gpu-datalog-runtime`](datalog-runtime/src/lib.rs) adds
-[per-key closure](datalog-runtime/src/sweep.rs) and
+[per-key closure](datalog-runtime/src/bitvector_closure.rs) and
 [union projection](datalog-runtime/src/union_project.rs). The generated code
 also uses MiniLinq's [`gpu-relational-runtime`](https://github.com/Lian-Project/mini-linq/blob/HEAD/backends/gpu/relational-runtime/src/lib.rs)
 for radix layouts, candidate batches, word dictionaries and the device pool.
@@ -78,7 +78,7 @@ This configuration follows [`../../applications/doop/srd-gpu/src/lib.rs`](../../
 implicit defaults. Waves run in order on one stream: the former
 `lanes(streams = K)` rewrite (CPU worker threads, one buffer per hole per lane)
 was removed on 2026-11-19 as a departure from the recorded round design.
-Under `roots(spread)` a single-chain dispatch also shares its expansions
+With dynamic root tiles (`roots(spread)`, GPU-DynamicRootTiles), a single-chain dispatch also shares its expansions
 (GPU-WorkSharing, `cq_gpu_sequence_runtime::share`): once some block waits
 with nothing to steal, a block whose expansion has more than 32 batches left (256
 children each) publishes the expansion's block state to a pool slot, and idle
@@ -101,10 +101,10 @@ for keys local to different ranges. Unsupported packing, shallow propagation
 and over-budget matrices fall back to rounds.
 
 For controlled comparisons, `recursion(rounds)` (`sweep: false` in planner
-tuning) keeps rounds; `recursion(sweep)` (`sweep: true`) requests immediate
+tuning) keeps rounds; `recursion(bitvector_closure)` (`sweep: true`) requests immediate
 whole-graph closure where legal. In a binary with closure candidates,
-`GPU_DATALOG_SWEEP=0` forces rounds, `1` forces immediate whole-graph sweep,
-and `partition` requests immediate partitioned sweep. Leave it unset to
+`GPU_DATALOG_SWEEP=0` forces rounds, `1` forces immediate whole-graph bit-vector closure,
+and `partition` requests immediate partitioned bit-vector closure. Leave it unset to
 measure the compiled policy. Keep the expansion sharing settings identical.
 
 `print_rounds(resume_passes("rule@delta", ...))` selects bounded, two-launch
@@ -114,38 +114,22 @@ ranges and their live parent values in at most 256 slots; when full, the
 producer finishes inline. The second launch partitions the saved batches
 by remaining length and appends to the same output cursor. Both launches
 must finish before publication; an output-capacity shortfall still uses the
-ordinary replay protocol. Unknown labels, manual replacements of the same
-version, or an ineligible terminal are errors. This balances batch count,
-not the cost of further joins within a batch: DOOP selects six measured
+ordinary replay protocol. Unknown labels or an ineligible terminal are
+errors. This balances batch count, not the cost of further joins within a
+batch: DOOP selects six measured
 versions explicitly in [`../../applications/doop/gpu/src/lib.rs`](../../applications/doop/gpu/src/lib.rs).
 
-A spread single-chain dispatch whose first step expands a radix or run lookup
-keyed by root columns first runs a generated select kernel (GPU-RootSelect):
+A dynamically tiled single-chain dispatch whose first step expands a radix or run lookup
+keyed by root columns first runs a generated compaction kernel (GPU-CompactRoots):
 it decodes only the key columns of each root row, tests membership in that
 provider, and appends matching positions with one atomic per warp. The
-dispatch then reads its root through that list, with its domain and spread
+dispatch then reads its root through that list, with its domain and dynamic root
 tile taken from the device count, so no barrier-heavy expansion scans run for
 rows that expand to nothing. Most DOOP rule versions driven by a large delta
-are of this kind (nearly all delta rows miss). `doop-gpu --features
-manual-joins` emits 66 select kernels; fixpoint scala 8.66 -> 6.42 s, kotlin
-9.04 -> 6.28 s, soot 8.17 -> 7.03 s, jython 20.77 -> 19.54 s (with the
-per-hole capacity hint of GPU-ReservePrevious), counts unchanged. Measurements
-and the lab kernels behind it are in [`../../experiments/join-lab/DESIGN.md`](https://github.com/Lian-Project/mini-linq/blob/1ad380f70e/experiments/join-lab/DESIGN.md).
+are of this kind (nearly all delta rows miss). Measurements and the lab
+kernels behind it are in [`../../experiments/join-lab/DESIGN.md`](https://github.com/Lian-Project/mini-linq/blob/1ad380f70e/experiments/join-lab/DESIGN.md).
 
-`print_rounds(manual("rule@delta" => path, ...))` replaces the named rule
-versions' generated holes with hand-written functions; the printer passes the
-candidate arena, what each input reads (checked by the function), the scan and
-the inputs. `doop-gpu --features manual-joins` replaces `VPT_LoadArray@3`
-([`../../applications/doop/gpu/src/manual.rs`](../../applications/doop/gpu/src/manual.rs)) with SRDatalog's plan shape: one
-group per distinct delta `baseheap` (0.64 M for scala's 52.8 M delta rows),
-each group's `varpointsto` range scanned once, balanced over the grid from
-host prefix sums, and `heap` attached last (one warp per (group, `to`) pair).
-On scala it scans 0.36 G rows instead of 23.2 G for the same 175 M candidates;
-the rule takes 0.11 s instead of 4.74 s. The generated plan shape is the open
-work: drive a delta from its distinct join keys and expand columns that only
-reach the head last.
-
-Binary composition no longer requires a manual hole. At a set-admitted rule
+At a set-admitted rule
 `H(g,m) :- D(g,y), R(y,m)` the [Round binding pass](datalog/src/union_project.rs)
 records `UnionProject` with the actual versioned layout names, driver witness
 column and output order. The variables must be distinct; guards, additional
@@ -162,7 +146,7 @@ Historical measurements of the assignment specialization and crossover are in
 
 `bind_round` records `round_shared(leader, depth)` when multiple pure rule
 versions in the same publication epoch share a versioned, alpha-equivalent
-positive prefix. The checker resolves the actual scan/layout hosts, column
+positive join prefix (DL-SharedJoinPrefix). The checker resolves the actual scan/layout hosts, column
 permutations, codecs, changing occurrence, projections, and remaining suffix
 of each branch. The GPU printer materializes live `u32` columns once per
 witness, without deduplication; branches keep their original head arenas and
@@ -204,11 +188,9 @@ Update that ordinal when inserting preceding phases; aliases do not change
 ownership. `head_cursor` opts the batch terminal into a grouped arena argument
 for heads whose producers may replay on unchanged inputs. With
 `head_cursor, legacy("rule@delta", ...)`, the named versions and their
-head/phase peers remain on per-hole reservations. Use this for hand-written
-holes and observed versions: neither a replacement kernel nor a capture
-callback is replayed as part of a grouped head. Without `head_cursor`, all
-terminals receive the ordinary arena argument. The printer rejects hooks
-on grouped versions, missing owners, and altered binding records.
+head/phase peers remain on per-hole reservations. Without `head_cursor`, all
+terminals receive the ordinary arena argument. The printer rejects missing
+owners and altered binding records.
 `device_storage(ratio(8))` overrides the geometric maintenance ratio; omission
 records four. The ratio is printed in Storage and passed to every run state.
 
@@ -543,7 +525,7 @@ pinned 1,523-line Soufflé `ddisasm.dl` (156 ordinary clauses, 99 inputs,
 37 outputs) into one `datalog!` program; the generated
 `src/generated.rs` is checked in. Logical types are interned `u32`
 symbols, `u64` unsigned/address, `i64` number, and each `stack_var`
-record as two columns; stored columns hold W31B word codes (`cq-word`,
+record as two columns; stored columns hold PatchedWindow32 word codes (`cq-word`,
 `u32`/`i32`): low 32 bits inside the window, ranked or interned dictionary
 codes in two bands next to 2³¹. To the engine these are identity columns;
 generated Rust decodes (`words.dec_*`), matches computed keys by
@@ -961,12 +943,12 @@ construction without relational replanning.
 the baseheap intersection before array contents only in the Reachable-delta
 variant. The controls add membership lookups before full expansion: FieldFlow
 on its ReachableLoadInstanceField/VarPointsTo deltas, virtual dispatch on its
-ReachableInstruction delta. True smallest controls are rejected by the current
+ReachableInstruction delta. True min-driven controls are rejected by the current
 packed-layout prefix contract: FieldFlow needs a field-first candidate prefix;
 dispatch's canonical `(descriptor, simplename, heap)` prefix differs from its
 packed `(simplename, descriptor, heap)` order. No layout or type is inferred.
 
-**Smallest support is provider-specific.** The P3.2 experiment exposed a
+**MinDriven support is provider-specific.** The P3.2 experiment exposed a
 historical silent fallback to one provider's range followed by membership.
 That fallback was rejected, then P4-GPU slice B (`af735660`, 2026-11-01)
 added real minimum-candidate selection over recorded two-level radix layouts
@@ -974,9 +956,9 @@ with a Candidates read on every side. The current rejection boundary is
 documented in [`realize.rs`](https://github.com/Lian-Project/mini-linq/blob/HEAD/backends/gpu/sequence/core/src/realize.rs), not a blanket
 target-wide prohibition. The historical packed `DeviceLayout` experiment
 results here are not evidence for the slice-D radix relation cutover;
-`advice-aipt` and `advice-load` are not evidence of a realized smallest plan.
+`advice-aipt` and `advice-load` are not evidence of a realized min-driven plan.
 See [MiniLinq's triangle example](https://github.com/Lian-Project/mini-linq/blob/HEAD/backends/gpu/README.md#authored-advice-and-rejection-boundaries)
-for dated paired evidence. CPU smallest support is unchanged.
+for dated paired evidence. CPU min-driven support is unchanged.
 
 Build each variant separately, e.g.
 `cargo oxide build --arch sm_89 -- --release -p srd-doop-gpu --features advice-fieldflow`.
@@ -1085,10 +1067,10 @@ bootstrap CI, 20,000 resamples, seed 3202]. Advice speedups are medians of paire
 ratios against the **decomposition-only** baseline, not against automatic plans.
 
 **The AIPT and array-load timing rows below are historical measurements of the
-pre-rejection sequential fallback, not measurements of realized smallest
+pre-rejection sequential fallback, not measurements of realized min-driven
 intersections.** The lookup-only controls and baseline configurations are
 historical measurements too. The counter discrepancy below motivated rejecting
-unsupported smallest plans rather than silently accepting them.
+unsupported min-driven plans rather than silently accepting them.
 
 | Whole-program baseline comparison | xalan ms | batik ms |
 |---|---:|---:|

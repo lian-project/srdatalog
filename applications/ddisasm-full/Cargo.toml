@@ -24,6 +24,7 @@ cq-datalog.workspace = true
 mini-linq.workspace = true
 cq-storage.workspace = true
 cq-word.workspace = true
+fact-ingest = { path = "../ingest" }
 cq-datalog-parallel = { path = "../../backends/parallel", optional = true }
 cq-datalog-parallel-runtime = { path = "../../backends/parallel/runtime", optional = true }
 rayon = { version = "1", optional = true }

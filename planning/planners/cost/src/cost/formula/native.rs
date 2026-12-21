@@ -428,7 +428,7 @@ impl Provider for Gpu {
             ) {
                 adaptive.insert(v);
             }
-            if (s.recursion == Some(Recursion::Sweep) && !device.sweep)
+            if (s.recursion == Some(Recursion::BitvectorClosure) && !device.sweep)
                 || (s.recursion.is_some_and(|r| r != Recursion::Rounds) && s.expansion().scheduled())
             {
                 return Err(error(format!("incompatible recursion for variant {v}")));

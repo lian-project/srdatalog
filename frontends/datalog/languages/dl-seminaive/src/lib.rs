@@ -57,8 +57,9 @@ pub mod kw {
     syn::custom_keyword!(order);
     syn::custom_keyword!(authored);
     syn::custom_keyword!(steps);
-    syn::custom_keyword!(smallest);
+    syn::custom_keyword!(min_driven);
     syn::custom_keyword!(known);
+    syn::custom_keyword!(at_merge);
     syn::custom_keyword!(admit);
     syn::custom_keyword!(at);
     syn::custom_keyword!(level);
@@ -85,9 +86,9 @@ pub struct Variant {
     /// Explicit CQ steps, referring to original rule-body occurrences.
     pub steps: Vec<AdviceStep>,
     /// Exact Physical intersection sites, in original occurrence numbering.
-    pub smallest: Vec<Vec<usize>>,
-    /// Authored admission placement advice for this version (FK-Known in Fork).
-    pub known: Option<Known>,
+    pub min_driven: Vec<Vec<usize>>,
+    /// Authored admission placement advice for this version (FK-Difference in Fork).
+    pub difference: Option<Difference>,
     /// Formal rule DL-KeyFactorization: the delta root is read grouped by its key
     /// columns (`factorized_delta`); recorded only where that split exists.
     pub factorize_delta: bool,
@@ -195,9 +196,9 @@ pub fn factorized_delta(variant: &Variant) -> Option<Vec<usize>> {
 pub fn rejoin_payload(variant: &mut Variant, source_length: usize) -> bool {
     if variant.rejoin_payload
         || variant.authored
-        || variant.known.is_some()
+        || variant.difference.is_some()
         || !variant.steps.is_empty()
-        || !variant.smallest.is_empty()
+        || !variant.min_driven.is_empty()
     {
         return false;
     }
@@ -283,19 +284,19 @@ pub fn factorize_deltas(program: &mut Program, rejoin_payload_roots: bool) {
     }
 }
 
-/// Authored ADM-InPlan advice: `known(admit)` pins admission-time discharge of
-/// the committed anti-join; `known(at(level k))` pins it in the hole plan,
+/// Authored ADM-InPlan advice: `difference(at_merge)` pins admission-time discharge of
+/// the committed anti-join; `difference(at(level k))` pins it in the hole plan,
 /// immediately after the k-th positive read (1-based).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Known {
-    Admit,
+pub enum Difference {
+    AtMerge,
     At(usize),
 }
-impl Parse for Known {
+impl Parse for Difference {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
-        if input.peek(kw::admit) {
-            input.parse::<kw::admit>()?;
-            return Ok(Self::Admit);
+        if input.peek(kw::at_merge) {
+            input.parse::<kw::at_merge>()?;
+            return Ok(Self::AtMerge);
         }
         input.parse::<kw::at>()?;
         let content;
@@ -306,15 +307,15 @@ impl Parse for Known {
             return Err(content.error("expected at(level k)"));
         }
         if level == 0 {
-            return Err(input.error("known(at(level k)) counts positive reads from 1"));
+            return Err(input.error("difference(at(level k)) counts positive reads from 1"));
         }
         Ok(Self::At(level))
     }
 }
-impl ToTokens for Known {
+impl ToTokens for Difference {
     fn to_tokens(&self, tokens: &mut TokenStream) {
         tokens.extend(match self {
-            Self::Admit => quote!(admit),
+            Self::AtMerge => quote!(at_merge),
             Self::At(level) => {
                 let level = syn::Index::from(*level);
                 quote!(at(level #level))
@@ -447,22 +448,28 @@ impl Parse for Program {
             } else {
                 Vec::new()
             };
-            let mut smallest = Vec::new();
-            while body.peek(kw::smallest) {
-                body.parse::<kw::smallest>()?;
+            let mut min_driven = Vec::new();
+            while body.peek(kw::min_driven) {
+                body.parse::<kw::min_driven>()?;
                 let site;
                 syn::parenthesized!(site in body);
-                smallest.push(
+                min_driven.push(
                     site.parse_terminated(number, Token![,])?
                         .into_iter()
                         .collect(),
                 );
             }
-            let known = if body.peek(kw::known) {
+            // Keep the checked Seminaive IR spelling stable for cost replay.
+            let difference = if body.peek(kw::known) {
                 body.parse::<kw::known>()?;
                 let known;
                 syn::parenthesized!(known in body);
-                let parsed = known.parse()?;
+                let parsed = if known.peek(kw::at) {
+                    known.parse()?
+                } else {
+                    known.parse::<kw::admit>()?;
+                    Difference::AtMerge
+                };
                 if !known.is_empty() {
                     return Err(known.error("expected known(admit) or known(at(level k))"));
                 }
@@ -486,8 +493,8 @@ impl Parse for Program {
                 order,
                 authored,
                 steps,
-                smallest,
-                known,
+                min_driven,
+                difference,
                 factorize_delta,
                 rejoin_payload,
                 query: query.parse()?,
@@ -528,14 +535,17 @@ impl ToTokens for Program {
                 let steps = &v.steps;
                 quote!(steps [#(#steps),*])
             });
-            let smallest = v.smallest.iter().map(|site| {
+            let min_driven = v.min_driven.iter().map(|site| {
                 let site = site.iter().map(|&i| syn::Index::from(i));
-                quote!(smallest(#(#site),*))
+                quote!(min_driven(#(#site),*))
             });
-            let known = v.known.map(|known| quote!(known(#known)));
+            let known = v.difference.map(|site| match site {
+                Difference::AtMerge => quote!(known(admit)),
+                Difference::At(_) => quote!(known(#site)),
+            });
             let factorize_delta = v.factorize_delta.then(|| quote!(factorize_delta));
             let factorize_delta = if v.rejoin_payload { quote!(#factorize_delta rejoin_payload) } else { quote!(#factorize_delta) };
-            quote!(variant #rule #kind order [#(#order),*] #authored #steps #(#smallest)* #known #factorize_delta { #query })
+            quote!(variant #rule #kind order [#(#order),*] #authored #steps #(#min_driven)* #known #factorize_delta { #query })
         });
         let deltas = deltas.iter().map(|d| {
             let Delta { relation, name } = d;
@@ -590,7 +600,7 @@ fn check_variants(program: &Program, analysis: &Analysis) -> syn::Result<()> {
         // Formal rule DL-StepAdvice: advice is occurrence metadata, never a
         // replacement for the checked semi-naive cover or its erased query.
         ensure(
-            v.authored || (v.steps.is_empty() && v.smallest.is_empty()),
+            v.authored || (v.steps.is_empty() && v.min_driven.is_empty()),
             p,
             "step advice requires an authored variant",
         )?;
@@ -598,7 +608,7 @@ fn check_variants(program: &Program, analysis: &Analysis) -> syn::Result<()> {
             .steps
             .iter()
             .map(|step| step.occurrence)
-            .chain(v.smallest.iter().flatten().copied())
+            .chain(v.min_driven.iter().flatten().copied())
         {
             ensure(
                 matches!(
@@ -609,14 +619,14 @@ fn check_variants(program: &Program, analysis: &Analysis) -> syn::Result<()> {
                 "step advice names no source positive occurrence",
             )?;
         }
-        for site in &v.smallest {
+        for site in &v.min_driven {
             ensure(
                 site.len() >= 2 && site.iter().collect::<BTreeSet<_>>().len() == site.len(),
                 p,
-                "smallest requires distinct positive occurrences",
+                "min_driven requires distinct positive occurrences",
             )?;
         }
-        if let Some(Known::At(level)) = v.known {
+        if let Some(Difference::At(level)) = v.difference {
             let reads = p.rules[v.rule]
                 .body
                 .iter()
@@ -625,7 +635,7 @@ fn check_variants(program: &Program, analysis: &Analysis) -> syn::Result<()> {
             ensure(
                 (1..=reads).contains(&level),
                 p,
-                "known(at(level k)) names no positive read of the rule",
+                "difference(at(level k)) names no positive read of the rule",
             )?;
         }
         ensure(

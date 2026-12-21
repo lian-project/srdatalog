@@ -1,41 +1,29 @@
 use crate::{Facts, Meta};
-use std::{
-    fs::File,
-    io::{BufRead, BufReader},
-    path::Path,
-};
+use std::{fs::File, path::Path};
 type Error = Box<dyn std::error::Error>;
 fn rows<const N: usize>(path: &Path) -> Result<Vec<[i64; N]>, Error> {
-    let mut result = Vec::new();
-    let mut reader = BufReader::new(File::open(path)?);
-    let mut line = String::new();
-    let mut line_no = 0;
-    while reader.read_line(&mut line)? != 0 {
-        line_no += 1;
-        if line.trim().is_empty() {
-            line.clear();
-            continue;
-        }
-        let mut cells = line.trim_end().split([',', '\t']);
-        let mut row = [0; N];
-        for (i, value) in row.iter_mut().enumerate() {
-            let cell = cells
-                .next()
-                .ok_or_else(|| format!("{}:{line_no}: expected {N} columns", path.display()))?;
-            *value = cell
-                .trim()
-                .parse()
-                .map_err(|e| format!("{}:{line_no} column {}: {e}", path.display(), i + 1))?;
-        }
-        if cells.next().is_some() {
-            return Err(format!("{}:{line_no}: expected {N} columns", path.display()).into());
-        }
-        result.push(row);
-        line.clear();
-    }
-    result.sort_unstable();
-    result.dedup();
-    Ok(result)
+    let bytes = std::fs::read(path)?;
+    let parts = fact_ingest::lines(
+        &bytes,
+        || (),
+        |_, line| {
+            if line.trim().is_empty() {
+                return Ok(None);
+            }
+            let mut cells = line.trim_end().split([',', '\t']);
+            let mut row = [0; N];
+            for (i, value) in row.iter_mut().enumerate() {
+                let cell = cells.next().ok_or_else(|| format!("expected {N} columns"))?;
+                *value = cell.trim().parse().map_err(|e| format!("column {}: {e}", i + 1))?;
+            }
+            if cells.next().is_some() {
+                return Err(format!("expected {N} columns").into());
+            }
+            Ok(Some(row))
+        },
+    )
+    .map_err(|e| format!("{}:{e}", path.display()))?;
+    Ok(fact_ingest::set(parts.into_iter().map(|(_, rows)| rows)))
 }
 pub fn load(path: &Path) -> Result<Facts, Error> {
     load_with_meta(path, &path.join("str2num.json"))

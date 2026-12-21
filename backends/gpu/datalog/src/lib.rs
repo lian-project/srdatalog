@@ -4,7 +4,7 @@ pub mod print;
 mod rule_inputs;
 mod shared;
 pub mod storage;
-mod sweep;
+mod bitvector_closure;
 mod union_project;
 
 #[cfg(test)]

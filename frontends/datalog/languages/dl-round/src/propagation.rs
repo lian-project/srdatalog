@@ -90,6 +90,46 @@ pub fn recognize(program: &Program, index: usize) -> Option<Propagation> {
     Some(Propagation { variant: step.variant, relation, point, edge, from, to, guards })
 }
 
+impl Propagation {
+    /// Source evidence records the edge's `from` column as a key, so a point
+    /// has at most one successor and an unguarded step is a filter read
+    /// (DL-Fanout) whatever its join order. Evidence has no denotation: a
+    /// realization that relies on it checks the edges it reads.
+    pub fn functional(&self, program: &Program) -> bool {
+        let source = &program.storage.seminaive.strata.source;
+        self.guards.is_empty()
+            && source
+                .keys(&program.context.relations[self.edge].declaration.name)
+                .iter()
+                .any(|key| key[..] == [self.from])
+    }
+
+    /// Outside its own step the closed relation is read by no rule or view:
+    /// its rows are observable only where the program returns them.
+    pub fn unread(&self, program: &Program) -> bool {
+        let context = &program.context;
+        let seminaive = &program.storage.seminaive;
+        let source = &seminaive.strata.source;
+        let name = symbol_name(&context.relations[self.relation].declaration.name);
+        let step = seminaive.variants[self.variant].rule;
+        context.observer.is_none()
+            && !context.views.iter().any(|view| symbol_name(&view.base) == name)
+            && source.rules.iter().enumerate().all(|(index, rule)| {
+                index == step
+                    || rule.body.iter().all(|item| match item {
+                        BodyItem::Positive { atom } => symbol_name(&atom.relation) != name,
+                        BodyItem::Negation(negation) => symbol_name(&negation.atom.relation) != name,
+                        _ => true,
+                    })
+            })
+    }
+
+    pub fn guarded_input(&self, program: &Program) -> bool {
+        program.context.relations[self.edge].declaration.value.is_some()
+            && self.guards.first().is_some_and(|g| g.columns.len() > 1)
+    }
+}
+
 pub(super) fn direct(term: &syn::Expr) -> Option<&syn::Ident> {
     match rust::unparen(term) {
         syn::Expr::Unary(u) if matches!(u.op, syn::UnOp::Deref(_)) => rust::variable(&u.expr),

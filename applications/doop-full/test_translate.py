@@ -14,13 +14,13 @@ class PlanningOptions(unittest.TestCase):
         return result.stderr
 
     def test_profile_cannot_be_silently_ignored(self):
-        for mode in ([], ['--planner-source', 'stage.dl'], ['--manual-gpu']):
+        for mode in ([], ['--planner-source', 'stage.dl']):
             with self.subTest(mode=mode):
                 error = self.reject('--gpu', *mode, '--profile', 'profile.json')
                 self.assertIn('--profile requires --advice', error)
 
     def test_schedule_requires_checked_gpu_advice(self):
-        for mode in ([], ['--planner-source', 'stage.dl'], ['--manual-gpu']):
+        for mode in ([], ['--planner-source', 'stage.dl']):
             with self.subTest(mode=mode):
                 error = self.reject('--gpu', *mode, '--schedule', 'strategy.dl')
                 self.assertIn('--schedule requires --advice', error)
@@ -39,7 +39,7 @@ class PlanningOptions(unittest.TestCase):
 
     def test_resident_inputs_require_an_ordinary_gpu_program(self):
         self.assertIn('--resident-inputs requires --gpu', self.reject('--resident-inputs'))
-        for mode in (['--baseline'], ['--manual-gpu'], ['--planner-source', 'stage.dl'],
+        for mode in (['--baseline'], ['--planner-source', 'stage.dl'],
                      ['--advice', 'plans', 'facts', 'hash']):
             with self.subTest(mode=mode):
                 error = self.reject('--gpu', '--resident-inputs', *mode)
@@ -48,12 +48,6 @@ class PlanningOptions(unittest.TestCase):
     def test_parallel_host_cannot_be_silently_disabled(self):
         error = self.reject('--baseline', '--parallel-host')
         self.assertIn('--parallel-host requires rule rewrites', error)
-
-    def test_manual_overrides_cannot_mix_with_planning(self):
-        for mode in (['--advice', 'plans', 'facts', 'hash'], ['--planner-source', 'stage.dl']):
-            with self.subTest(mode=mode):
-                error = self.reject('--gpu', '--manual-gpu', '--values16', *mode)
-                self.assertIn('not allowed with argument --manual-gpu', error)
 
 
 if __name__ == '__main__':

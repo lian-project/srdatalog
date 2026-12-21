@@ -16,7 +16,7 @@ pub fn cq_defaults() -> cq_pipeline::Configuration {
         lower = ::mini_linq::passes::lower;
         select = ::mini_linq::passes::select;
         represent = ::mini_linq::passes::represent;
-        stage = ::mini_linq::passes::stage;
+        stage = ::mini_linq::passes::vectorize;
         sequence = ::mini_linq::passes::sequence;
         grade = ::mini_linq::passes::sequential;
         print = ::mini_linq::passes::translate_pull;
@@ -211,6 +211,14 @@ pub fn compile_using(
     check_using(source, &target, analyze)?;
     Ok(target)
 }
+/// The `cq_stage::pass` body of [`compile_with`]. The stage runner checks the
+/// target Round contract (WF-DL-Round) exactly once after this body returns;
+/// the remaining CK-DL-Fork obligations run here.
+pub fn pass(source: &storage::Program, args: TokenStream) -> syn::Result<Program> {
+    let target = build(source, syn::parse2(args)?)?;
+    check_admitted(source, &target, &demands::plan_prefix)?;
+    Ok(target)
+}
 /// The lookup demands (DL-LookupDemand) of the holes Fork builds from
 /// `source` with the argument packet `args`, before Storage binds them.
 pub fn lookups(source: &storage::Program, args: TokenStream) -> syn::Result<Vec<storage::Demand>> {
@@ -237,6 +245,10 @@ pub fn check_using(
     analyze: &demands::Analysis<'_>,
 ) -> syn::Result<()> {
     round::contract::check(target)?;
+    check_admitted(source, target, analyze)
+}
+/// CK-DL-Fork for a target whose Round contract has already been checked.
+fn check_admitted(source: &storage::Program, target: &Program, analyze: &demands::Analysis<'_>) -> syn::Result<()> {
     ensure(
         source == &target.storage,
         target,
@@ -358,10 +370,10 @@ fn scan_source(query: &round::cq::Query, context: &RoundContext) -> Option<Input
         .map(InputSource::DeltaLayout)
 }
 
-/// Formal rule FK-Known: decide where a rule hole discharges its head's
+/// Formal rule FK-Difference: decide where a rule hole discharges its head's
 /// committed anti-join, returning its written head-binding/advised level. Advice
-/// `known(at(level k))` places it in plan after the k-th positive read (k must
-/// not precede the read binding the last head variable); `known(admit)` keeps
+/// `difference(at(level k))` places it in plan after the k-th positive read (k must
+/// not precede the read binding the last head variable); `difference(at_merge)` keeps
 /// admission. Without advice, a hole whose queue records a planning invocation
 /// is in plan iff a read after the written head-binding level is recorded
 /// `multiply` (DL-Fanout): an early anti-join saves the expansion of known
@@ -371,32 +383,32 @@ fn scan_source(query: &round::cq::Query, context: &RoundContext) -> Option<Input
 /// `admit` only.
 /// Automatic admission leaves placement to CQ's ready-negation scheduling:
 /// its reordered reads need not bind the head at the written query's level.
-fn known_admission(
+fn difference_placement(
     query: &round::cq::Query,
-    advice: Option<seminaive::Known>,
+    advice: Option<seminaive::Difference>,
     device: bool,
     planned: bool,
     fanout: &[Fanout],
 ) -> syn::Result<Option<usize>> {
     let (last, reads) = round::head_level(query);
     match advice {
-        Some(seminaive::Known::At(_)) if device => Err(syn::Error::new_spanned(
+        Some(seminaive::Difference::At(_)) if device => Err(syn::Error::new_spanned(
             query,
             "GPU Datalog admission is at admit only (ADM-InPlan GPU follow-up)",
         )),
         _ if device => Ok(None),
-        Some(seminaive::Known::At(level)) => {
+        Some(seminaive::Difference::At(level)) => {
             ensure(
                 level >= last.max(1) && level <= reads,
                 query,
                 &format!(
-                    "known(at(level {level})) must lie between the read binding the last head variable (level {}) and the last positive read ({reads})",
+                    "difference(at(level {level})) must lie between the read binding the last head variable (level {}) and the last positive read ({reads})",
                     last.max(1)
                 ),
             )?;
             Ok(Some(level))
         }
-        Some(seminaive::Known::Admit) => Ok(None),
+        Some(seminaive::Difference::AtMerge) => Ok(None),
         None => Ok((planned && round::fanout_follows(fanout, last)).then_some(last.max(1))),
     }
 }
@@ -929,9 +941,9 @@ fn build(source: &storage::Program, args: Arguments) -> syn::Result<Program> {
                 strata_source.keys(relation)
             });
             let route = routes.remove(&variant_index).unwrap_or_else(|| cq.clone());
-            let level = known_admission(
+            let level = difference_placement(
                 &query,
-                variant.known,
+                variant.difference,
                 source.device.is_some(),
                 route.plan.is_some(),
                 &fanout,
@@ -994,8 +1006,8 @@ fn build(source: &storage::Program, args: Arguments) -> syn::Result<Program> {
                         columns: step.columns.clone(),
                     })
                     .collect(),
-                smallest: variant.smallest.clone(),
-                known: if matches!(variant.known, Some(seminaive::Known::At(_))) {
+                min_driven: variant.min_driven.clone(),
+                known: if matches!(variant.difference, Some(seminaive::Difference::At(_))) {
                     level
                 } else {
                     None

@@ -32,11 +32,14 @@ pub fn check_incumbent(original: &round::Program, serial: &round::Program) -> Re
     Ok(())
 }
 
-/// Requested execution of a steady variant. Adaptive probes with ordinary
-/// rounds. CycleMembers requires a separate diagonal-use proof at replay.
+/// Requested execution of a steady variant. Adaptive lets the runtime
+/// replace rounds by a closure whose conditions it observes: a guarded sweep
+/// after probing with ordinary rounds, or pointer jumping straight after the
+/// seeds when key evidence makes the step functional. CycleMembers requires a
+/// separate diagonal-use proof at replay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Recursion { Rounds, Adaptive, Sweep, CycleMembers }
+pub enum Recursion { Rounds, Adaptive, #[serde(rename = "sweep")] BitvectorClosure, CycleMembers }
 
 /// What the emitter is asked to do, distinct from the abstract optimum.
 #[derive(Clone, Serialize)]
@@ -90,12 +93,16 @@ pub fn factor_roots(eligible: bool) -> Alternatives<bool, impl Iterator<Item = b
 /// A shape proof applies only to the unexpanded step. Replay checks the
 /// same logical proof against the actual layouts.
 #[derive(Clone, Copy)]
-pub enum Propagation { Ordinary, Linear, Guarded }
+pub enum Propagation { Ordinary, Linear, Guarded, Functional }
 
 fn propagation(planned: &round::Program, i: usize, sweep: Option<bool>) -> Option<(usize, Propagation)> {
     let candidate = cq_datalog_optimizations::sweep(planned, i)?;
-    let kind = if sweep.is_none() && candidate.guarded_input {
+    let kind = if sweep.is_some() {
+        Propagation::Linear
+    } else if candidate.guarded_input {
         Propagation::Guarded
+    } else if candidate.propagation.functional(planned) {
+        Propagation::Functional
     } else {
         Propagation::Linear
     };
@@ -169,13 +176,13 @@ impl Expansion {
         self.factor_root || self.split_levels || matches!(self.pool, ExpansionPolicy::ResumePasses(_))
     }
 
-    /// Spread is the incumbent even when neither alternative has a price.
+    /// Dynamic root tiling is the incumbent even when neither alternative has a price.
     /// Resume passes have no single-part implementation.
     pub fn distributions(self) -> Alternatives<bool, impl Iterator<Item = bool>> {
         Alternatives::new(true).extend((!matches!(self.pool, ExpansionPolicy::ResumePasses(_))).then_some(false))
     }
 
-    /// A global sweep requests immediate propagation only on eligible,
+    /// A global bit-vector closure requests immediate propagation only on eligible,
     /// otherwise unscheduled steps. A seed has no recursion at all.
     pub fn recursions(
         self, seed: bool, shape: Propagation, sweep: Option<bool>,
@@ -186,8 +193,8 @@ impl Expansion {
     fn driver(self, seed: bool, shape: Propagation, sweep: Option<bool>) -> Option<Recursion> {
         if seed { return None; }
         Some(match (self.scheduled(), shape, sweep) {
-            (false, Propagation::Guarded, None) => Recursion::Adaptive,
-            (false, Propagation::Guarded | Propagation::Linear, Some(true)) => Recursion::Sweep,
+            (false, Propagation::Guarded | Propagation::Functional, None) => Recursion::Adaptive,
+            (false, Propagation::Guarded | Propagation::Linear, Some(true)) => Recursion::BitvectorClosure,
             _ => Recursion::Rounds,
         })
     }
@@ -205,11 +212,11 @@ pub struct RuleCandidate {
     pub expansion: Expansion,
     pub recursion: Option<Recursion>,
     pub reserve_previous: bool,
-    pub spread: bool,
+    pub tile_roots_dynamically: bool,
 }
 
 /// `Library::offer::<RuleCandidate>` adds a complete policy, not the
-/// Cartesian product of its fields. Sweep is a global request; diagonal
+/// Cartesian product of its fields. Bit-vector closure is a global request; diagonal
 /// replacement is a separate decision made only after both writers exist.
 impl Domain for RuleCandidate {
     type Key = usize;
@@ -225,8 +232,8 @@ pub fn rule_candidates(
     let distribute = pin.get::<DistributeRoots>().copied();
     expansion.recursions(seed, shape, sweep).bind(move |recursion| {
         reservations(seed).pin(reserve).bind(move |reserve_previous| {
-            expansion.distributions().pin(distribute).map(move |spread| {
-                RuleCandidate { expansion, recursion, reserve_previous, spread }
+            expansion.distributions().pin(distribute).map(move |tile_roots_dynamically| {
+                RuleCandidate { expansion, recursion, reserve_previous, tile_roots_dynamically }
             })
         })
     })
@@ -249,24 +256,24 @@ fn prices(env: &PlanningContext<'_, '_>, h: &HoleAdvice, d: Option<&Decided>, ev
         }
         (evaluation?, candidate.unit? as f64)
     };
-    let spread = work / g + span;
-    (work.is_finite() && spread.is_finite()).then_some((work, spread))
+    let dynamic_tiles = work / g + span;
+    (work.is_finite() && dynamic_tiles.is_finite()).then_some((work, dynamic_tiles))
 }
 
 /// The same pair of quotes is reported even when placement is pinned.
 #[derive(Clone, Copy, Default)]
 pub struct RootPrices {
     pub declared: Option<f64>,
-    pub spread: Option<f64>,
+    pub dynamic_tiles: Option<f64>,
 }
 
 impl RootPrices {
     /// Reject a contradictory pin even when both prices are missing.
     pub fn quote(self, variant: usize, candidate: &RuleCandidate) -> Result<Option<f64>> {
-        if matches!(candidate.expansion.pool, ExpansionPolicy::ResumePasses(_)) && !candidate.spread {
-            return Err(error(format!("variant {variant}: resume passes require spread roots")));
+        if matches!(candidate.expansion.pool, ExpansionPolicy::ResumePasses(_)) && !candidate.tile_roots_dynamically {
+            return Err(error(format!("variant {variant}: resume passes require dynamic root tiles")));
         }
-        Ok(if candidate.spread { self.spread } else { self.declared })
+        Ok(if candidate.tile_roots_dynamically { self.dynamic_tiles } else { self.declared })
     }
 }
 
@@ -281,7 +288,7 @@ pub fn root_prices(
         env.proposals.evaluation_work(h)?
     } else { None };
     let pair = prices(env, h, d, evaluation);
-    Ok(RootPrices { declared: pair.map(|p| p.0), spread: pair.map(|p| p.1) })
+    Ok(RootPrices { declared: pair.map(|p| p.0), dynamic_tiles: pair.map(|p| p.1) })
 }
 
 /// The only cascade that may inform expansion after selecting a root.
@@ -333,14 +340,14 @@ impl RuleOptions<'_> {
         let split = pin.get::<SplitLevels>().copied();
         let pool = pin.get::<ExpansionPool>().copied();
         let reserve = pin.get::<ReservePreviousOutput>().copied();
-        let spread = pin.get::<DistributeRoots>().copied();
+        let tile_roots_dynamically = pin.get::<DistributeRoots>().copied();
         let rest = rows.filter(move |r| {
             let e = r.expansion;
             factor.is_none_or(|b| b == e.factor_root)
                 && split.is_none_or(|b| b == e.split_levels)
                 && pool.is_none_or(|p| p == e.pool)
                 && reserve.is_none_or(|b| b == r.reserve_previous)
-                && spread.is_none_or(|b| b == r.spread && (b || !matches!(e.pool, ExpansionPolicy::ResumePasses(_))))
+                && tile_roots_dynamically.is_none_or(|b| b == r.tile_roots_dynamically && (b || !matches!(e.pool, ExpansionPolicy::ResumePasses(_))))
                 && (self.sweep.is_none() || e.driver(self.seed, shape, self.sweep) == r.recursion)
         });
         Ok(Alternatives::new(first).extend(rest))
@@ -371,11 +378,11 @@ impl RuleOptions<'_> {
             factor_root: chosen.expansion.factor_root,
             split_levels: chosen.expansion.split_levels,
             expansion_pool: chosen.expansion.pool,
-            distribute_roots: chosen.spread,
+            distribute_roots: chosen.tile_roots_dynamically,
             reserve_previous_output: chosen.reserve_previous,
             suggested_cuts: self.cuts.to_vec(),
             declared_cost: prices.declared,
-            spread_cost: prices.spread,
+            spread_cost: prices.dynamic_tiles,
         }
     }
 }
@@ -461,7 +468,7 @@ pub fn cycle_recursions(
 
 impl GpuPlan {
     // Recompute witnesses from the replayed Round, not from the candidate's
-    // claims. A global sweep covers every eligible step; adaptive is opt-in.
+    // claims. Global bit-vector closure covers every eligible step; adaptive is opt-in.
     pub(super) fn check_recursion(&self, planned: &round::Program) -> Result<()> {
         let sweep = self.sweep.then_some(true);
         for (i, stratum) in planned.context.strata.iter().enumerate() {
@@ -500,7 +507,7 @@ fn driver_name(recursion: Recursion) -> &'static str {
     match recursion {
         Recursion::Rounds => "rounds",
         Recursion::Adaptive => "adaptive",
-        Recursion::Sweep => "sweep",
+        Recursion::BitvectorClosure => "sweep",
         Recursion::CycleMembers => "cycle_members",
     }
 }
@@ -508,7 +515,7 @@ fn driver_name(recursion: Recursion) -> &'static str {
 fn rule_label(candidate: &RuleCandidate) -> String {
     let Expansion { factor_root, split_levels, pool } = candidate.expansion;
     format!("factor_{factor_root}_split_{split_levels}_pool_{pool}_{}_reserve_{}_spread_{}",
-        candidate.recursion.map_or("seed", driver_name), candidate.reserve_previous, candidate.spread)
+        candidate.recursion.map_or("seed", driver_name), candidate.reserve_previous, candidate.tile_roots_dynamically)
 }
 
 // Keep fixed decisions in place. Only the named families need expressions;

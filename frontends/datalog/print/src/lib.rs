@@ -171,7 +171,10 @@ pub fn splice_with(
     round::contract::check(program)?;
     splice_admitted(program, expand)
 }
-fn splice_admitted(
+/// [`splice_with`] for a caller that has already checked this program's Round
+/// contract (WF-DL-Round), for example a `cq_stage` pass body whose runner
+/// checked its source.
+pub fn splice_admitted(
     program: &Program,
     mut expand: impl FnMut(&Hole) -> syn::Result<TokenStream>,
 ) -> syn::Result<Vec<TokenStream>> {

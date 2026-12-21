@@ -24,8 +24,7 @@ pub fn sweep(program: &Program, index: usize) -> Option<Sweep> {
     if propagation.guards.iter().filter(|g| g.positive).nth(1).is_some() {
         return None;
     }
-    let guarded_input = program.context.relations[propagation.edge].declaration.value.is_some()
-        && propagation.guards.first().is_some_and(|g| g.columns.len() > 1);
+    let guarded_input = propagation.guarded_input(program);
     Some(Sweep { propagation, guarded_input })
 }
 

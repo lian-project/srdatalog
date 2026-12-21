@@ -17,9 +17,8 @@
 //! launches share one publication epoch receives `head; &mut *__cq_gpu_arena`
 //! and returns `Option<CandidateBatch>` (`None` means appended). Other holes
 //! keep the original batch ABI, as do all holes in expansion-counter builds.
-//! For a `manual(...)` operator, list its version in e.g.
-//! `bind_round(binding = 4, head_cursor, legacy("Load@3"))`. Here `legacy`
-//! requests the original batch ABI for that head and phase. It is not an
+//! `bind_round(binding = 4, head_cursor, legacy("Load@3"))` requests the
+//! original batch ABI for that version's head and phase. It is not an
 //! execution mode and cannot bypass the rule checks. `observe(...)` printer
 //! hooks are rejected: a host callback cannot observe an in-progress rule.
 //! `device_storage(symbols(T => Codec), ratio(4), ratios(Edge => 2, Reach => 8))`
@@ -33,7 +32,7 @@
 //! through a host adapter is a compile error; there is no fallback mode.
 //!
 //! This contract does not yet make the whole executor resident. Writer lanes can
-//! use multiple streams; engine-owned manual and sweep operators and round
+//! use multiple streams; engine-owned bit-vector closure operators and round
 //! control can still transfer data or synchronize before the final download.
 //! Supported columns are i8/i16/i32/i64/u8/u16/u32 with at most 128 packed bits
 //! per row. Round observer callbacks, recorded phase timing, host execution

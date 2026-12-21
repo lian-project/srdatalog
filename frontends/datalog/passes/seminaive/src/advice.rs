@@ -1,6 +1,6 @@
 //! The shared body grammar and lossless printer for authored `plan(...)` advice.
 //! Macro front ends and offline advice tools use this same parser.
-use crate::{Known, OrderAtom, RulePlan};
+use crate::{Difference, OrderAtom, RulePlan};
 use proc_macro2::TokenStream;
 use quote::{ToTokens, quote};
 use syn::{Token, parse::{Parse, ParseStream}};
@@ -35,29 +35,29 @@ impl Parse for RulePlan {
             if !input.is_empty() { input.parse::<Token![,]>()?; }
             order
         } else { Vec::new() };
-        let mut smallest = Vec::new();
-        let mut known = None;
+        let mut min_driven = Vec::new();
+        let mut difference = None;
         while !input.is_empty() {
             let name: syn::Ident = input.parse()?;
             let site;
             syn::parenthesized!(site in input);
-            if name == "smallest" && !order.is_empty() {
-                smallest.push(site.parse_terminated(OrderAtom::parse, Token![,])?.into_iter().collect());
-            } else if name == "known" {
-                if known.is_some() {
-                    return Err(syn::Error::new_spanned(name, "duplicate or conflicting known(...) advice for one rule version"));
+            if name == "min_driven" && !order.is_empty() {
+                min_driven.push(site.parse_terminated(OrderAtom::parse, Token![,])?.into_iter().collect());
+            } else if name == "difference" {
+                if difference.is_some() {
+                    return Err(syn::Error::new_spanned(name, "duplicate or conflicting difference(...) advice for one rule version"));
                 }
-                known = Some(site.parse::<Known>()?);
-                if !site.is_empty() { return Err(site.error("expected known(admit) or known(at(level k))")); }
-            } else if name == "smallest" {
-                return Err(syn::Error::new_spanned(name, "smallest(...) requires order(...) advice"));
+                difference = Some(site.parse::<Difference>()?);
+                if !site.is_empty() { return Err(site.error("expected difference(at_merge) or difference(at(level k))")); }
+            } else if name == "min_driven" {
+                return Err(syn::Error::new_spanned(name, "min_driven(...) requires order(...) advice"));
             } else {
-                return Err(syn::Error::new_spanned(name, "expected order(..), smallest(Relation@clause, ...) or known(admit | at(level k))"));
+                return Err(syn::Error::new_spanned(name, "expected order(..), min_driven(Relation@clause, ...) or difference(at_merge | at(level k))"));
             }
             if !input.is_empty() { input.parse::<Token![,]>()?; }
         }
-        if order.is_empty() && known.is_none() { return Err(input.error("plan advice needs order(...) or known(...)")); }
-        Ok(Self { rule, delta, order, smallest, known })
+        if order.is_empty() && difference.is_none() { return Err(input.error("plan advice needs order(...) or difference(...)")); }
+        Ok(Self { rule, delta, order, min_driven, difference })
     }
 }
 fn selector(selector: &OrderAtom) -> TokenStream {
@@ -81,11 +81,11 @@ impl ToTokens for RulePlan {
             let order = self.order.iter().map(selector);
             clauses.push(quote!(order(#(#order),*)));
         }
-        for site in &self.smallest {
+        for site in &self.min_driven {
             let selectors = site.iter().map(selector);
-            clauses.push(quote!(smallest(#(#selectors),*)));
+            clauses.push(quote!(min_driven(#(#selectors),*)));
         }
-        if let Some(known) = self.known { clauses.push(quote!(known(#known))); }
+        if let Some(difference) = self.difference { clauses.push(quote!(difference(#difference))); }
         tokens.extend(quote!(#rule, #(#clauses),*));
     }
 }
@@ -97,13 +97,13 @@ mod tests {
     fn complete_advice_body_roundtrips_without_losing_occurrence_or_phase() {
         for body in [
             "Q, order(R@0,S@2)",
-            "Q, delta(R@2), order(R@2,S@0(x),S@0), smallest(R@2,S@0), known(at(level 2))",
-            "Q, delta(R@1), known(admit)",
+            "Q, delta(R@2), order(R@2,S@0(x),S@0), min_driven(R@2,S@0), difference(at(level 2))",
+            "Q, delta(R@1), difference(at_merge)",
         ] {
             let plan: RulePlan = syn::parse_str(body).unwrap();
             assert_eq!(syn::parse2::<RulePlan>(plan.to_token_stream()).unwrap(), plan);
         }
-        for body in ["Q, order()", "Q, smallest(R@0,S@1)", "Q, known(admit), known(admit)"] {
+        for body in ["Q, order()", "Q, min_driven(R@0,S@1)", "Q, difference(at_merge), difference(at_merge)"] {
             assert!(syn::parse_str::<RulePlan>(body).is_err());
         }
     }

@@ -74,36 +74,36 @@ impl Hole {
                     .map(|step| selector(step.occurrence, step.columns.as_ref()))
                     .collect::<syn::Result<Vec<_>>>()?
             };
-            let no_reduce = (!planning.steps.is_empty() || !planning.smallest.is_empty())
+            let no_reduce = (!planning.steps.is_empty() || !planning.min_driven.is_empty())
                 .then(|| quote!(no_reduce,));
             arguments.extend(quote!(#no_reduce order(#(#order),*)));
-            if !planning.smallest.is_empty() {
+            if !planning.min_driven.is_empty() {
                 let sites = planning
-                    .smallest
+                    .min_driven
                     .iter()
                     .map(|site| {
                         let atoms = site
                             .iter()
                             .map(|&occurrence| selector(occurrence, None))
                             .collect::<syn::Result<Vec<_>>>()?;
-                        Ok(quote!(smallest(#(#atoms),*)))
+                        Ok(quote!(min_driven(#(#atoms),*)))
                     })
                     .collect::<syn::Result<Vec<_>>>()?;
                 let next = pipeline.passes.get(self.lower + 1).ok_or_else(|| {
                     syn::Error::new_spanned(
                         self,
-                        "smallest advice requires a post-lowering invocation",
+                        "min-driven advice requires a post-lowering invocation",
                     )
                 })?;
                 pipeline.passes[self.lower + 1] =
-                    syn::parse_quote!(::cq_datalog::passes::smallest_before(#next; #(#sites),*));
+                    syn::parse_quote!(::cq_datalog::passes::min_driven_before(#next; #(#sites),*));
             }
         }
         if let Some(level) = planning.known {
             let Some(BodyItem::Negation(negative)) = self.cq.query.body.iter().last() else {
                 return Err(syn::Error::new_spanned(
                     self,
-                    "known level requires a final admission negation",
+                    "difference level requires a final admission negation",
                 ));
             };
             let name = &negative.atom.relation;
@@ -112,7 +112,7 @@ impl Hole {
             if !arguments.is_empty() {
                 arguments.extend(quote!(,));
             }
-            arguments.extend(quote!(known(#name @ #clause at #level)));
+            arguments.extend(quote!(antijoin(#name @ #clause at #level)));
         }
         if !arguments.is_empty() {
             arguments.extend(quote!(,));

@@ -106,14 +106,14 @@ enum Batch {}
 type Refined = cq_stage::Refinement<cq_lang_gpu::Base, cq_lang_gpu::Program>;
 type Advice = Route<Refined, Refined, Batch>;
 
-fn advice(previous: bool, spread: bool) -> Result<Advice> {
+fn advice(previous: bool, tile_roots_dynamically: bool) -> Result<Advice> {
     let mut path = Advice::id();
     if previous {
         path = path.then(Advice::step(syn::parse_quote!(::cq_gpu_sequence::output(
             reserve_previous
         )))?);
     }
-    if spread {
+    if tile_roots_dynamically {
         path = path.then(Advice::step(syn::parse_quote!(::cq_gpu_sequence::roots(
             spread
         )))?);
@@ -252,8 +252,8 @@ pub(super) fn device(
         let passes = proc_macro2::Literal::u32_unsuffixed(*n);
         quote!(#label => #passes)
     });
-    let sweep = if selected.sweep {
-        quote!(recursion(sweep),)
+    let recursion = if selected.sweep {
+        quote!(recursion(bitvector_closure),)
     } else if !selected.adaptive.is_empty() {
         let adaptive = selected.adaptive.into_iter().map(syn::Index::from);
         quote!(recursion(adaptive, #(#adaptive),*),)
@@ -261,7 +261,7 @@ pub(super) fn device(
         quote!(recursion(rounds),)
     };
     assembly.program.print = Some(
-        syn::parse_quote!(::cq_gpu_datalog::print_rounds(#sweep resume_passes(#(#resume_passes),*), balance_expansions(#(#splits),*), work_sharing(#(#shares),*))),
+        syn::parse_quote!(::cq_gpu_datalog::print_rounds(#recursion resume_passes(#(#resume_passes),*), balance_expansions(#(#splits),*), work_sharing(#(#shares),*))),
     );
     assembly.scheduling = selected.scheduling;
     assembly.maintenance = selected.maintenance;

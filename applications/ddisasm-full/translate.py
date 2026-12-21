@@ -8,7 +8,7 @@ other syntax is rejected. Decisions (recorded in the crate README section of
 * Logical types: symbol family -> interned `u32`; unsigned family -> `u64`;
   `number` -> `i64`; the record `stack_var=[register,number]` is flattened into
   two columns everywhere (atoms, negations, heads, I/O).
-* Stored columns hold W31B word codes (`cq_word`): `u32` for unsigned, `i32`
+* Stored columns hold PatchedWindow32 word codes (`cq_word`): `u32` for unsigned, `i32`
   for number. Loaded `Facts` are logical and `encode` maps them through the
   static dictionary; `Results` are coded and `write` decodes them.
 * `as(e,T)` is a typed bit reinterpretation, identity on codes and within one
@@ -52,7 +52,7 @@ RUST = {"symbol": "u32", "unsigned": "u64", "number": "i64"}   # logical words
 SUFFIX = {"unsigned": "u64", "number": "i64"}
 CODE = {"symbol": "u32", "unsigned": "u32", "number": "i32"}   # stored codes
 WORD = {"unsigned": "u", "number": "n"}                         # `words.dec_u`, ...
-# W31B leaves [-2³⁰, 2³⁰) direct even at the largest admissible band width.
+# PatchedWindow32 leaves [-2³⁰, 2³⁰) direct even at the largest admissible band width.
 # A literal emitted as a code (including in ordered predicates) must remain
 # direct for *every* input, not just for the default 2²⁰ bands.
 WINDOW = 1 << 30
@@ -1329,21 +1329,23 @@ class Generator:
         w("    pub r_mem: Vec<(u32, u32, u32, i32)>,")
         w("}")
         w("")
-        w("/// Every numeric input word (the static dictionary domain).")
-        w("pub fn input_words(facts: &Facts, mut add: impl FnMut(u64)) {")
+        w("/// Every distinct numeric input word (the static dictionary domain), sorted.")
+        w("pub fn input_words(facts: &Facts) -> Vec<u64> {")
+        w("    ::fact_ingest::set([")
         for r in coded_inputs:
             adds = self.row_words(self.kinds(r))
             if adds:
-                w(f"    for r in &facts.r_{r} {{ {adds} }}")
-        w(f"    for r in &facts.r_mem {{ {self.row_words(MEM_KINDS)} }}")
+                w(f"        ::fact_ingest::words(&facts.r_{r}, |r, words: &mut Vec<u64>| {{ let mut add = |word| words.push(word); {adds} }}),")
+        w(f"        ::fact_ingest::words(&facts.r_mem, |r, words: &mut Vec<u64>| {{ let mut add = |word| words.push(word); {self.row_words(MEM_KINDS)} }}),")
+        w("    ])")
         w("}")
         w("")
         w("/// Encode loaded inputs; `words` must hold every `input_words` word.")
         w("pub fn encode(facts: Facts, words: &::cq_word::Dictionary) -> Coded {")
         w("    Coded {")
         for r in coded_inputs:
-            w(f"        r_{r}: facts.r_{r}.into_iter().map(|r| {self.row_codes(self.kinds(r))}).collect(),")
-        w(f"        r_mem: facts.r_mem.into_iter().map(|r| {self.row_codes(MEM_KINDS)}).collect(),")
+            w(f"        r_{r}: ::fact_ingest::map(facts.r_{r}, |r| {self.row_codes(self.kinds(r))}),")
+        w(f"        r_mem: ::fact_ingest::map(facts.r_mem, |r| {self.row_codes(MEM_KINDS)}),")
         w("    }")
         w("}")
         w("")

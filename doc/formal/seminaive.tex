@@ -83,10 +83,10 @@ CPU Datalog realizes \textsc{ADM-InPlan} per rule hole. Fork records
 $\mathit{known}\in\{\mathsf{admit},\mathsf{in\_plan}\}$; an in-plan hole
 names computed head terms by ordinary bindings and appends $\neg C(\bar x)$
 over the head's committed canonical layout $C$, columns in canonical order.
-Advice \code{known(at(level k))} pins the read after the $k$-th positive
+Advice \code{difference(at(level k))} pins the read after the $k$-th positive
 read, at or after the level $\ell$ binding the last head variable and at most
-the last positive read $p$, transported as CQ \code{known(C@i at k)}
-(\textsc{O-KnownAt}); \code{known(admit)} pins admission. Without advice the
+the last positive read $p$, transported as CQ \code{antijoin(C@i at k)}
+(\textsc{O-AntijoinAt}); \code{difference(at_merge)} pins admission. Without advice the
 decision follows the recorded fan-out of the variant's reads
 (\textsc{DL-Fanout}): a read \emph{multiplies} when it introduces a variable
 (a wildcard is an enumerated fresh witness) and binds no recorded key of its
@@ -130,7 +130,7 @@ delta and committed-round identities remains the separate P7.5 obligation.
  K\subseteq\mathit{cols}(R)\ \text{distinct, nonempty}}
  {\mathsf{key}\ R\ [K]\ \text{well formed}}
 
-\Rule{FK-Known}{\ell\le k\le p\ \text{(advice } \mathit{at}(k))\ \vee\
+\Rule{FK-Difference}{\ell\le k\le p\ \text{(advice } \mathit{at}(k))\ \vee\
  (\text{no advice},\ \mathit{plan}\ \text{recorded},\
  \exists j>\ell.\ \mathit{fanout}_j=\mathsf{multiply})}
  {\mathit{known}(h)=\mathsf{in\_plan}\quad Q_h' = Q_h,\ \mathit{lets},\ \neg C(\bar x)}

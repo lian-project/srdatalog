@@ -406,9 +406,9 @@ For example, in Polonius `N5` moves a loan between origins at a point and
 frozen, each enabled transition needs only one recursive fact. They form
 one graph per loan on `(origin, point)`; the kill test is at the **source**
 and the liveness test at the **destination**. This reasoning does not
-authorize the current GPU sweep: `dl-round/src/propagation.rs` recognizes
-one step with one changed column and a binary frozen edge. The limit of
-one positive guard in `datalog-runtime/src/sweep.rs` belongs to its mask
+authorize the current GPU bit-vector closure: `dl-round/src/propagation.rs`
+recognizes one step with one changed column and a binary frozen edge. The limit of
+one positive guard in `datalog-runtime/src/bitvector_closure.rs` belongs to its mask
 construction, not to graph reachability. Conversely, Polonius `N2` composing
 two `subset` facts can require both. Its generator-edge formulation needs
 a separate argument about the generators, not just a scheduling change.

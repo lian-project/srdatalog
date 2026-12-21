@@ -121,7 +121,7 @@ pub struct RuleHole {
     pub known: Admission,
     /// Per positive read of the hole's CQ query (the variant without its guard
     /// occurrences), in variant order: whether the read can multiply rows
-    /// (DL-Fanout). FK-Known's default consumes it.
+    /// (DL-Fanout). FK-Difference's default consumes it.
     pub fanout: Vec<Fanout>,
     /// DL-ViewGuard: the variant's zero-column view occurrences, in variant
     /// order. They are removed from the CQ query; the hole runs only when
@@ -262,7 +262,7 @@ pub fn fanout(query: &cq::Query, keys: &dyn Fn(&Ident) -> Vec<Vec<usize>>) -> Ve
 }
 
 /// Whether a read after the written head-binding level `last` (at least the
-/// first read) is recorded `multiply`: the premise of FK-Known's default.
+/// first read) is recorded `multiply`: the premise of FK-Difference's default.
 pub fn fanout_follows(fanout: &[Fanout], last: usize) -> bool {
     fanout
         .get(last.max(1)..)
@@ -415,8 +415,8 @@ pub struct Planning {
     pub order: Vec<usize>,
     pub authored: bool,
     pub steps: Vec<PlanningStep>,
-    pub smallest: Vec<Vec<usize>>,
-    /// Explicit `Known::At` level pin only; automatic admission follows CQ readiness.
+    pub min_driven: Vec<Vec<usize>>,
+    /// Explicit `Difference::At` level pin only; automatic admission follows CQ readiness.
     pub known: Option<usize>,
     /// Ordering inputs handed to the hole's planning invocation as `ordering(...)`
     /// (DL-PlanningOwner): Seminaive delta occurrence (none for a seed), driver,
@@ -787,7 +787,7 @@ record!(Hole {
     binding: Option<usize>,
     answer: Vec<AnswerColumn>
 });
-record!(Planning { order: Vec<usize>, authored: bool, steps: Vec<PlanningStep>, smallest: Vec<Vec<usize>>, known: Option<usize>, delta: Option<usize>, driver: seminaive::DriverPolicy, permutation: Vec<usize>, shared_demand: Option<Vec<SharedDemand>>, origins: Vec<origins::Origin>, rule: Ident });
+record!(Planning { order: Vec<usize>, authored: bool, steps: Vec<PlanningStep>, min_driven: Vec<Vec<usize>>, known: Option<usize>, delta: Option<usize>, driver: seminaive::DriverPolicy, permutation: Vec<usize>, shared_demand: Option<Vec<SharedDemand>>, origins: Vec<origins::Origin>, rule: Ident });
 record!(PlanningStep { occurrence: usize, columns: Option<Vec<Ident>> });
 record!(Execution {
     hole: usize,

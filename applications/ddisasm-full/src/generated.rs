@@ -386,206 +386,208 @@ pub struct Coded {
     pub r_mem: Vec<(u32, u32, u32, i32)>,
 }
 
-/// Every numeric input word (the static dictionary domain).
-pub fn input_words(facts: &Facts, mut add: impl FnMut(u64)) {
-    for r in &facts.r_adjusts_stack_in_block { add(r.0); add(r.1); add(r.3 as u64); }
-    for r in &facts.r_after_end { add(r.0); add(r.1); }
-    for r in &facts.r_arch_call { add(r.0); add(r.1); }
-    for r in &facts.r_arch_conditional { add(r.0); }
-    for r in &facts.r_arch_extend_load { add(r.0); add(r.1); add(r.2); }
-    for r in &facts.r_arch_extend_reg { add(r.0); add(r.2); add(r.3); }
-    for r in &facts.r_arch_jump { add(r.0); }
-    for r in &facts.r_arch_memory_access { add(r.1); add(r.2); add(r.3); add(r.7 as u64); add(r.8 as u64); }
-    for r in &facts.r_arch_move_reg_imm { add(r.0); add(r.2 as u64); add(r.3); }
-    for r in &facts.r_arch_move_reg_reg { add(r.0); }
-    for r in &facts.r_arch_pc_relative_addr { add(r.0); add(r.2); }
-    for r in &facts.r_arch_reg_arithmetic_operation { add(r.0); add(r.3 as u64); add(r.4 as u64); }
-    for r in &facts.r_arch_reg_reg_arithmetic_operation { add(r.0); add(r.4 as u64); add(r.5 as u64); }
-    for r in &facts.r_arch_register_size_bytes { add(r.1); }
-    for r in &facts.r_arch_store_immediate { add(r.0); add(r.1); add(r.2); add(r.3 as u64); add(r.6 as u64); add(r.7 as u64); }
-    for r in &facts.r_base_address { add(r.0); }
-    for r in &facts.r_base_relative_operation { add(r.0); add(r.1); }
-    for r in &facts.r_block { add(r.0); }
-    for r in &facts.r_block_instruction_next { add(r.0); add(r.1); add(r.2); }
-    for r in &facts.r_block_last_instruction { add(r.0); add(r.1); }
-    for r in &facts.r_call_tls_get_addr { add(r.0); }
-    for r in &facts.r_cmp_immediate_to_reg { add(r.0); add(r.2); add(r.3 as u64); }
-    for r in &facts.r_cmp_reg_to_reg { add(r.0); }
-    for r in &facts.r_code_in_block { add(r.0); add(r.1); }
-    for r in &facts.r_conditional_jump { add(r.0); }
-    for r in &facts.r_data_access { add(r.0); add(r.1); add(r.5 as u64); add(r.6 as u64); add(r.7); }
-    for r in &facts.r_data_segment { add(r.0); add(r.1); }
-    for r in &facts.r_defined_symbol { add(r.0); add(r.1); add(r.5); add(r.7); }
-    for r in &facts.r_direct_call { add(r.0); add(r.1); }
-    for r in &facts.r_direct_jump { add(r.0); add(r.1); }
-    for r in &facts.r_got_reference_pointer { add(r.0); }
-    for r in &facts.r_instruction { add(r.0); add(r.1); add(r.4); add(r.5); add(r.6); add(r.7); add(r.8); add(r.9); }
-    for r in &facts.r_instruction_displacement_offset { add(r.0); add(r.1); add(r.2); add(r.3); }
-    for r in &facts.r_instruction_get_dest_op { add(r.0); add(r.1); add(r.2); }
-    for r in &facts.r_instruction_get_op { add(r.0); add(r.1); add(r.2); }
-    for r in &facts.r_instruction_get_src_op { add(r.0); add(r.1); add(r.2); }
-    for r in &facts.r_instruction_has_relocation { add(r.0); add(r.1); }
-    for r in &facts.r_inter_procedural_edge { add(r.0); add(r.1); }
-    for r in &facts.r_is_padding { add(r.0); }
-    for r in &facts.r_is_xor_reset { add(r.0); }
-    for r in &facts.r_limit_reg_op { add(r.0); add(r.3 as u64); }
-    for r in &facts.r_limit_type_map { add(r.3 as u64); add(r.4 as u64); }
-    for r in &facts.r_loaded_section { add(r.0); add(r.1); }
-    for r in &facts.r_lsda_callsite_addresses { add(r.0); add(r.1); add(r.2); }
-    for r in &facts.r_may_fallthrough { add(r.0); add(r.1); }
-    for r in &facts.r_next { add(r.0); add(r.1); }
-    for r in &facts.r_no_return_call_propagated { add(r.0); }
-    for r in &facts.r_no_value_reg_limit { add(r.0); }
-    for r in &facts.r_op_immediate { add(r.0); add(r.1 as u64); add(r.2); }
-    for r in &facts.r_op_immediate_and_reg { add(r.0); add(r.3); add(r.4 as u64); }
-    for r in &facts.r_op_indirect { add(r.0); add(r.4 as u64); add(r.5 as u64); add(r.6); }
-    for r in &facts.r_op_indirect_mapped { add(r.0); add(r.4 as u64); add(r.5 as u64); add(r.6); }
-    for r in &facts.r_op_regdirect { add(r.0); }
-    for r in &facts.r_op_regdirect_contains_reg { add(r.0); }
-    for r in &facts.r_pc_relative_operand { add(r.0); add(r.1); add(r.2); }
-    for r in &facts.r_possible_rva_operand { add(r.0); add(r.1); add(r.2); }
-    for r in &facts.r_reg_call { add(r.0); }
-    for r in &facts.r_reg_def_use_block_last_def { add(r.0); add(r.1); }
-    for r in &facts.r_reg_def_use_def { add(r.0); }
-    for r in &facts.r_reg_def_use_defined_in_block { add(r.0); }
-    for r in &facts.r_reg_def_use_flow_def { add(r.0); add(r.2); add(r.3 as u64); }
-    for r in &facts.r_reg_def_use_live_var_def { add(r.0); add(r.3); }
-    for r in &facts.r_reg_def_use_ref_in_block { add(r.0); }
-    for r in &facts.r_reg_def_use_return_block_end { add(r.0); add(r.1); add(r.2); add(r.3); }
-    for r in &facts.r_reg_def_use_used { add(r.0); add(r.2); }
-    for r in &facts.r_reg_def_use_used_in_block { add(r.0); add(r.1); add(r.3); }
-    for r in &facts.r_reg_jump { add(r.0); }
-    for r in &facts.r_reg_used_for { add(r.0); }
-    for r in &facts.r_register_access { add(r.0); }
-    for r in &facts.r_relative_address { add(r.0); add(r.1); add(r.2); add(r.3); add(r.4); }
-    for r in &facts.r_relative_address_start { add(r.0); add(r.1); add(r.2); add(r.3); }
-    for r in &facts.r_relocation { add(r.0); add(r.3 as u64); add(r.4); }
-    for r in &facts.r_relocation_adjustment_total { add(r.0); add(r.1 as u64); }
-    for r in &facts.r_simple_data_access_pattern { add(r.0); add(r.1); add(r.2); add(r.3); }
-    for r in &facts.r_stack_base_reg_move { add(r.0); add(r.1); }
-    for r in &facts.r_stack_def_use_block_last_def { add(r.0); add(r.1); add(r.3 as u64); }
-    for r in &facts.r_stack_def_use_def { add(r.0); add(r.2 as u64); }
-    for r in &facts.r_stack_def_use_defined_in_block { add(r.0); add(r.2 as u64); }
-    for r in &facts.r_stack_def_use_live_var_def { add(r.0); add(r.2 as u64); add(r.4 as u64); add(r.5); }
-    for r in &facts.r_stack_def_use_moves_limit { add(r.0); }
-    for r in &facts.r_stack_def_use_ref_in_block { add(r.0); add(r.2 as u64); }
-    for r in &facts.r_stack_def_use_used { add(r.0); add(r.2 as u64); add(r.3); }
-    for r in &facts.r_stack_def_use_used_in_block { add(r.0); add(r.1); add(r.3 as u64); add(r.4); }
-    for r in &facts.r_step_limit { add(r.0); }
-    for r in &facts.r_symbol { add(r.0); add(r.1); add(r.5); add(r.7); }
-    for r in &facts.r_symbolic_expr_from_relocation { add(r.0); add(r.1); add(r.3 as u64); add(r.4); }
-    for r in &facts.r_take_address { add(r.0); add(r.1); }
-    for r in &facts.r_tls_descriptor { add(r.0); add(r.1); }
-    for r in &facts.r_tls_index { add(r.0); add(r.1); }
-    for r in &facts.r_tls_segment { add(r.0); add(r.1); add(r.2); }
-    for r in &facts.r_step_limit_small { add(r.0); }
-    for r in &facts.r_mem { add(r.0); add(r.1); add(r.2); add(r.3 as u64); }
+/// Every distinct numeric input word (the static dictionary domain), sorted.
+pub fn input_words(facts: &Facts) -> Vec<u64> {
+    ::fact_ingest::set([
+        ::fact_ingest::words(&facts.r_adjusts_stack_in_block, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1); add(r.3 as u64); }),
+        ::fact_ingest::words(&facts.r_after_end, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1); }),
+        ::fact_ingest::words(&facts.r_arch_call, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1); }),
+        ::fact_ingest::words(&facts.r_arch_conditional, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); }),
+        ::fact_ingest::words(&facts.r_arch_extend_load, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1); add(r.2); }),
+        ::fact_ingest::words(&facts.r_arch_extend_reg, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.2); add(r.3); }),
+        ::fact_ingest::words(&facts.r_arch_jump, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); }),
+        ::fact_ingest::words(&facts.r_arch_memory_access, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.1); add(r.2); add(r.3); add(r.7 as u64); add(r.8 as u64); }),
+        ::fact_ingest::words(&facts.r_arch_move_reg_imm, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.2 as u64); add(r.3); }),
+        ::fact_ingest::words(&facts.r_arch_move_reg_reg, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); }),
+        ::fact_ingest::words(&facts.r_arch_pc_relative_addr, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.2); }),
+        ::fact_ingest::words(&facts.r_arch_reg_arithmetic_operation, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.3 as u64); add(r.4 as u64); }),
+        ::fact_ingest::words(&facts.r_arch_reg_reg_arithmetic_operation, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.4 as u64); add(r.5 as u64); }),
+        ::fact_ingest::words(&facts.r_arch_register_size_bytes, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.1); }),
+        ::fact_ingest::words(&facts.r_arch_store_immediate, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1); add(r.2); add(r.3 as u64); add(r.6 as u64); add(r.7 as u64); }),
+        ::fact_ingest::words(&facts.r_base_address, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); }),
+        ::fact_ingest::words(&facts.r_base_relative_operation, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1); }),
+        ::fact_ingest::words(&facts.r_block, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); }),
+        ::fact_ingest::words(&facts.r_block_instruction_next, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1); add(r.2); }),
+        ::fact_ingest::words(&facts.r_block_last_instruction, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1); }),
+        ::fact_ingest::words(&facts.r_call_tls_get_addr, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); }),
+        ::fact_ingest::words(&facts.r_cmp_immediate_to_reg, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.2); add(r.3 as u64); }),
+        ::fact_ingest::words(&facts.r_cmp_reg_to_reg, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); }),
+        ::fact_ingest::words(&facts.r_code_in_block, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1); }),
+        ::fact_ingest::words(&facts.r_conditional_jump, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); }),
+        ::fact_ingest::words(&facts.r_data_access, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1); add(r.5 as u64); add(r.6 as u64); add(r.7); }),
+        ::fact_ingest::words(&facts.r_data_segment, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1); }),
+        ::fact_ingest::words(&facts.r_defined_symbol, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1); add(r.5); add(r.7); }),
+        ::fact_ingest::words(&facts.r_direct_call, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1); }),
+        ::fact_ingest::words(&facts.r_direct_jump, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1); }),
+        ::fact_ingest::words(&facts.r_got_reference_pointer, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); }),
+        ::fact_ingest::words(&facts.r_instruction, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1); add(r.4); add(r.5); add(r.6); add(r.7); add(r.8); add(r.9); }),
+        ::fact_ingest::words(&facts.r_instruction_displacement_offset, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1); add(r.2); add(r.3); }),
+        ::fact_ingest::words(&facts.r_instruction_get_dest_op, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1); add(r.2); }),
+        ::fact_ingest::words(&facts.r_instruction_get_op, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1); add(r.2); }),
+        ::fact_ingest::words(&facts.r_instruction_get_src_op, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1); add(r.2); }),
+        ::fact_ingest::words(&facts.r_instruction_has_relocation, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1); }),
+        ::fact_ingest::words(&facts.r_inter_procedural_edge, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1); }),
+        ::fact_ingest::words(&facts.r_is_padding, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); }),
+        ::fact_ingest::words(&facts.r_is_xor_reset, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); }),
+        ::fact_ingest::words(&facts.r_limit_reg_op, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.3 as u64); }),
+        ::fact_ingest::words(&facts.r_limit_type_map, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.3 as u64); add(r.4 as u64); }),
+        ::fact_ingest::words(&facts.r_loaded_section, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1); }),
+        ::fact_ingest::words(&facts.r_lsda_callsite_addresses, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1); add(r.2); }),
+        ::fact_ingest::words(&facts.r_may_fallthrough, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1); }),
+        ::fact_ingest::words(&facts.r_next, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1); }),
+        ::fact_ingest::words(&facts.r_no_return_call_propagated, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); }),
+        ::fact_ingest::words(&facts.r_no_value_reg_limit, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); }),
+        ::fact_ingest::words(&facts.r_op_immediate, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1 as u64); add(r.2); }),
+        ::fact_ingest::words(&facts.r_op_immediate_and_reg, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.3); add(r.4 as u64); }),
+        ::fact_ingest::words(&facts.r_op_indirect, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.4 as u64); add(r.5 as u64); add(r.6); }),
+        ::fact_ingest::words(&facts.r_op_indirect_mapped, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.4 as u64); add(r.5 as u64); add(r.6); }),
+        ::fact_ingest::words(&facts.r_op_regdirect, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); }),
+        ::fact_ingest::words(&facts.r_op_regdirect_contains_reg, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); }),
+        ::fact_ingest::words(&facts.r_pc_relative_operand, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1); add(r.2); }),
+        ::fact_ingest::words(&facts.r_possible_rva_operand, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1); add(r.2); }),
+        ::fact_ingest::words(&facts.r_reg_call, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); }),
+        ::fact_ingest::words(&facts.r_reg_def_use_block_last_def, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1); }),
+        ::fact_ingest::words(&facts.r_reg_def_use_def, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); }),
+        ::fact_ingest::words(&facts.r_reg_def_use_defined_in_block, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); }),
+        ::fact_ingest::words(&facts.r_reg_def_use_flow_def, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.2); add(r.3 as u64); }),
+        ::fact_ingest::words(&facts.r_reg_def_use_live_var_def, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.3); }),
+        ::fact_ingest::words(&facts.r_reg_def_use_ref_in_block, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); }),
+        ::fact_ingest::words(&facts.r_reg_def_use_return_block_end, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1); add(r.2); add(r.3); }),
+        ::fact_ingest::words(&facts.r_reg_def_use_used, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.2); }),
+        ::fact_ingest::words(&facts.r_reg_def_use_used_in_block, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1); add(r.3); }),
+        ::fact_ingest::words(&facts.r_reg_jump, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); }),
+        ::fact_ingest::words(&facts.r_reg_used_for, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); }),
+        ::fact_ingest::words(&facts.r_register_access, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); }),
+        ::fact_ingest::words(&facts.r_relative_address, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1); add(r.2); add(r.3); add(r.4); }),
+        ::fact_ingest::words(&facts.r_relative_address_start, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1); add(r.2); add(r.3); }),
+        ::fact_ingest::words(&facts.r_relocation, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.3 as u64); add(r.4); }),
+        ::fact_ingest::words(&facts.r_relocation_adjustment_total, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1 as u64); }),
+        ::fact_ingest::words(&facts.r_simple_data_access_pattern, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1); add(r.2); add(r.3); }),
+        ::fact_ingest::words(&facts.r_stack_base_reg_move, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1); }),
+        ::fact_ingest::words(&facts.r_stack_def_use_block_last_def, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1); add(r.3 as u64); }),
+        ::fact_ingest::words(&facts.r_stack_def_use_def, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.2 as u64); }),
+        ::fact_ingest::words(&facts.r_stack_def_use_defined_in_block, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.2 as u64); }),
+        ::fact_ingest::words(&facts.r_stack_def_use_live_var_def, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.2 as u64); add(r.4 as u64); add(r.5); }),
+        ::fact_ingest::words(&facts.r_stack_def_use_moves_limit, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); }),
+        ::fact_ingest::words(&facts.r_stack_def_use_ref_in_block, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.2 as u64); }),
+        ::fact_ingest::words(&facts.r_stack_def_use_used, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.2 as u64); add(r.3); }),
+        ::fact_ingest::words(&facts.r_stack_def_use_used_in_block, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1); add(r.3 as u64); add(r.4); }),
+        ::fact_ingest::words(&facts.r_step_limit, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); }),
+        ::fact_ingest::words(&facts.r_symbol, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1); add(r.5); add(r.7); }),
+        ::fact_ingest::words(&facts.r_symbolic_expr_from_relocation, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1); add(r.3 as u64); add(r.4); }),
+        ::fact_ingest::words(&facts.r_take_address, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1); }),
+        ::fact_ingest::words(&facts.r_tls_descriptor, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1); }),
+        ::fact_ingest::words(&facts.r_tls_index, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1); }),
+        ::fact_ingest::words(&facts.r_tls_segment, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1); add(r.2); }),
+        ::fact_ingest::words(&facts.r_step_limit_small, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); }),
+        ::fact_ingest::words(&facts.r_mem, |r, words: &mut Vec<u64>| { let mut add = |word| words.push(word); add(r.0); add(r.1); add(r.2); add(r.3 as u64); }),
+    ])
 }
 
 /// Encode loaded inputs; `words` must hold every `input_words` word.
 pub fn encode(facts: Facts, words: &::cq_word::Dictionary) -> Coded {
     Coded {
-        r_adjusts_stack_in_block: facts.r_adjusts_stack_in_block.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_u(words, r.1), r.2, crate::code_n(words, r.3), )).collect(),
-        r_after_end: facts.r_after_end.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_u(words, r.1), )).collect(),
-        r_arch_call: facts.r_arch_call.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_u(words, r.1), )).collect(),
-        r_arch_cmp_operation: facts.r_arch_cmp_operation.into_iter().map(|r| (r.0, )).collect(),
-        r_arch_cmp_zero_operation: facts.r_arch_cmp_zero_operation.into_iter().map(|r| (r.0, )).collect(),
-        r_arch_condition_flags_reg: facts.r_arch_condition_flags_reg.into_iter().map(|r| (r.0, )).collect(),
-        r_arch_conditional: facts.r_arch_conditional.into_iter().map(|r| (crate::code_u(words, r.0), r.1, )).collect(),
-        r_arch_extend_load: facts.r_arch_extend_load.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_u(words, r.1), crate::code_u(words, r.2), )).collect(),
-        r_arch_extend_reg: facts.r_arch_extend_reg.into_iter().map(|r| (crate::code_u(words, r.0), r.1, crate::code_u(words, r.2), crate::code_u(words, r.3), )).collect(),
-        r_arch_jump: facts.r_arch_jump.into_iter().map(|r| (crate::code_u(words, r.0), )).collect(),
-        r_arch_memory_access: facts.r_arch_memory_access.into_iter().map(|r| (r.0, crate::code_u(words, r.1), crate::code_u(words, r.2), crate::code_u(words, r.3), r.4, r.5, r.6, crate::code_n(words, r.7), crate::code_n(words, r.8), )).collect(),
-        r_arch_move_reg_imm: facts.r_arch_move_reg_imm.into_iter().map(|r| (crate::code_u(words, r.0), r.1, crate::code_n(words, r.2), crate::code_u(words, r.3), )).collect(),
-        r_arch_move_reg_reg: facts.r_arch_move_reg_reg.into_iter().map(|r| (crate::code_u(words, r.0), r.1, r.2, )).collect(),
-        r_arch_pc_relative_addr: facts.r_arch_pc_relative_addr.into_iter().map(|r| (crate::code_u(words, r.0), r.1, crate::code_u(words, r.2), )).collect(),
-        r_arch_reg_arithmetic_operation: facts.r_arch_reg_arithmetic_operation.into_iter().map(|r| (crate::code_u(words, r.0), r.1, r.2, crate::code_n(words, r.3), crate::code_n(words, r.4), )).collect(),
-        r_arch_reg_reg_arithmetic_operation: facts.r_arch_reg_reg_arithmetic_operation.into_iter().map(|r| (crate::code_u(words, r.0), r.1, r.2, r.3, crate::code_n(words, r.4), crate::code_n(words, r.5), )).collect(),
-        r_arch_register_size_bytes: facts.r_arch_register_size_bytes.into_iter().map(|r| (r.0, crate::code_u(words, r.1), )).collect(),
-        r_arch_return_reg: facts.r_arch_return_reg.into_iter().map(|r| (r.0, )).collect(),
-        r_arch_stack_pointer: facts.r_arch_stack_pointer.into_iter().map(|r| (r.0, )).collect(),
-        r_arch_store_immediate: facts.r_arch_store_immediate.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_u(words, r.1), crate::code_u(words, r.2), crate::code_n(words, r.3), r.4, r.5, crate::code_n(words, r.6), crate::code_n(words, r.7), )).collect(),
-        r_base_address: facts.r_base_address.into_iter().map(|r| (crate::code_u(words, r.0), )).collect(),
-        r_base_relative_operation: facts.r_base_relative_operation.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_u(words, r.1), )).collect(),
-        r_binary_format: facts.r_binary_format.into_iter().map(|r| (r.0, )).collect(),
-        r_block: facts.r_block.into_iter().map(|r| (crate::code_u(words, r.0), )).collect(),
-        r_block_instruction_next: facts.r_block_instruction_next.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_u(words, r.1), crate::code_u(words, r.2), )).collect(),
-        r_block_last_instruction: facts.r_block_last_instruction.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_u(words, r.1), )).collect(),
-        r_call_tls_get_addr: facts.r_call_tls_get_addr.into_iter().map(|r| (crate::code_u(words, r.0), r.1, )).collect(),
-        r_cmp_immediate_to_reg: facts.r_cmp_immediate_to_reg.into_iter().map(|r| (crate::code_u(words, r.0), r.1, crate::code_u(words, r.2), crate::code_n(words, r.3), )).collect(),
-        r_cmp_reg_to_reg: facts.r_cmp_reg_to_reg.into_iter().map(|r| (crate::code_u(words, r.0), r.1, r.2, )).collect(),
-        r_code_in_block: facts.r_code_in_block.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_u(words, r.1), )).collect(),
-        r_conditional_jump: facts.r_conditional_jump.into_iter().map(|r| (crate::code_u(words, r.0), )).collect(),
-        r_data_access: facts.r_data_access.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_u(words, r.1), r.2, r.3, r.4, crate::code_n(words, r.5), crate::code_n(words, r.6), crate::code_u(words, r.7), )).collect(),
-        r_data_segment: facts.r_data_segment.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_u(words, r.1), )).collect(),
-        r_defined_symbol: facts.r_defined_symbol.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_u(words, r.1), r.2, r.3, r.4, crate::code_u(words, r.5), r.6, crate::code_u(words, r.7), r.8, )).collect(),
-        r_direct_call: facts.r_direct_call.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_u(words, r.1), )).collect(),
-        r_direct_jump: facts.r_direct_jump.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_u(words, r.1), )).collect(),
-        r_got_reference_pointer: facts.r_got_reference_pointer.into_iter().map(|r| (crate::code_u(words, r.0), )).collect(),
-        r_got_section: facts.r_got_section.into_iter().map(|r| (r.0, )).collect(),
-        r_instruction: facts.r_instruction.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_u(words, r.1), r.2, r.3, crate::code_u(words, r.4), crate::code_u(words, r.5), crate::code_u(words, r.6), crate::code_u(words, r.7), crate::code_u(words, r.8), crate::code_u(words, r.9), )).collect(),
-        r_instruction_displacement_offset: facts.r_instruction_displacement_offset.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_u(words, r.1), crate::code_u(words, r.2), crate::code_u(words, r.3), )).collect(),
-        r_instruction_get_dest_op: facts.r_instruction_get_dest_op.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_u(words, r.1), crate::code_u(words, r.2), )).collect(),
-        r_instruction_get_op: facts.r_instruction_get_op.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_u(words, r.1), crate::code_u(words, r.2), )).collect(),
-        r_instruction_get_src_op: facts.r_instruction_get_src_op.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_u(words, r.1), crate::code_u(words, r.2), )).collect(),
-        r_instruction_has_relocation: facts.r_instruction_has_relocation.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_u(words, r.1), )).collect(),
-        r_inter_procedural_edge: facts.r_inter_procedural_edge.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_u(words, r.1), )).collect(),
-        r_is_padding: facts.r_is_padding.into_iter().map(|r| (crate::code_u(words, r.0), )).collect(),
-        r_is_xor_reset: facts.r_is_xor_reset.into_iter().map(|r| (crate::code_u(words, r.0), )).collect(),
-        r_limit_reg_op: facts.r_limit_reg_op.into_iter().map(|r| (crate::code_u(words, r.0), r.1, r.2, crate::code_n(words, r.3), )).collect(),
-        r_limit_type_map: facts.r_limit_type_map.into_iter().map(|r| (r.0, r.1, r.2, crate::code_n(words, r.3), crate::code_n(words, r.4), )).collect(),
-        r_loaded_section: facts.r_loaded_section.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_u(words, r.1), r.2, )).collect(),
-        r_lsda_callsite_addresses: facts.r_lsda_callsite_addresses.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_u(words, r.1), crate::code_u(words, r.2), )).collect(),
-        r_may_fallthrough: facts.r_may_fallthrough.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_u(words, r.1), )).collect(),
-        r_next: facts.r_next.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_u(words, r.1), )).collect(),
-        r_no_return_call_propagated: facts.r_no_return_call_propagated.into_iter().map(|r| (crate::code_u(words, r.0), )).collect(),
-        r_no_value_reg_limit: facts.r_no_value_reg_limit.into_iter().map(|r| (crate::code_u(words, r.0), )).collect(),
-        r_op_immediate: facts.r_op_immediate.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_n(words, r.1), crate::code_u(words, r.2), )).collect(),
-        r_op_immediate_and_reg: facts.r_op_immediate_and_reg.into_iter().map(|r| (crate::code_u(words, r.0), r.1, r.2, crate::code_u(words, r.3), crate::code_n(words, r.4), )).collect(),
-        r_op_indirect: facts.r_op_indirect.into_iter().map(|r| (crate::code_u(words, r.0), r.1, r.2, r.3, crate::code_n(words, r.4), crate::code_n(words, r.5), crate::code_u(words, r.6), )).collect(),
-        r_op_indirect_mapped: facts.r_op_indirect_mapped.into_iter().map(|r| (crate::code_u(words, r.0), r.1, r.2, r.3, crate::code_n(words, r.4), crate::code_n(words, r.5), crate::code_u(words, r.6), )).collect(),
-        r_op_regdirect: facts.r_op_regdirect.into_iter().map(|r| (crate::code_u(words, r.0), r.1, )).collect(),
-        r_op_regdirect_contains_reg: facts.r_op_regdirect_contains_reg.into_iter().map(|r| (crate::code_u(words, r.0), r.1, )).collect(),
-        r_pc_relative_operand: facts.r_pc_relative_operand.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_u(words, r.1), crate::code_u(words, r.2), )).collect(),
-        r_possible_rva_operand: facts.r_possible_rva_operand.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_u(words, r.1), crate::code_u(words, r.2), )).collect(),
-        r_reg_call: facts.r_reg_call.into_iter().map(|r| (crate::code_u(words, r.0), r.1, )).collect(),
-        r_reg_def_use_block_last_def: facts.r_reg_def_use_block_last_def.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_u(words, r.1), r.2, )).collect(),
-        r_reg_def_use_def: facts.r_reg_def_use_def.into_iter().map(|r| (crate::code_u(words, r.0), r.1, )).collect(),
-        r_reg_def_use_defined_in_block: facts.r_reg_def_use_defined_in_block.into_iter().map(|r| (crate::code_u(words, r.0), r.1, )).collect(),
-        r_reg_def_use_flow_def: facts.r_reg_def_use_flow_def.into_iter().map(|r| (crate::code_u(words, r.0), r.1, crate::code_u(words, r.2), crate::code_n(words, r.3), )).collect(),
-        r_reg_def_use_live_var_def: facts.r_reg_def_use_live_var_def.into_iter().map(|r| (crate::code_u(words, r.0), r.1, r.2, crate::code_u(words, r.3), )).collect(),
-        r_reg_def_use_ref_in_block: facts.r_reg_def_use_ref_in_block.into_iter().map(|r| (crate::code_u(words, r.0), r.1, )).collect(),
-        r_reg_def_use_return_block_end: facts.r_reg_def_use_return_block_end.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_u(words, r.1), crate::code_u(words, r.2), crate::code_u(words, r.3), )).collect(),
-        r_reg_def_use_used: facts.r_reg_def_use_used.into_iter().map(|r| (crate::code_u(words, r.0), r.1, crate::code_u(words, r.2), )).collect(),
-        r_reg_def_use_used_in_block: facts.r_reg_def_use_used_in_block.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_u(words, r.1), r.2, crate::code_u(words, r.3), )).collect(),
-        r_reg_jump: facts.r_reg_jump.into_iter().map(|r| (crate::code_u(words, r.0), r.1, )).collect(),
-        r_reg_map: facts.r_reg_map.into_iter().map(|r| (r.0, r.1, )).collect(),
-        r_reg_used_for: facts.r_reg_used_for.into_iter().map(|r| (crate::code_u(words, r.0), r.1, r.2, )).collect(),
-        r_register_access: facts.r_register_access.into_iter().map(|r| (crate::code_u(words, r.0), r.1, r.2, )).collect(),
-        r_relative_address: facts.r_relative_address.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_u(words, r.1), crate::code_u(words, r.2), crate::code_u(words, r.3), crate::code_u(words, r.4), r.5, )).collect(),
-        r_relative_address_start: facts.r_relative_address_start.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_u(words, r.1), crate::code_u(words, r.2), crate::code_u(words, r.3), r.4, )).collect(),
-        r_relocation: facts.r_relocation.into_iter().map(|r| (crate::code_u(words, r.0), r.1, r.2, crate::code_n(words, r.3), crate::code_u(words, r.4), r.5, r.6, )).collect(),
-        r_relocation_adjustment_total: facts.r_relocation_adjustment_total.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_n(words, r.1), )).collect(),
-        r_simple_data_access_pattern: facts.r_simple_data_access_pattern.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_u(words, r.1), crate::code_u(words, r.2), crate::code_u(words, r.3), )).collect(),
-        r_stack_base_reg_move: facts.r_stack_base_reg_move.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_u(words, r.1), r.2, r.3, )).collect(),
-        r_stack_def_use_block_last_def: facts.r_stack_def_use_block_last_def.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_u(words, r.1), r.2, crate::code_n(words, r.3), )).collect(),
-        r_stack_def_use_def: facts.r_stack_def_use_def.into_iter().map(|r| (crate::code_u(words, r.0), r.1, crate::code_n(words, r.2), )).collect(),
-        r_stack_def_use_defined_in_block: facts.r_stack_def_use_defined_in_block.into_iter().map(|r| (crate::code_u(words, r.0), r.1, crate::code_n(words, r.2), )).collect(),
-        r_stack_def_use_live_var_def: facts.r_stack_def_use_live_var_def.into_iter().map(|r| (crate::code_u(words, r.0), r.1, crate::code_n(words, r.2), r.3, crate::code_n(words, r.4), crate::code_u(words, r.5), )).collect(),
-        r_stack_def_use_moves_limit: facts.r_stack_def_use_moves_limit.into_iter().map(|r| (crate::code_u(words, r.0), )).collect(),
-        r_stack_def_use_ref_in_block: facts.r_stack_def_use_ref_in_block.into_iter().map(|r| (crate::code_u(words, r.0), r.1, crate::code_n(words, r.2), )).collect(),
-        r_stack_def_use_used: facts.r_stack_def_use_used.into_iter().map(|r| (crate::code_u(words, r.0), r.1, crate::code_n(words, r.2), crate::code_u(words, r.3), )).collect(),
-        r_stack_def_use_used_in_block: facts.r_stack_def_use_used_in_block.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_u(words, r.1), r.2, crate::code_n(words, r.3), crate::code_u(words, r.4), )).collect(),
-        r_step_limit: facts.r_step_limit.into_iter().map(|r| (crate::code_u(words, r.0), )).collect(),
-        r_symbol: facts.r_symbol.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_u(words, r.1), r.2, r.3, r.4, crate::code_u(words, r.5), r.6, crate::code_u(words, r.7), r.8, )).collect(),
-        r_symbolic_expr_from_relocation: facts.r_symbolic_expr_from_relocation.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_u(words, r.1), r.2, crate::code_n(words, r.3), crate::code_u(words, r.4), )).collect(),
-        r_take_address: facts.r_take_address.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_u(words, r.1), )).collect(),
-        r_tls_descriptor: facts.r_tls_descriptor.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_u(words, r.1), )).collect(),
-        r_tls_index: facts.r_tls_index.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_u(words, r.1), )).collect(),
-        r_tls_segment: facts.r_tls_segment.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_u(words, r.1), crate::code_u(words, r.2), )).collect(),
-        r_track_register: facts.r_track_register.into_iter().map(|r| (r.0, )).collect(),
-        r_step_limit_small: facts.r_step_limit_small.into_iter().map(|r| (crate::code_u(words, r.0), )).collect(),
-        r_mem: facts.r_mem.into_iter().map(|r| (crate::code_u(words, r.0), crate::code_u(words, r.1), crate::code_u(words, r.2), crate::code_n(words, r.3), )).collect(),
+        r_adjusts_stack_in_block: ::fact_ingest::map(facts.r_adjusts_stack_in_block, |r| (crate::code_u(words, r.0), crate::code_u(words, r.1), r.2, crate::code_n(words, r.3), )),
+        r_after_end: ::fact_ingest::map(facts.r_after_end, |r| (crate::code_u(words, r.0), crate::code_u(words, r.1), )),
+        r_arch_call: ::fact_ingest::map(facts.r_arch_call, |r| (crate::code_u(words, r.0), crate::code_u(words, r.1), )),
+        r_arch_cmp_operation: ::fact_ingest::map(facts.r_arch_cmp_operation, |r| (r.0, )),
+        r_arch_cmp_zero_operation: ::fact_ingest::map(facts.r_arch_cmp_zero_operation, |r| (r.0, )),
+        r_arch_condition_flags_reg: ::fact_ingest::map(facts.r_arch_condition_flags_reg, |r| (r.0, )),
+        r_arch_conditional: ::fact_ingest::map(facts.r_arch_conditional, |r| (crate::code_u(words, r.0), r.1, )),
+        r_arch_extend_load: ::fact_ingest::map(facts.r_arch_extend_load, |r| (crate::code_u(words, r.0), crate::code_u(words, r.1), crate::code_u(words, r.2), )),
+        r_arch_extend_reg: ::fact_ingest::map(facts.r_arch_extend_reg, |r| (crate::code_u(words, r.0), r.1, crate::code_u(words, r.2), crate::code_u(words, r.3), )),
+        r_arch_jump: ::fact_ingest::map(facts.r_arch_jump, |r| (crate::code_u(words, r.0), )),
+        r_arch_memory_access: ::fact_ingest::map(facts.r_arch_memory_access, |r| (r.0, crate::code_u(words, r.1), crate::code_u(words, r.2), crate::code_u(words, r.3), r.4, r.5, r.6, crate::code_n(words, r.7), crate::code_n(words, r.8), )),
+        r_arch_move_reg_imm: ::fact_ingest::map(facts.r_arch_move_reg_imm, |r| (crate::code_u(words, r.0), r.1, crate::code_n(words, r.2), crate::code_u(words, r.3), )),
+        r_arch_move_reg_reg: ::fact_ingest::map(facts.r_arch_move_reg_reg, |r| (crate::code_u(words, r.0), r.1, r.2, )),
+        r_arch_pc_relative_addr: ::fact_ingest::map(facts.r_arch_pc_relative_addr, |r| (crate::code_u(words, r.0), r.1, crate::code_u(words, r.2), )),
+        r_arch_reg_arithmetic_operation: ::fact_ingest::map(facts.r_arch_reg_arithmetic_operation, |r| (crate::code_u(words, r.0), r.1, r.2, crate::code_n(words, r.3), crate::code_n(words, r.4), )),
+        r_arch_reg_reg_arithmetic_operation: ::fact_ingest::map(facts.r_arch_reg_reg_arithmetic_operation, |r| (crate::code_u(words, r.0), r.1, r.2, r.3, crate::code_n(words, r.4), crate::code_n(words, r.5), )),
+        r_arch_register_size_bytes: ::fact_ingest::map(facts.r_arch_register_size_bytes, |r| (r.0, crate::code_u(words, r.1), )),
+        r_arch_return_reg: ::fact_ingest::map(facts.r_arch_return_reg, |r| (r.0, )),
+        r_arch_stack_pointer: ::fact_ingest::map(facts.r_arch_stack_pointer, |r| (r.0, )),
+        r_arch_store_immediate: ::fact_ingest::map(facts.r_arch_store_immediate, |r| (crate::code_u(words, r.0), crate::code_u(words, r.1), crate::code_u(words, r.2), crate::code_n(words, r.3), r.4, r.5, crate::code_n(words, r.6), crate::code_n(words, r.7), )),
+        r_base_address: ::fact_ingest::map(facts.r_base_address, |r| (crate::code_u(words, r.0), )),
+        r_base_relative_operation: ::fact_ingest::map(facts.r_base_relative_operation, |r| (crate::code_u(words, r.0), crate::code_u(words, r.1), )),
+        r_binary_format: ::fact_ingest::map(facts.r_binary_format, |r| (r.0, )),
+        r_block: ::fact_ingest::map(facts.r_block, |r| (crate::code_u(words, r.0), )),
+        r_block_instruction_next: ::fact_ingest::map(facts.r_block_instruction_next, |r| (crate::code_u(words, r.0), crate::code_u(words, r.1), crate::code_u(words, r.2), )),
+        r_block_last_instruction: ::fact_ingest::map(facts.r_block_last_instruction, |r| (crate::code_u(words, r.0), crate::code_u(words, r.1), )),
+        r_call_tls_get_addr: ::fact_ingest::map(facts.r_call_tls_get_addr, |r| (crate::code_u(words, r.0), r.1, )),
+        r_cmp_immediate_to_reg: ::fact_ingest::map(facts.r_cmp_immediate_to_reg, |r| (crate::code_u(words, r.0), r.1, crate::code_u(words, r.2), crate::code_n(words, r.3), )),
+        r_cmp_reg_to_reg: ::fact_ingest::map(facts.r_cmp_reg_to_reg, |r| (crate::code_u(words, r.0), r.1, r.2, )),
+        r_code_in_block: ::fact_ingest::map(facts.r_code_in_block, |r| (crate::code_u(words, r.0), crate::code_u(words, r.1), )),
+        r_conditional_jump: ::fact_ingest::map(facts.r_conditional_jump, |r| (crate::code_u(words, r.0), )),
+        r_data_access: ::fact_ingest::map(facts.r_data_access, |r| (crate::code_u(words, r.0), crate::code_u(words, r.1), r.2, r.3, r.4, crate::code_n(words, r.5), crate::code_n(words, r.6), crate::code_u(words, r.7), )),
+        r_data_segment: ::fact_ingest::map(facts.r_data_segment, |r| (crate::code_u(words, r.0), crate::code_u(words, r.1), )),
+        r_defined_symbol: ::fact_ingest::map(facts.r_defined_symbol, |r| (crate::code_u(words, r.0), crate::code_u(words, r.1), r.2, r.3, r.4, crate::code_u(words, r.5), r.6, crate::code_u(words, r.7), r.8, )),
+        r_direct_call: ::fact_ingest::map(facts.r_direct_call, |r| (crate::code_u(words, r.0), crate::code_u(words, r.1), )),
+        r_direct_jump: ::fact_ingest::map(facts.r_direct_jump, |r| (crate::code_u(words, r.0), crate::code_u(words, r.1), )),
+        r_got_reference_pointer: ::fact_ingest::map(facts.r_got_reference_pointer, |r| (crate::code_u(words, r.0), )),
+        r_got_section: ::fact_ingest::map(facts.r_got_section, |r| (r.0, )),
+        r_instruction: ::fact_ingest::map(facts.r_instruction, |r| (crate::code_u(words, r.0), crate::code_u(words, r.1), r.2, r.3, crate::code_u(words, r.4), crate::code_u(words, r.5), crate::code_u(words, r.6), crate::code_u(words, r.7), crate::code_u(words, r.8), crate::code_u(words, r.9), )),
+        r_instruction_displacement_offset: ::fact_ingest::map(facts.r_instruction_displacement_offset, |r| (crate::code_u(words, r.0), crate::code_u(words, r.1), crate::code_u(words, r.2), crate::code_u(words, r.3), )),
+        r_instruction_get_dest_op: ::fact_ingest::map(facts.r_instruction_get_dest_op, |r| (crate::code_u(words, r.0), crate::code_u(words, r.1), crate::code_u(words, r.2), )),
+        r_instruction_get_op: ::fact_ingest::map(facts.r_instruction_get_op, |r| (crate::code_u(words, r.0), crate::code_u(words, r.1), crate::code_u(words, r.2), )),
+        r_instruction_get_src_op: ::fact_ingest::map(facts.r_instruction_get_src_op, |r| (crate::code_u(words, r.0), crate::code_u(words, r.1), crate::code_u(words, r.2), )),
+        r_instruction_has_relocation: ::fact_ingest::map(facts.r_instruction_has_relocation, |r| (crate::code_u(words, r.0), crate::code_u(words, r.1), )),
+        r_inter_procedural_edge: ::fact_ingest::map(facts.r_inter_procedural_edge, |r| (crate::code_u(words, r.0), crate::code_u(words, r.1), )),
+        r_is_padding: ::fact_ingest::map(facts.r_is_padding, |r| (crate::code_u(words, r.0), )),
+        r_is_xor_reset: ::fact_ingest::map(facts.r_is_xor_reset, |r| (crate::code_u(words, r.0), )),
+        r_limit_reg_op: ::fact_ingest::map(facts.r_limit_reg_op, |r| (crate::code_u(words, r.0), r.1, r.2, crate::code_n(words, r.3), )),
+        r_limit_type_map: ::fact_ingest::map(facts.r_limit_type_map, |r| (r.0, r.1, r.2, crate::code_n(words, r.3), crate::code_n(words, r.4), )),
+        r_loaded_section: ::fact_ingest::map(facts.r_loaded_section, |r| (crate::code_u(words, r.0), crate::code_u(words, r.1), r.2, )),
+        r_lsda_callsite_addresses: ::fact_ingest::map(facts.r_lsda_callsite_addresses, |r| (crate::code_u(words, r.0), crate::code_u(words, r.1), crate::code_u(words, r.2), )),
+        r_may_fallthrough: ::fact_ingest::map(facts.r_may_fallthrough, |r| (crate::code_u(words, r.0), crate::code_u(words, r.1), )),
+        r_next: ::fact_ingest::map(facts.r_next, |r| (crate::code_u(words, r.0), crate::code_u(words, r.1), )),
+        r_no_return_call_propagated: ::fact_ingest::map(facts.r_no_return_call_propagated, |r| (crate::code_u(words, r.0), )),
+        r_no_value_reg_limit: ::fact_ingest::map(facts.r_no_value_reg_limit, |r| (crate::code_u(words, r.0), )),
+        r_op_immediate: ::fact_ingest::map(facts.r_op_immediate, |r| (crate::code_u(words, r.0), crate::code_n(words, r.1), crate::code_u(words, r.2), )),
+        r_op_immediate_and_reg: ::fact_ingest::map(facts.r_op_immediate_and_reg, |r| (crate::code_u(words, r.0), r.1, r.2, crate::code_u(words, r.3), crate::code_n(words, r.4), )),
+        r_op_indirect: ::fact_ingest::map(facts.r_op_indirect, |r| (crate::code_u(words, r.0), r.1, r.2, r.3, crate::code_n(words, r.4), crate::code_n(words, r.5), crate::code_u(words, r.6), )),
+        r_op_indirect_mapped: ::fact_ingest::map(facts.r_op_indirect_mapped, |r| (crate::code_u(words, r.0), r.1, r.2, r.3, crate::code_n(words, r.4), crate::code_n(words, r.5), crate::code_u(words, r.6), )),
+        r_op_regdirect: ::fact_ingest::map(facts.r_op_regdirect, |r| (crate::code_u(words, r.0), r.1, )),
+        r_op_regdirect_contains_reg: ::fact_ingest::map(facts.r_op_regdirect_contains_reg, |r| (crate::code_u(words, r.0), r.1, )),
+        r_pc_relative_operand: ::fact_ingest::map(facts.r_pc_relative_operand, |r| (crate::code_u(words, r.0), crate::code_u(words, r.1), crate::code_u(words, r.2), )),
+        r_possible_rva_operand: ::fact_ingest::map(facts.r_possible_rva_operand, |r| (crate::code_u(words, r.0), crate::code_u(words, r.1), crate::code_u(words, r.2), )),
+        r_reg_call: ::fact_ingest::map(facts.r_reg_call, |r| (crate::code_u(words, r.0), r.1, )),
+        r_reg_def_use_block_last_def: ::fact_ingest::map(facts.r_reg_def_use_block_last_def, |r| (crate::code_u(words, r.0), crate::code_u(words, r.1), r.2, )),
+        r_reg_def_use_def: ::fact_ingest::map(facts.r_reg_def_use_def, |r| (crate::code_u(words, r.0), r.1, )),
+        r_reg_def_use_defined_in_block: ::fact_ingest::map(facts.r_reg_def_use_defined_in_block, |r| (crate::code_u(words, r.0), r.1, )),
+        r_reg_def_use_flow_def: ::fact_ingest::map(facts.r_reg_def_use_flow_def, |r| (crate::code_u(words, r.0), r.1, crate::code_u(words, r.2), crate::code_n(words, r.3), )),
+        r_reg_def_use_live_var_def: ::fact_ingest::map(facts.r_reg_def_use_live_var_def, |r| (crate::code_u(words, r.0), r.1, r.2, crate::code_u(words, r.3), )),
+        r_reg_def_use_ref_in_block: ::fact_ingest::map(facts.r_reg_def_use_ref_in_block, |r| (crate::code_u(words, r.0), r.1, )),
+        r_reg_def_use_return_block_end: ::fact_ingest::map(facts.r_reg_def_use_return_block_end, |r| (crate::code_u(words, r.0), crate::code_u(words, r.1), crate::code_u(words, r.2), crate::code_u(words, r.3), )),
+        r_reg_def_use_used: ::fact_ingest::map(facts.r_reg_def_use_used, |r| (crate::code_u(words, r.0), r.1, crate::code_u(words, r.2), )),
+        r_reg_def_use_used_in_block: ::fact_ingest::map(facts.r_reg_def_use_used_in_block, |r| (crate::code_u(words, r.0), crate::code_u(words, r.1), r.2, crate::code_u(words, r.3), )),
+        r_reg_jump: ::fact_ingest::map(facts.r_reg_jump, |r| (crate::code_u(words, r.0), r.1, )),
+        r_reg_map: ::fact_ingest::map(facts.r_reg_map, |r| (r.0, r.1, )),
+        r_reg_used_for: ::fact_ingest::map(facts.r_reg_used_for, |r| (crate::code_u(words, r.0), r.1, r.2, )),
+        r_register_access: ::fact_ingest::map(facts.r_register_access, |r| (crate::code_u(words, r.0), r.1, r.2, )),
+        r_relative_address: ::fact_ingest::map(facts.r_relative_address, |r| (crate::code_u(words, r.0), crate::code_u(words, r.1), crate::code_u(words, r.2), crate::code_u(words, r.3), crate::code_u(words, r.4), r.5, )),
+        r_relative_address_start: ::fact_ingest::map(facts.r_relative_address_start, |r| (crate::code_u(words, r.0), crate::code_u(words, r.1), crate::code_u(words, r.2), crate::code_u(words, r.3), r.4, )),
+        r_relocation: ::fact_ingest::map(facts.r_relocation, |r| (crate::code_u(words, r.0), r.1, r.2, crate::code_n(words, r.3), crate::code_u(words, r.4), r.5, r.6, )),
+        r_relocation_adjustment_total: ::fact_ingest::map(facts.r_relocation_adjustment_total, |r| (crate::code_u(words, r.0), crate::code_n(words, r.1), )),
+        r_simple_data_access_pattern: ::fact_ingest::map(facts.r_simple_data_access_pattern, |r| (crate::code_u(words, r.0), crate::code_u(words, r.1), crate::code_u(words, r.2), crate::code_u(words, r.3), )),
+        r_stack_base_reg_move: ::fact_ingest::map(facts.r_stack_base_reg_move, |r| (crate::code_u(words, r.0), crate::code_u(words, r.1), r.2, r.3, )),
+        r_stack_def_use_block_last_def: ::fact_ingest::map(facts.r_stack_def_use_block_last_def, |r| (crate::code_u(words, r.0), crate::code_u(words, r.1), r.2, crate::code_n(words, r.3), )),
+        r_stack_def_use_def: ::fact_ingest::map(facts.r_stack_def_use_def, |r| (crate::code_u(words, r.0), r.1, crate::code_n(words, r.2), )),
+        r_stack_def_use_defined_in_block: ::fact_ingest::map(facts.r_stack_def_use_defined_in_block, |r| (crate::code_u(words, r.0), r.1, crate::code_n(words, r.2), )),
+        r_stack_def_use_live_var_def: ::fact_ingest::map(facts.r_stack_def_use_live_var_def, |r| (crate::code_u(words, r.0), r.1, crate::code_n(words, r.2), r.3, crate::code_n(words, r.4), crate::code_u(words, r.5), )),
+        r_stack_def_use_moves_limit: ::fact_ingest::map(facts.r_stack_def_use_moves_limit, |r| (crate::code_u(words, r.0), )),
+        r_stack_def_use_ref_in_block: ::fact_ingest::map(facts.r_stack_def_use_ref_in_block, |r| (crate::code_u(words, r.0), r.1, crate::code_n(words, r.2), )),
+        r_stack_def_use_used: ::fact_ingest::map(facts.r_stack_def_use_used, |r| (crate::code_u(words, r.0), r.1, crate::code_n(words, r.2), crate::code_u(words, r.3), )),
+        r_stack_def_use_used_in_block: ::fact_ingest::map(facts.r_stack_def_use_used_in_block, |r| (crate::code_u(words, r.0), crate::code_u(words, r.1), r.2, crate::code_n(words, r.3), crate::code_u(words, r.4), )),
+        r_step_limit: ::fact_ingest::map(facts.r_step_limit, |r| (crate::code_u(words, r.0), )),
+        r_symbol: ::fact_ingest::map(facts.r_symbol, |r| (crate::code_u(words, r.0), crate::code_u(words, r.1), r.2, r.3, r.4, crate::code_u(words, r.5), r.6, crate::code_u(words, r.7), r.8, )),
+        r_symbolic_expr_from_relocation: ::fact_ingest::map(facts.r_symbolic_expr_from_relocation, |r| (crate::code_u(words, r.0), crate::code_u(words, r.1), r.2, crate::code_n(words, r.3), crate::code_u(words, r.4), )),
+        r_take_address: ::fact_ingest::map(facts.r_take_address, |r| (crate::code_u(words, r.0), crate::code_u(words, r.1), )),
+        r_tls_descriptor: ::fact_ingest::map(facts.r_tls_descriptor, |r| (crate::code_u(words, r.0), crate::code_u(words, r.1), )),
+        r_tls_index: ::fact_ingest::map(facts.r_tls_index, |r| (crate::code_u(words, r.0), crate::code_u(words, r.1), )),
+        r_tls_segment: ::fact_ingest::map(facts.r_tls_segment, |r| (crate::code_u(words, r.0), crate::code_u(words, r.1), crate::code_u(words, r.2), )),
+        r_track_register: ::fact_ingest::map(facts.r_track_register, |r| (r.0, )),
+        r_step_limit_small: ::fact_ingest::map(facts.r_step_limit_small, |r| (crate::code_u(words, r.0), )),
+        r_mem: ::fact_ingest::map(facts.r_mem, |r| (crate::code_u(words, r.0), crate::code_u(words, r.1), crate::code_u(words, r.2), crate::code_n(words, r.3), )),
     }
 }
 

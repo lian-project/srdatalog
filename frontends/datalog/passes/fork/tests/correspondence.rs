@@ -602,7 +602,7 @@ fn later_delta_reuses_var_points_to_probe_without_moving_partial_guards() {
     // This test fixes the admit-hole shape; in-plan holes are covered below.
     let mut seminaive: cq_lang_datalog_round::seminaive::Program =
         syn::parse_str(include_str!("fixtures/written_order.datalog")).unwrap();
-    seminaive.variants[4].known = Some(cq_lang_datalog_round::seminaive::Known::Admit);
+    seminaive.variants[4].difference = Some(cq_lang_datalog_round::seminaive::Difference::AtMerge);
     let source = schedule(&seminaive).unwrap();
     let target = compile(&source).unwrap();
     let context = &target.context;
@@ -1058,8 +1058,8 @@ fn authored_variant_orders_become_explicit_plan_advice_on_their_holes() {
         cq_datalog_seminaive::RulePlan {
             rule: syn::parse_quote!(Helper),
             delta: None,
-            smallest: Vec::new(),
-            known: None,
+            min_driven: Vec::new(),
+            difference: None,
             order: vec![
                 syn::parse_quote!(Super),
                 syn::parse_quote!(Component),
@@ -1069,8 +1069,8 @@ fn authored_variant_orders_become_explicit_plan_advice_on_their_holes() {
         cq_datalog_seminaive::RulePlan {
             rule: syn::parse_quote!(Step),
             delta: Some(syn::parse_quote!(Reach)),
-            smallest: Vec::new(),
-            known: None,
+            min_driven: Vec::new(),
+            difference: None,
             order: vec![syn::parse_quote!(Reach), syn::parse_quote!(Alloc@2)],
         },
     ];
@@ -1164,8 +1164,8 @@ fn step_advice_remaps_delta_occurrences_and_uses_cq_checkers() {
             syn::parse_quote!(R@1),
             syn::parse_quote!(E),
         ],
-        smallest: Vec::new(),
-        known: None,
+        min_driven: Vec::new(),
+        difference: None,
     };
     let specific = RulePlan {
         delta: Some(syn::parse_quote!(R@1)),
@@ -1231,7 +1231,7 @@ fn step_advice_remaps_delta_occurrences_and_uses_cq_checkers() {
 }
 
 #[test]
-fn smallest_rule_sites_preserve_recorded_pipeline_ordinals() {
+fn min_driven_rule_sites_preserve_recorded_pipeline_ordinals() {
     use cq_datalog_seminaive::{DriverPolicy, RulePlan};
     let source = syn::parse_quote! {
         struct Intersection;
@@ -1253,8 +1253,8 @@ fn smallest_rule_sites_preserve_recorded_pipeline_ordinals() {
             syn::parse_quote!(R(a, x)),
             syn::parse_quote!(S),
         ],
-        smallest: vec![vec![syn::parse_quote!(R), syn::parse_quote!(S)]],
-        known: None,
+        min_driven: vec![vec![syn::parse_quote!(R), syn::parse_quote!(S)]],
+        difference: None,
     };
     let seminaive =
         cq_datalog_seminaive::compile_with_advice(&strata, DriverPolicy::WrittenOrder, &[advice])
@@ -1268,10 +1268,10 @@ fn smallest_rule_sites_preserve_recorded_pipeline_ordinals() {
     let wrapper = &invocation.passes[after.lower + 1];
     assert_eq!(
         wrapper.path.segments.last().unwrap().ident,
-        "smallest_before"
+        "min_driven_before"
     );
     let arguments = wrapper.arguments.to_string();
-    assert!(arguments.contains("smallest"));
+    assert!(arguments.contains("min_driven"));
     assert!(
         arguments.contains(
             &before.pipeline.passes[before.lower + 1]
@@ -1283,7 +1283,7 @@ fn smallest_rule_sites_preserve_recorded_pipeline_ordinals() {
     let restored: Fork = syn::parse2(fork.to_token_stream()).unwrap();
     assert_eq!(restored, fork);
     let mut invalid = seminaive.clone();
-    invalid.variants[0].smallest = vec![vec![1, 1]];
+    invalid.variants[0].min_driven = vec![vec![1, 1]];
     assert!(cq_datalog_seminaive::check(&strata, &invalid).is_err());
 }
 
@@ -1427,8 +1427,8 @@ fn heapalloc_disconnected_authored_order_is_rejected_at_cq_boundary() {
             syn::parse_quote!(Component),
             syn::parse_quote!(Super),
         ],
-        smallest: Vec::new(),
-        known: None,
+        min_driven: Vec::new(),
+        difference: None,
     };
     let seminaive = cq_datalog_seminaive::compile_with_advice(
         &strata, DriverPolicy::WrittenOrder, &[advice],
