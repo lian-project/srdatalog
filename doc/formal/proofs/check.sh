@@ -27,7 +27,7 @@ prove() {
 prove routes Routes Diagonal.v PointerJumping.v Schedule.v Policy.v
 prove calculus Calculus Language.v Equations.v Interpretation.v Alternatives.v Strategy.v Translation.v \
     Logical.v Indexed.v SemiJoin.v Resources.v Iteration.v Positive.v FiniteClosure.v Propagation.v HornClosure.v \
-    Determinacy.v Elimination.v Unfolding.v Substitution.v ProjectionFold.v ProjectionRules.v ViewExtension.v \
+    Determinacy.v Elimination.v Unfolding.v Substitution.v ProjectionFold.v ProjectionRules.v ViewExtension.v Stratified.v SignedRules.v \
     Owned.v RecursivePlan.v ClosureExample.v ForkJoin.v Materialization.v ViewProjection.v \
     Partition.v Factorization.v MaterializationPlan.v Publication.v Layouts.v PhysicalExample.v \
     Pipeline.v Decision.v Realization.v Reschedule.v CompilerExample.v Symbolic.v Parameters.v Contracts.v \

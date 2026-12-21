@@ -1386,10 +1386,92 @@ the premise above (\code{ViewExtension.checked_program}). This union is
 least for the syntactic liveness condition, not for arbitrary database
 dependencies. For fixed templates and expanded contexts, deleting callers
 can only shrink the required set (\code{ViewExtension.fewer_callers}).
-The compiler chooses disjoint original intervals in increasing order,
-then computes liveness for the chosen family, not the entire posting
-list. The direct expansion check is independent of that enumeration.
-Opaque Rust terms and observable rounds are excluded.
+The compiler chooses disjoint sets of original read positions, contiguous
+by default, and computes liveness for the chosen family. A call replaces
+the first selected read; intervening reads remain in the context. If $B_i$
+is an original body and $C_i$ the rewritten one, the checker requires
+$\mathrm{expand}(C_i)\sim_{\mathrm{perm}} B_i$ under the recovered local
+renamings. Each occurrence is consumed once, including repeated reads.
+For any fixed valuation, permutation preserves satisfaction of all reads.
+Thus \code{ViewExtension.checked_permuted_program} establishes the same
+least-solution law with the original bodies supplied independently.
+The renaming witness is not part of the emitted query.
+\code{ViewExtension.Certificate.checked} checks equality of read counts
+on the union of the two finite supports, then checks that erasing the
+witness yields the supplied target rules, including their ordered arguments.
+Its conclusion interprets only those arguments at a private read.
+
+Both projection reuse and factorization admit the same composition law.
+For a map $f:A\to B$ of old facts into the next vocabulary, write
+$f^*p=p\circ f$. Require, for every interpretation $g$ of negative reads,
+\[
+  \mu p.\, R(f^*g,p) = f^*(\mu q.\, T(g,q)).
+\]
+For reuse $f$ is the identity; retained context may not add an arm to
+a certified producer. For a fresh definition $f=\mathrm{inl}$.
+These laws compose by substitution since $(h\circ f)^*=f^*h^*$
+(\code{Stratified.compose}). Only the endpoint systems need rank
+assignments to transport the result.
+For reuse followed by factorization, \code{Stratified.joint_certificate}
+checks the two multiset identities $P=K\uplus M$ and $Q=K\uplus J$
+on the reified positive clauses, where $P,Q$ are the original and
+intermediate programs, $K$ is retained, $M$ removed, and $J$ the emitted
+projection clauses. It groups $K$ by head predicate. Together
+with the removed clauses these must cover exactly each original producer
+equation. \code{Stratified.regroup} proves that changing the grouping
+preserves the intermediate operator pointwise. For the abstract image
+operator $F$ and the operator $G$ reading the emitted projection clauses,
+it suffices that $F(s)=G(s)$ for $s\subseteq\mu F$: then $\mu F$ is
+closed under $G$, hence $\mu G\subseteq\mu F$, and $\mu G$ is closed
+under $F$ (\code{Stratified.bounded_lfp}). A producer is derived, with
+no input facts. Each producer row in such an $s$ therefore has a
+witness in its original equation. The checked head widths give the
+read arity, and the witness valuation supplies a value for unused
+variables. \code{Stratified.redirects_spec} thus justifies keeping the
+actual projection clauses in the context of the second step.
+
+For unchanged rules with stratified negation let $R(g,p)$ interpret
+negative reads in $g$ and positive reads in $p$. For an output fact of
+rank $n$, require agreement of negative inputs below $n$ and inclusion of
+positive inputs through $n$ to imply inclusion of the result.
+Starting at $\varnothing$, stage $n$ copies the completed ranks below $n$
+and takes the least fixed point of $R$ at rank $n$ with negative reads
+frozen at that prefix. Higher ranks are empty. The resulting $s$ is the
+unique stable model $s=\mu p.\,R(s,p)$
+(\code{Stratified.evaluate_stable}, \code{stable_unique}). For any
+target solution $t$ obtained this way, freeze unchanged negative reads
+on both sides at $\pi_s t$. The positive certificate identifies the
+source reduct's least model with $\pi_s t$, so uniqueness gives the
+original result. This argument needs no correspondence between the two
+rank assignments. Both must satisfy the rank condition; only unchanged
+rules may use negative reads, and those cannot name private relations.
+For signed relational rules, \code{SignedRules.checked_program} discharges
+these premises. It compares the reified unchanged rules at each boundary.
+A fixed environment supplies values for closed expressions and predicates
+on the ordered argument lists of \code{where} constraints. A closed
+argument binds a fresh variable outside negation. This does not require
+decidable equality on the value domain or evaluating Rust in Rocq.
+With a common valuation for both polarities, each negative read negates
+the existence of a matching tuple, including wildcard positions.
+The checker requires $r(B)\leq r(H)$ for every positive read $B$ of
+head $H$, and $r(B)<r(H)$ for each negative read. Private predicates
+have separate target ranks; both calls and definitions are checked.
+Inputs are restricted to the declared EDB. Neither an input nor a rule
+in the unchanged context may add facts to a projection producer.
+
+For width $w$, let $S$ range over subsets of positions in eligible bodies
+with $2\leq |S|\leq w$. Ordered discovery charges one per $S$.
+Unordered discovery charges $\prod_R m_R(S)!$ where $m_R(S)$ counts
+occurrences of relation $R$. Sort by relation, permute within each block,
+and number variables by first occurrence, distinguishing anonymous
+positions. Two subsets agree up to renaming and permutation iff their
+sets of normalized sequences coincide: a witnessing bijection transports
+each block order, and any common sequence gives the inverse construction.
+Taking the least interned sequence identifier selects one alignment,
+not all automorphisms. The checker consumes the selected positions in
+helper order but places the call at their minimum.
+The budget limits discovery, not the semantic check or the number of caller
+sets. Opaque Rust terms and observable rounds are excluded.
 
 \subsection{Stratify: Source to Strata}
 Construct the deterministic dependency SCC order. Independently check both

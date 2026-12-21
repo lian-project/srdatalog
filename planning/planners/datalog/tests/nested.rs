@@ -298,13 +298,13 @@ Proof. vm_compute. reflexivity. Qed.
 fn encode_rules(
     program: &round::seminaive::source::Program,
 ) -> impl FnMut(&round::seminaive::source::Query) -> String {
-    use round::seminaive::source::{BodyItem, Query};
     let mut names = std::collections::BTreeMap::new();
-    let mut wildcard = 0;
-    let mut intern = move |name: String| {
+    let mut intern = move |name| {
         let next = names.len();
         *names.entry(name).or_insert(next)
     };
+    use round::seminaive::source::{BodyItem, Query};
+    let mut wildcard = 0;
     fn variable(e: &syn::Expr) -> &syn::Ident {
         match e {
             syn::Expr::Path(p) => p.path.get_ident().unwrap(),
@@ -734,6 +734,25 @@ fn projections_discover_and_replay_a_wide_repeated_head_lazily() {
     assert_eq!(untouched, impossible);
 }
 
+// Exercise the same serialized Source boundary as `cq-compile --emit source`.
+// The proof exporter gets neither a planner receipt nor a fixture witness.
+fn factor_pair(
+    name: &str,
+    original: &round::seminaive::source::Program,
+    result: &round::seminaive::source::Program,
+) {
+    if let Some(dir) = std::env::var_os("CQ_ROCQ_FACTOR_PAIRS") {
+        let dir = std::path::Path::new(&dir);
+        for (suffix, program) in [("before", original), ("after", result)] {
+            std::fs::write(
+                dir.join(format!("{name}.{suffix}")),
+                program.to_token_stream().to_string(),
+            )
+            .unwrap();
+        }
+    }
+}
+
 #[test]
 fn documented_dispatch_factors_the_three_virtual_outputs() {
     use cq_datalog_schedules::views::factor_bindings;
@@ -764,9 +783,6 @@ fn documented_dispatch_factors_the_three_virtual_outputs() {
             })
             .unwrap()
     };
-    let mut proof = String::from(
-        "From Stdlib Require Import List.\nFrom Calculus Require Import ProjectionFold ProjectionRules ViewExtension.\nImport ListNotations.\n",
-    );
     let key = "joins.VirtualDispatch_MultiHead_0@0..4";
     for (mask, width) in [(7usize, 4), (3, 4), (5, 3), (6, 2)] {
         let arms = (0..3)
@@ -799,11 +815,7 @@ fn documented_dispatch_factors_the_three_virtual_outputs() {
         let name = &helper.head.relation;
         assert_eq!(result.rules.len(), original.rules.len() + 1);
         assert_eq!(helper.head.args.len(), width);
-        proof.push_str(&format!("Module Choice{mask}.\n"));
-        let mut encode = encode_rules(&original);
-        let definition = encode(helper);
-        let mut calls = Vec::new();
-        let mut equalities = String::new();
+        let mut calls = 0;
         for (index, (old, new)) in original.rules.iter().zip(&result.rules).enumerate() {
             if old == new {
                 continue;
@@ -817,33 +829,190 @@ fn documented_dispatch_factors_the_three_virtual_outputs() {
             };
             assert_eq!(atom.relation, *name);
             assert_eq!(atom.args, helper.head.args);
-            let owner = original
-                .declarations
-                .iter()
-                .position(|d| d.name == old.head.relation)
-                .unwrap();
-            let clause = encode(old);
-            // All three DOOP arms use the same seven binders in the same order.
-            // Check each original body against the expansion, not just its head.
-            let call = format!("use {owner} [call 0 [0;1;2;3;4;5;6]] (head ({clause}))");
-            equalities.push_str(&format!("Example restored{index} : expand hs (parts ({call})) = body ({clause}). Proof. reflexivity. Qed.\n"));
-            calls.push(call);
+            calls += 1;
         }
-        assert_eq!(calls.len(), arms.len());
-        let uses = calls.join(";");
-        proof.push_str(&format!(
-            "Definition hs := [{definition}].
-Definition cs := [{uses}].
-{equalities}
-Theorem dispatch : ViewExtension.program_law hs cs.
-Proof. apply ViewExtension.checked_program. vm_compute. reflexivity. Qed.
-Example no_unused_column : classes_in (head (template hs 0)) (required hs cs 0) = true.
-Proof. vm_compute. reflexivity. Qed.
-End Choice{mask}.\n"
-        ));
+        assert_eq!(calls, arms.len());
+        factor_pair(&format!("Choice{mask}"), &original, &result);
     }
-    if let Some(path) = std::env::var_os("CQ_ROCQ_VIEW_EXTENSION") {
-        std::fs::write(path, proof).unwrap();
+}
+
+#[test]
+fn factor_interposed_reads_keep_the_skipped_join_key() {
+    use round::seminaive::source::{self, BodyItem};
+    let original: source::Program = syn::parse_quote! {
+        struct Interposed;
+        relation E(x:u32,k:u32) = (edges);
+        relation F(x:u32,k:u32) = (filters);
+        relation L(k:u32,z:u32) = (left);
+        relation R(k:u32,z:u32) = (right);
+        relation A(z:u32);
+        relation B(z:u32);
+        output A, B;
+        First: A(z) :- E(x,k), L(k,z), F(x,k);
+        Second: B(w) :- E(y,j), R(j,w), F(y,j);
+    };
+    let library = library().unwrap();
+    let result = library
+        .search::<_, source::Program, _>(
+            (),
+            "fn(s) { t <- views::factor[joins, subsets(2, 100)](s); return t; }",
+            || Ok(original.clone()),
+        )
+        .unwrap()
+        .replay(&Bindings::from([(
+            "joins.First@0+2".into(),
+            "materialize".into(),
+        )]))
+        .unwrap();
+    source::check_extension(&original, &result).unwrap();
+    assert_eq!(result.rules.len(), 3);
+    assert_eq!(&result.labels[..2], &original.labels);
+    let helper = &result.rules[2];
+    let name = &helper.head.relation;
+    let expected: source::Query = syn::parse_quote!(#name(k) :- E(x,k), F(x,k););
+    assert_eq!(helper, &expected);
+
+    // Keep the original relation IDs even when encoding a fresh call.
+    assert_eq!(
+        &result.declarations[..original.declarations.len()],
+        &original.declarations
+    );
+    for (old, new) in original.rules.iter().zip(&result.rules) {
+        assert_eq!(new.head, old.head);
+        assert_eq!(new.body.len(), 2);
+        assert_eq!(new.body[1], old.body[1]);
+        let (BodyItem::Positive { atom: first }, BodyItem::Positive { atom: call }) =
+            (&old.body[0], &new.body[0])
+        else {
+            panic!("expected a helper call in place of E");
+        };
+        assert_eq!(call.relation, *name);
+        assert_eq!(call.args.len(), 1);
+        assert_eq!(call.args[0], first.args[1]);
+    }
+    let both: source::Program = syn::parse_quote! {
+        struct Interleaved;
+        relation E(x:u32,k:u32) = (edges);
+        relation F(k:u32,y:u32) = (filters);
+        relation G(x:u32,k:u32) = (left);
+        relation H(k:u32,y:u32) = (right);
+        relation A(x:u32,y:u32);
+        relation B(x:u32,y:u32);
+        output A, B;
+        P: A(x,y) :- E(x,k), F(k,y), G(x,k), H(k,y);
+        Q: B(u,v) :- E(u,j), F(j,v), G(u,j), H(j,v);
+    };
+    let opts = syn::parse_quote!(joins, subsets(2, 12));
+    let pins = cq_datalog_schedules::views::factor_bindings(
+        &opts,
+        both.clone(),
+        Bindings::from([
+            ("joins.P@0+2".into(), "materialize".into()),
+            ("joins.P@1+3".into(), "materialize".into()),
+        ]),
+    )
+    .unwrap();
+    let factored = library
+        .search::<_, source::Program, _>(
+            (),
+            "fn(s) { t <- views::factor[joins, subsets(2, 12)](s); return t; }",
+            || Ok(both.clone()),
+        )
+        .unwrap()
+        .replay(&pins)
+        .unwrap();
+    cq_datalog_stratify::factor::check(&both, &factored).unwrap();
+    assert_eq!(factored.rules.len(), 4);
+
+    // Relation sorting alone cannot align the two uses of E. The first
+    // argument of the second caller comes from its last original read.
+    let reversed: source::Program = syn::parse_quote! {
+        struct Reversed;
+        relation E(x:u32,y:u32) = (edges);
+        relation G(y:u32) = (guard);
+        relation A(x:u32,z:u32);
+        relation B(x:u32,z:u32);
+        output A, B;
+        P: A(x,z) :- E(x,y), E(y,z), G(y);
+        Q: B(a,c) :- G(b), E(b,c), E(a,b);
+    };
+    let edits = Bindings::from([("joins.P@0..3".into(), "materialize".into())]);
+    let pins = |opts| cq_datalog_schedules::views::factor_bindings(&opts, reversed.clone(), edits.clone());
+    assert!(pins(syn::parse_quote!(joins, subsets(3, 12))).is_err());
+    // Per rule: E/E costs two orders, E/G costs one twice, E/E/G costs two.
+    assert!(pins(syn::parse_quote!(joins, unordered(3, 11))).is_err());
+    let exact = pins(syn::parse_quote!(joins, unordered(3, 12))).unwrap();
+    let reversed_result = library
+        .search::<_, source::Program, _>(
+            (),
+            "fn(s) { t <- views::factor[joins, unordered(3, 12)](s); return t; }",
+            || Ok(reversed.clone()),
+        )
+        .unwrap()
+        .replay(&exact)
+        .unwrap();
+    cq_datalog_stratify::factor::check(&reversed, &reversed_result).unwrap();
+    let helper = &reversed_result.rules[2].head.relation;
+    let expected: source::Query = syn::parse_quote!(B(a,c) :- #helper(a,c););
+    assert_eq!(reversed_result.rules[1], expected);
+    let mut wrong = reversed_result.clone();
+    wrong.rules[1] = syn::parse_quote!(B(a,c) :- #helper(c,a););
+    source::contract::check(&wrong).unwrap();
+    assert!(cq_datalog_stratify::factor::check(&reversed, &wrong).is_err());
+
+    factor_pair("Interposed", &original, &result);
+    factor_pair("Interleaved", &both, &factored);
+    factor_pair("Reversed", &reversed, &reversed_result);
+    factor_pair("Swapped", &reversed, &wrong);
+}
+
+#[test]
+fn factor_after_reuse_below_negation() {
+    use round::seminaive::source::{self, Program};
+    let original: Program = syn::parse_quote! {
+        struct SignedPaths;
+        relation Edge(x:i32,y:i32) = (edges);
+        relation Reach(x:i32,y:i32);
+        relation Path(x:i32,y:i32);
+        relation Extra(x:i32,y:i32);
+        relation Visible(x:i32,y:i32);
+        output Visible;
+        Seed: Reach(*x,*y) :- Edge(x,y);
+        Step: Reach(*x,*z) :- Reach(x,y), Edge(t,y), Edge(y,z);
+        Extend: Path(*x,*z) :- Edge(y,z), Edge(t,x), Reach(x,y);
+        More: Reach(*x,*z) :- Path(x,y), Edge(y,z);
+        Duplicate: Extra(*x,*z) :- Edge(y,z), Edge(t,x), Reach(x,y);
+        Back: Reach(*x,*y) :- Extra(x,y);
+        Visible(*x,*y) :- Reach(x,y), !Extra(x,y);
+    };
+    let library = library().unwrap();
+    let run = |graph, input: &Program, pins| {
+        library.search::<_, Program, _>((), graph, || Ok(input.clone()))
+            .unwrap().replay(&pins).unwrap()
+    };
+    let projection = ("reuse.Extra".into(), "Path(x,y)".into());
+    let join = ("joins.Step@0+2".into(), "materialize".into());
+    let middle = run("fn(s) { p <- views::projections[reuse, Path](s); return p; }",
+        &original, Bindings::from([projection.clone()]));
+    let target = run("fn(s) { p <- views::projections[reuse, Path](s);
+        t <- views::factor[joins, unordered(2, 9)](p); return t; }",
+        &original, Bindings::from([projection, join.clone()]));
+    let factor = |p: &Program| run("fn(s) { t <- views::factor[joins, unordered(2, 9)](s); return t; }",
+        p, Bindings::from([join.clone()]));
+    assert_eq!(factor(&middle), target);
+    factor_pair("Signed", &middle, &target);
+    // The second step remains independently valid. Only the joint check
+    // can detect that the intermediate projection reversed the edge.
+    let mut swapped = middle;
+    let i = swapped.rules.iter().position(|q| q.head.relation == "Extra").unwrap();
+    swapped.rules[i] = syn::parse_quote!(Extra(y,x) :- Path(x,y););
+    source::contract::check(&swapped).unwrap();
+    let wrong = factor(&swapped);
+    cq_datalog_stratify::factor::check(&swapped, &wrong).unwrap();
+    factor_pair("WrongProjection", &swapped, &wrong);
+    if let Some(dir) = std::env::var_os("CQ_ROCQ_FACTOR_PAIRS") {
+        std::fs::write(std::path::Path::new(&dir).join("Signed.original"),
+            original.to_token_stream().to_string()).unwrap();
     }
 }
 
@@ -1013,8 +1182,11 @@ fn emit_forest(
         write!(clauses, "| {k} => [{}] ", rules.join(";")).unwrap();
     }
     writeln!(proof, "Definition kept{case} (k : nat) : list clause := match k with {clauses}| _ => [] end.
+Definition order{case} (x : nat) := match x with {ranks}| _ => 0 end.
 Theorem forest{case} : program_law kept{case} edges{case}.
-Proof. apply (checked_program (fun x => match x with {ranks}| _ => 0 end) kept{case} edges{case}); vm_compute; reflexivity. Qed.").unwrap();
+Proof. apply (checked_program order{case}); vm_compute; reflexivity. Qed.
+Theorem contextual{case} : reuse_law kept{case} edges{case}.
+Proof. apply (reuse_certificate order{case}); vm_compute; reflexivity. Qed.").unwrap();
 }
 
 fn trio_receipt(a: &str, b: &str, c: &str) -> Bindings {
@@ -1034,7 +1206,7 @@ fn projections_discover_exactly_the_acyclic_reuse_forests() {
     let library = library().unwrap();
     let search = || all_projections(&library, &original);
     let mut expected = Vec::new();
-    let mut proof = String::from("From Stdlib Require Import List.\nFrom Calculus Require Import ProjectionRules.\nImport ListNotations.\n");
+    let mut proof = String::from("From Stdlib Require Import List.\nFrom Calculus Require Import ProjectionRules Stratified.\nImport ListNotations.\n");
     let certificate = std::env::var_os("CQ_ROCQ_PROJECTION_FOREST");
     for a in ["inline", B, C] {
         for b in ["inline", A, C] {

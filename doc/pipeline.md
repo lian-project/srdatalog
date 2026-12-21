@@ -1445,7 +1445,7 @@ fn(tokens) {
 }
 ```
 
-`views::factor` finds repeated contiguous sequences of at least two
+By default, `views::factor` finds repeated contiguous sequences of at least two
 positive reads in distinct rules, in written order up to variable renaming.
 A sequence can be inside a body or the whole body. It keeps the union
 of variables each caller uses in its head or outside the sequence. In
@@ -1473,14 +1473,14 @@ Search considers each disjoint subset spanning at least two rules with
 at least one live column. It generates labels incrementally, not a table
 of subsets. With $n$ disjoint live calls in distinct rules there are
 $2^n-n$ choices including `inline`. Pin sites or use `--max-plans`.
-Previously selected ranges exclude overlapping occurrences in later
+Previously selected reads exclude overlapping occurrences in later
 groups. Replay supplies only active keys. For a single operation, use
 `views::factor_bindings(&syn::parse_quote!(joins), source, edits)` to
 complete a few manual bindings with `inline` for all other reached sites.
 It rejects inactive edits. Recompute this map when changing a subset:
 leaving one caller inline can expose another join inside its body.
-Discovery does not permute joins or select multiple copies of one
-definition. Affected rules must be positive
+Default discovery preserves read order. No mode selects multiple copies of
+one definition. Affected rules must be positive
 variable patterns with direct variable heads, without captures or grouping.
 Run before specialization and hoisting. An observed program is left alone.
 
@@ -1492,6 +1492,115 @@ selected query. Its definition can be recursive through the original
 relations. The compiler recomputes strata and delta rules. Final sets
 are preserved; an additional round or a large intermediate can cost more
 than repeating the join. No factor is installed by default.
+
+#### Sharing noncontiguous reads
+
+Use `views::factor[joins, subsets(2, 7)]` in the program graph to consider
+pairs of reads even when other reads come between them. For example:
+
+```datalog
+struct InterposedPaths;
+relation Edge(x:i32,y:i32) = (edges);
+relation Reach(x:i32,y:i32);
+relation Path(x:i32,y:i32);
+output Reach;
+Seed: Reach(*x,*y) :- Edge(x,y);
+Step: Reach(*x,*z) :- Reach(x,y), Edge(t,y), Edge(y,z);
+Extend: Path(*x,*z) :- Reach(x,y), Edge(t,x), Edge(y,z);
+More: Reach(*x,*z) :- Path(x,y), Edge(y,z);
+```
+
+`--bind 'joins.Step@0+2=materialize'` replaces reads 0 and 2 in both
+`Step` and `Extend`. The helper returns `(x,y,z)`, not just `(x,z)`:
+`Step` still needs `y` to join with `Edge(t,y)`. The call takes the first
+selected position. Unselected reads keep their order. Two selections can
+interleave if they share no positions. Use `+` for a noncontiguous list
+in increasing order; contiguous reads still use `start..end`.
+
+`subsets(width, limit)` considers 2 through `width` reads in **source
+order**, not all join permutations. It counts every such subset in every
+eligible rule before indexing, even if it has no match. Here `Step` and
+`Extend` each contribute three pairs and `More` contributes one. A limit
+of 6 rejects this search, rather than pricing a truncated set. This bound
+is independent of `--max-plans`, which limits complete plans. Supply the
+same arguments to `factor_bindings` via `syn::parse_quote!(joins, subsets(2, 7))`.
+
+#### Sharing reads in different orders
+
+If `Extend` instead reads `Edge(y,z), Edge(t,x), Reach(x,y)`, use
+`views::factor[joins, unordered(2, 9)]` with the same `joins.Step@0+2`
+binding. The call replaces reads 0 and 2 in each rule, even though the
+two rules read those relations in opposite orders. Positions in a binding
+always refer to the source, not the order in the helper.
+
+`unordered(width, limit)` matches positive conjunctions up to variable
+renaming and atom permutation. It sorts by relation and tries every
+ordering **within** each repeated relation. A pair of `Edge` reads costs
+two orders; a `Reach`/`Edge` pair costs one. The two three-read rules
+therefore cost four each and `More` costs one. Exceeding the limit
+rejects the whole search. Equivalent orders give one site, not additional
+physical join plans. A symmetric self-join has one deterministic mapping;
+alternative projections arising from its symmetries are not enumerated.
+
+#### Checking a factored query with Rocq
+
+Save the original Source and the output of `cq-compile --emit source`
+for a graph that applies one `views::factor` rewrite. From the SRDatalog
+root, after building the proofs with `make -C doc/formal proofs`:
+
+```sh
+cargo run --quiet --locked -p cq-datalog-stratify --example factor_proof -- \
+    original.dl factored.dl > Factor.v
+coqc -Q doc/formal/proofs/routes Routes -Q doc/formal/proofs/calculus Calculus Factor.v
+```
+
+The exporter checks the pair without the graph or bindings. It can
+backtrack on repeated reads. It rejects unchanged inputs and unrelated
+rewrites. Only the second command checks the proof: `certified` compares
+the changed rules and private definitions under an arbitrary **positive**
+unchanged context, on the original predicates at the least fixed point.
+`certified_stratified` allows unchanged rules to use negation of lower
+strata. For example, a later rule can subtract `Path` from `Reach` even
+when their shared join becomes recursive. The theorem requires valid
+strata on each side; their numbering need not agree. The Rust checker
+checks stratifiability. Rocq does not verify that checker, the parser,
+the translation to numbered clauses, or execution time. Neither command
+is part of planning or execution.
+
+If `views::projections` runs first, also save its output before
+`views::factor`. Pass all three Source files in order:
+
+```sh
+cargo run --quiet --locked -p cq-datalog-stratify --example factor_proof -- \
+    original.dl reused.dl factored.dl > Joint.v
+coqc -Q doc/formal/proofs/routes Routes -Q doc/formal/proofs/calculus Calculus Joint.v
+```
+
+`certified_joint` compares the original and final predicates. It checks
+the emitted projection rules against the selected columns, compares
+their images with the removed rules and checks each producer's full
+definition, including rules that the next step factors. The final
+equations use the emitted rules themselves. A read with an extra
+wildcard fails the width check even if it selects the right columns.
+Only the new projection edges must be acyclic; the rules may
+be recursive. Producers must have no input facts, and the unchanged
+context may not define additional producer rules. Rocq checks that
+retained plus removed rules recover the original positive variable
+clauses, and retained plus projected rules recover the intermediate
+ones, counting duplicates. Rust still identifies the unchanged opaque
+context and encodes clauses. A successful export alone is not a proof.
+
+For either command, look for `certified_program` in the checked file.
+Unchanged rules can use positive or negated reads, wildcards, closed
+constants and pure `where` predicates. The proof holds for every fixed
+interpretation of the constants and predicates; it does not check the
+Rust code for purity. Rocq checks the unchanged rules, both dependency
+orders, and the restriction to declared inputs. A
+negative read must name a strictly earlier stratum. The result compares
+all original predicates for every input, without assuming valid strata.
+Opaque Rust expressions in unchanged rules leave only the conditional
+theorems above; the exporter reports this on stderr. In both cases the
+parser and conversion to numbered clauses remain trusted.
 
 ### Scheduling MiniLinq inside a rule
 

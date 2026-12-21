@@ -4,7 +4,7 @@ use super::Library;
 use cq_cost_model::record::{ExportError, Result};
 use cq_datalog_specialize::{Filter, Selection, Site, compile_selected, eligible, visit_filters};
 use cq_datalog_stratify::{
-    factor::{FactorDomain, Factors},
+    factor::{Discovery, FactorDomain, Factors},
     fold_projection::{ProjectionDomain, Projections},
 };
 use cq_lang_datalog_round::seminaive::source;
@@ -122,15 +122,54 @@ fn projections(
     )
 }
 
+/// A site prefix and optional `subsets(width, limit)` or `unordered(width, limit)`.
+pub struct FactorOptions {
+    prefix: syn::Ident,
+    discovery: Discovery,
+}
+
+impl syn::parse::Parse for FactorOptions {
+    fn parse(input: syn::parse::ParseStream<'_>) -> syn::Result<Self> {
+        let prefix = input.parse()?;
+        let discovery = if input.is_empty() {
+            Discovery::Intervals
+        } else {
+            input.parse::<syn::Token![,]>()?;
+            let mode: syn::Ident = input.parse()?;
+            if mode != "subsets" && mode != "unordered" {
+                return Err(syn::Error::new(
+                    mode.span(),
+                    "expected subsets(width, limit) or unordered(width, limit)",
+                ));
+            }
+            let bounds;
+            syn::parenthesized!(bounds in input);
+            let max_atoms = bounds.parse::<syn::LitInt>()?.base10_parse()?;
+            bounds.parse::<syn::Token![,]>()?;
+            let limit = bounds.parse::<syn::LitInt>()?.base10_parse()?;
+            if !bounds.is_empty() {
+                return Err(bounds.error("expected just width and limit"));
+            }
+            if mode == "unordered" {
+                Discovery::Unordered { max_atoms, limit }
+            } else {
+                Discovery::Subsets { max_atoms, limit }
+            }
+        };
+        Ok(Self { prefix, discovery })
+    }
+}
+
 /// Complete a partial manual selection for one factor operation. A choice
-/// can expose or hide later intervals, so follow the selected branch rather
+/// can expose or hide later joins, so follow the selected branch rather
 /// than editing the receipt of an all-inline (or all-shared) program.
 pub fn factor_bindings(
-    prefix: &syn::Ident,
+    options: &FactorOptions,
     source: source::Program,
     mut edits: Bindings,
 ) -> Result<Bindings> {
-    let mut space = Factors::discover(source)?;
+    let prefix = &options.prefix;
+    let mut space = Factors::discover_with(source, options.discovery)?;
     let mut bindings = Bindings::new();
     while let Some(site) = space.site() {
         let key = format!("{prefix}.{site}");
@@ -166,9 +205,16 @@ fn factor_search(prefix: Rc<str>, space: Factors) -> Search<'static, Factors, Ex
 pub fn library() -> Result<Library> {
     let mut lib = Library::default();
     lib.optimization("factor", |_, args| {
-        let prefix: Rc<str> = syn::parse2::<syn::Ident>(args)?.to_string().into();
+        let FactorOptions { prefix, discovery } = syn::parse2(args)?;
+        let prefix: Rc<str> = prefix.to_string().into();
         Ok(Optimization::nested(
-            move |_: &(), input| Ok((Rc::clone(&prefix), Factors::discover(input)?, ())),
+            move |_: &(), input| {
+                Ok((
+                    Rc::clone(&prefix),
+                    Factors::discover_with(input, discovery)?,
+                    (),
+                ))
+            },
             factor_search,
             |_, (), space| Ok((space.propose()?, space)),
             |_, (), space, output| {

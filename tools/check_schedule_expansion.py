@@ -496,6 +496,67 @@ def program_selection(work, outputs, compiler, backend):
     if select('pair-replay.rs', *replay) != selected or (work / 'pair-replay.rs').read_text() != partial:
         raise SystemExit('Caller selection did not replay exactly')
 
+    # The intervening read in Step needs y even though neither head returns it.
+    sparse_guide = (ROOT / 'doc/pipeline.md').read_text().split('#### Sharing noncontiguous reads\n', 1)[1]
+    interposed = sparse_guide.split('```datalog\n', 1)[1].split('\n```', 1)[0]
+    (work / 'paths.dl').write_text(interposed.replace('output Reach;', binding + '\noutput Reach;'))
+    sparse = ['--bind', 'joins.Step@0+2=materialize']
+    reject('program', *sparse)
+    operation = sparse_guide.split('`views::factor[', 1)[1].split('`', 1)[0]
+    sparse_graph = graph.replace('views::projections[reuse]', 'views::factor[' + operation)
+    (work / 'reuse.dl').write_text(sparse_graph.replace('subsets(2, 7)', 'subsets(2, 6)'))
+    if 'factor subset limit exceeded' not in reject('program', *sparse):
+        raise SystemExit('Incomplete subset discovery must not publish a plan')
+    (work / 'reuse.dl').write_text(sparse_graph)
+    reject('program', *materialize)
+    selected = select('interposed.rs', *sparse)
+    if dict(selected['bindings'])['joins.Step@0+2'] != 'materialize':
+        raise SystemExit('Lost selected noncontiguous reads')
+    saved.write_text(json.dumps(selected))
+    interposed_body = (work / 'interposed.rs').read_text()
+    if (select('interposed-replay.rs', *replay) != selected
+            or (work / 'interposed-replay.rs').read_text() != interposed_body):
+        raise SystemExit('Noncontiguous factor did not replay exactly')
+
+    unordered = sparse_guide.split('#### Sharing reads in different orders\n', 1)[1]
+    reverse = unordered.split('instead reads `', 1)[1].split('`', 1)[0]
+    operation = unordered.split('`views::factor[', 1)[1].split('`', 1)[0]
+    flipped = interposed.replace('Reach(x,y), Edge(t,x), Edge(y,z)', reverse)
+    if flipped == interposed:
+        raise SystemExit('Missing reversed caller')
+    (work / 'paths.dl').write_text(flipped.replace('output Reach;', binding + '\noutput Reach;'))
+    reject('program', *sparse)
+    unordered_graph = graph.replace('views::projections[reuse]', 'views::factor[' + operation)
+    (work / 'reuse.dl').write_text(unordered_graph.replace('unordered(2, 9)', 'unordered(2, 8)'))
+    if 'factor order limit exceeded' not in reject('program', *sparse):
+        raise SystemExit('Incomplete permutation discovery must not publish a plan')
+    (work / 'reuse.dl').write_text(unordered_graph)
+    selected = select('unordered.rs', *sparse)
+    saved.write_text(json.dumps(selected))
+    unordered_body = (work / 'unordered.rs').read_text()
+    if (select('unordered-replay.rs', *replay) != selected
+            or (work / 'unordered-replay.rs').read_text() != unordered_body):
+        raise SystemExit('Reversed caller did not replay exactly')
+
+    # Redirect Extra to Path before factoring the remaining two joins.
+    # Extra feeds back into Reach. A premature negative read admits extra rows.
+    signed = flipped.replace('output Reach;', 'relation Extra(x:i32,y:i32);\n'
+                             'relation Visible(x:i32,y:i32);\n' + binding + '\noutput Visible;')
+    signed += f'\nDuplicate: Extra(*x,*z) :- {reverse};\n'
+    signed += 'Back: Reach(*x,*y) :- Extra(x,y);\nVisible(*x,*y) :- Reach(x,y), !Extra(x,y);\n'
+    (work / 'paths.dl').write_text(signed)
+    composed = graph.replace('views::projections[reuse](src)',
+                             'views::projections[reuse, Path](src);\n'
+                             '    shared <- views::factor[' + operation + '(chosen)')
+    composed = composed.replace('stratify(chosen)', 'stratify(shared)')
+    (work / 'reuse.dl').write_text(composed)
+    selected = select('signed.rs', '--bind', 'reuse.Extra=Path(x,y)', *sparse)
+    signed_body = (work / 'signed.rs').read_text()
+    saved.write_text(json.dumps(selected))
+    if (select('signed-replay.rs', *replay) != selected
+            or (work / 'signed-replay.rs').read_text() != signed_body):
+        raise SystemExit('Factoring below negation did not replay exactly')
+
     source = work / 'paths.rs'
     source.write_text(f'''#![recursion_limit = "512"]
 fn main() {{
@@ -503,10 +564,19 @@ fn main() {{
     let mut rows: Vec<_> = cq_datalog::datalog! {{ {packet} }}.collect();
     let mut shared: Vec<_> = cq_datalog::datalog! {{ {shared} }}.collect();
     let mut partial: Vec<_> = cq_datalog::datalog! {{ {partial} }}.collect();
+    let mut interposed: Vec<_> = cq_datalog::datalog! {{ {interposed_body} }}.collect();
+    interposed.sort_unstable();
+    let mut unordered: Vec<_> = cq_datalog::datalog! {{ {unordered_body} }}.collect();
+    unordered.sort_unstable();
+    assert_eq!(unordered, interposed);
+    let mut visible: Vec<_> = cq_datalog::datalog! {{ {signed_body} }}.collect();
+    visible.sort_unstable();
+    assert_eq!(visible, [(0,1), (0,2), (0,3), (0,4), (1,2), (2,3), (3,4)]);
     rows.sort_unstable();
     shared.sort_unstable();
     partial.sort_unstable();
     assert_eq!(partial, rows);
+    assert_eq!(interposed, rows);
     assert_eq!(rows, {[(x, y) for x in range(4) for y in range(x + 1, 5)]});
     assert_eq!(shared, rows);
 }}
@@ -514,7 +584,7 @@ fn main() {{
     build = rustc(outputs, source, 'cq_datalog', 'mini_linq', 'cq_storage')
     subprocess.run([*build, '-o', work / 'paths'], cwd=ROOT, check=True)
     subprocess.run([work / 'paths'], cwd=work, check=True)
-    print('Projection, shared join and caller subset: joint search, exact program replay, ten CPU rows each.')
+    print('Projection and shared joins: exact replay, ten CPU rows each; seven after stratified negation.')
 
 
 def target_selection(work, outputs, compiler):

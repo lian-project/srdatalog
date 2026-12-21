@@ -29,9 +29,25 @@ projection-fold:
 	cargo test --quiet --locked -p cq-datalog --test fold_projection; \
 	CQ_ROCQ_PROJECTION_FOLD="$$dir/CompareFold.v" CQ_ROCQ_PROJECTION_FAMILY="$$dir/CompareFamily.v" \
 	    CQ_ROCQ_PROJECTION_FOREST="$$dir/CompareForest.v" CQ_ROCQ_CONTAINMENT="$$dir/CompareContainment.v" \
-	    CQ_ROCQ_VIEW_EXTENSION="$$dir/CompareExtension.v" \
-	    cargo test --quiet --locked -p cq-datalog-schedules --test nested -- documented_dispatch projections_discover; \
-	for name in Fold Family Forest Containment Extension; do \
+	    CQ_ROCQ_FACTOR_PAIRS="$$dir" \
+	    cargo test --quiet --locked -p cq-datalog-schedules --test nested -- documented_dispatch projections_discover factor_interposed factor_after_reuse; \
+	export_pair() { cargo run --quiet --locked -p cq-datalog-stratify --example factor_proof -- \
+	    "$$dir/$$1.before" "$$dir/$$1.after" > "$$dir/Compare$$1.v"; }; \
+	for name in Choice7 Choice3 Choice5 Choice6 Interposed Interleaved Reversed; do export_pair "$$name"; done; \
+	test -s "$$dir/Swapped.before" && test -s "$$dir/Swapped.after" || exit 1; \
+	if export_pair Swapped 2>"$$dir/rejection"; then echo 'accepted swapped call arguments'; exit 1; fi; \
+	grep -q 'did not reconstruct' "$$dir/rejection" || { cat "$$dir/rejection"; exit 1; }; \
+	for name in Signed WrongProjection; do \
+	    cargo run --quiet --locked -p cq-datalog-stratify --example factor_proof -- \
+	        "$$dir/Signed.original" "$$dir/$$name.before" "$$dir/$$name.after" > "$$dir/Compare$$name.v"; \
+	done; \
+	for name in Choice7 Choice3 Choice5 Choice6 Interposed Interleaved Reversed Signed; do \
+	    echo 'Check certified_program.' >> "$$dir/Compare$$name.v"; \
+	done; \
+	if $${COQC:-coqc} -Q proofs/routes Routes -Q proofs/calculus Calculus "$$dir/CompareWrongProjection.v" >"$$dir/rejection" 2>&1; then \
+	    echo 'accepted reversed intermediate projection'; exit 1; fi; \
+	grep -Eq 'Unable to unify "(true|false)" with "(false|true)"' "$$dir/rejection" || { cat "$$dir/rejection"; exit 1; }; \
+	for name in Fold Family Forest Containment Choice7 Choice3 Choice5 Choice6 Interposed Interleaved Reversed Signed; do \
 	    file="$$dir/Compare$$name.v"; \
 	    test -s "$$file"; \
 	    $${COQC:-coqc} -Q proofs/routes Routes -Q proofs/calculus Calculus "$$file"; \

@@ -314,14 +314,71 @@ case of introducing a relation. `union_requirements` characterizes the
 columns needed at all calls. `checked_program` lifts local reconstruction
 to preservation of the original least solution under a positive context.
 [The pass](../../frontends/datalog/passes/stratify/src/factor.rs) checks
-the caller variables against both sides of each interval and the head.
+the caller variables against the head and every read outside each selection,
+including skipped reads and other calls. `checked_permuted_program` pairs
+each consumer with an independently supplied body and requires a permutation
+of its expansion. `Certificate.checked` takes separate original and emitted
+rules. It checks read multiplicities, owners, result columns and the actual
+argument order after erasing hidden variables from the witness. The emitted
+semantics cannot inspect hidden variables. The [offline exporter](../../frontends/datalog/passes/stratify/examples/factor_proof.rs)
+takes the two serialized programs. Standalone reconstruction returns source
+positions in definition order only after matching the entire suffix.
+The exporter uses these positions for hidden names, not for arguments of
+emitted calls. `make projection-fold` runs this same command. It covers a
+key needed only by an intervening read and two interleaved calls sharing a
+key under different variable names, and a reversed three-read caller
+whose two uses of one relation must also be permuted.
+[Stratified](proofs/calculus/Stratified.v) proves that taking one least
+fixed point per stratum yields the unique stable model of the reduct.
+`reduct_map` compares least models at every frozen interpretation, with
+the same fact map for negative reads and answers. `compose` chains these
+comparisons. `reuse_certificate` uses the identity for a projection forest
+with positive reducts and no extra producer clauses. `factor_map` uses
+inclusion into the enlarged vocabulary. `transport` freezes negative reads
+at the projection of the **target** result. Each exported `certified_stratified`
+therefore allows different source and target strata. In that theorem the
+unchanged rules, positive reducts and stratification are parameters.
+[SignedRules](proofs/calculus/SignedRules.v) discharges those obligations
+for positive and negative reads, closed parameters and pure `where`
+predicates. The same host interpretation supplies each closed value
+and interprets each predicate on its ordered arguments, including in
+the four DOOP certificates. Rust interns the syntax; Rocq neither
+evaluates Rust nor checks purity. Its
+`checked_program` compares the unchanged clauses at each boundary,
+checks both rank assignments (including private definitions and calls),
+restricts input to declared EDB predicates and excludes extra producer
+arms. `certified_program` compares the resulting programs on all original
+facts without stratification hypotheses. It does not verify SCC discovery.
+`joint_certificate` groups the factor input by
+predicate, checks those equations together with the removed arms and
+proves the resulting intermediate operator equivalent to the factor
+input with the redirections retained. `make projection-fold` exports
+the three Source programs for a recursive example below negation. Rocq
+accepts the composition and rejects a reversed projection even when the
+factor step alone is valid. The schedule expansion test checks the seven
+surviving rows. `certified_joint` interprets the emitted single-read
+clauses, not abstract images, in the final equations. `checked_image`
+checks every producer head width, the column order and repeated output
+columns; repeated named input variables would filter rows and are
+rejected. `bounded_lfp` only needs agreement on subsets of the abstract
+least model. The original producer equations supply row witnesses there,
+including a valuation for extending wildcard matches. Producers must be
+derived, with no input facts. `partition_ok` checks both flat lists of
+positive variable clauses against the proposed partition, including
+duplicate clauses and their owner IDs. The parser, identification of
+opaque unchanged context and translation into numbered clauses remain
+trusted. Neither the partition nor abstract projections occur in the
+final program operator.
 `fewer_callers` proves monotonicity of the required columns under caller
-inclusion for fixed templates. The planner also checks the exact recovered
-intervals and grouping against the selection. The comparison reifies all
+inclusion for fixed templates. The planner validates the selected positions
+and grouping directly. Standalone validation without a receipt may backtrack
+over ambiguous self-joins. The comparison also reifies all
 three DOOP virtual dispatch callers and each of the three pairs, checks
 each expansion against the original body, proves the resulting instances
 and checks that every projected column is needed by a selected caller.
-This checks neither the Rust parser nor the enumeration of repeated subqueries.
+This checks neither the Rust parser nor enumeration or completeness of
+the Rust search. In particular the proof checks the resulting permutation,
+not the choice of a representative among symmetric matches.
 
 `make projection-fold` exports the actual DOOP producer clauses and removed
 rules with their original variable identities, not class numbers. It checks

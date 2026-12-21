@@ -1,4 +1,4 @@
-From Stdlib Require Import List Bool PeanoNat.
+From Stdlib Require Import List Bool PeanoNat Sorting.Permutation.
 From Calculus Require Import ProjectionFold ProjectionRules.
 From Calculus Require Substitution.
 Import ListNotations.
@@ -92,9 +92,9 @@ Definition names hs p := match p with
   end.
 
 Record site := at_call { helper : nat; actuals : list nat; outside : list nat }.
-(* Both sides of a selected interval contribute dependencies. Look through
-   other calls, not just their chosen projections: two adjacent calls must
-   not be able to hide the same join key from each other. *)
+(* Every other piece contributes dependencies. Look through other calls,
+   not just their chosen projections: two calls must not be able to hide
+   the same join key from each other. *)
 Fixpoint survey hs before ps := match ps with
   | [] => []
   | p :: rest =>
@@ -323,7 +323,8 @@ Section Program.
   Context {D : Type}.
   Local Notation Fact := (nat * list D)%type.
   Local Notation DB := (Fact -> Prop).
-  Variables (hs : list clause) (cs : list consumer) (input : DB) (keep : DB -> DB).
+  Variables (hs : list clause) (cs : list consumer) (originals : list (list read))
+    (input : DB) (keep : DB -> DB).
 
   Definition helpers s := views (lookup input s) hs.
   Definition source (s : DB) (fact : Fact) := keep s fact \/
@@ -348,6 +349,35 @@ Section Program.
     split; intros [R|[c [I [O B]]]]; try (left; exact R).
     - right. exists c. split; [exact I|]. split; [exact O|now apply (E c I)].
     - right. exists c. split; [exact I|]. split; [exact O|now apply (E c I)].
+  Qed.
+
+  (* Pair each consumer with its independently supplied, ungrouped body.
+     Forall2 ensures that combine drops no rules, even for repeated owners. *)
+  Definition original_source (s : DB) (fact : Fact) := keep s fact \/
+    exists c b, In (c,b) (combine cs originals) /\ owner c = fst fact /\
+    answer (lookup input s) (rule b (output c)) (snd fact).
+
+  Lemma permuted_inline : check hs cs = true ->
+      Forall2 (fun c b => Permutation (expand hs (parts c)) b) cs originals ->
+      forall s a, original_source s a <-> rewritten s (helpers s) a.
+  Proof.
+    intros C P s a. rewrite <- (checked_inline C s a). clear C.
+    assert (A : map fst (combine cs originals) = cs /\
+      forall c b, In (c,b) (combine cs originals) -> Permutation (expand hs (parts c)) b).
+    { induction P as [|d b ds bs E P [M F]].
+      - split; [reflexivity|intros c b []].
+      - split; [cbn; now rewrite M|].
+        intros c r [H|I]; [inversion H; subst; exact E|now apply F]. }
+    destruct A as [M F]. split.
+    - intros [R|[c [b [I [O [rho [B H]]]]]]]; [now left|].
+      right. exists c. split.
+      + rewrite <- M. apply in_map_iff. exists (c,b). now split.
+      + split; [exact O|]. exists rho. split; [|exact H].
+        apply (Permutation_Forall (Permutation_sym (F c b I))). exact B.
+    - intros [R|[c [I [O [rho [B H]]]]]]; [now left|].
+      rewrite <- M in I. apply in_map_iff in I as [[d b] [E I]]. cbn in E. subst c.
+      right. exists d, b. split; [exact I|]. split; [exact O|].
+      exists rho. split; [|exact H]. apply (Permutation_Forall (F d b I)). exact B.
   Qed.
 
   Lemma helpers_positive : positive helpers.
@@ -382,6 +412,183 @@ Proof.
   intros C D input keep M fact. symmetry.
   exact (least_extension (source hs cs input keep) _ _ (helpers_positive hs input)
     (rewritten_positive hs cs input keep M) (checked_inline hs cs input keep C) (inl fact)).
+Qed.
+
+Definition permuted_program_law hs cs originals := forall (D : Type) (input : nat * list D -> Prop)
+    (keep : (nat * list D -> Prop) -> nat * list D -> Prop),
+    positive keep -> forall fact,
+    lfp (original_source cs originals input keep) fact <->
+    lfp (extension (helpers hs input) (rewritten hs cs input keep)) (inl fact).
+
+Theorem checked_permuted_program hs cs originals : check hs cs = true ->
+    Forall2 (fun c b => Permutation (expand hs (parts c)) b) cs originals ->
+    permuted_program_law hs cs originals.
+Proof.
+  intros C P D input keep M fact. symmetry.
+  exact (least_extension (original_source cs originals input keep) _ _ (helpers_positive hs input)
+    (rewritten_positive hs cs input keep M) (permuted_inline hs cs originals input keep C P)
+    (inl fact)).
+Qed.
+
+(* The proof witness knows the hidden variables. The emitted query does
+   not. Interpret the latter independently, without access to the witness
+   or to the projection chosen by the generator. *)
+Module Certificate.
+  Inductive access := original_read (a : read) | private_read (i : nat) (args : list nat).
+  Record statement := emit { lhs : nat; rhs : list access; columns : list nat }.
+
+  Definition erase hs p := match p with
+    | atom a => original_read a
+    | call i xs => private_read i (map (arg xs) (head (template hs i)))
+    end.
+  Definition written hs c := emit (owner c) (map (erase hs) (parts c)) (output c).
+  Definition ungrouped cs bs := map (fun cb =>
+    (owner (fst cb), rule (snd cb) (output (fst cb)))) (combine cs bs).
+
+  Definition read_eq_dec (x y : read) : {x = y} + {x <> y}.
+  Proof. decide equality; [apply list_eq_dec; decide equality; apply Nat.eq_dec|apply Nat.eq_dec]. Defined.
+
+  (* Compare multiplicities, not just mutual inclusion. Checking the
+     finite union of the two supports suffices, including repeated reads. *)
+  Definition same_bag {A : Type} (dec : forall x y : A, {x = y} + {x <> y}) xs ys :=
+    forallb (fun a => count_occ dec xs a =? count_occ dec ys a) (xs ++ ys).
+  Lemma same_bag_spec {A : Type} (dec : forall x y : A, {x = y} + {x <> y}) xs ys :
+      same_bag dec xs ys = true <-> Permutation xs ys.
+  Proof.
+    unfold same_bag. rewrite forallb_forall, (Permutation_count_occ dec).
+    split.
+    - intros H a. destruct (in_dec dec a (xs ++ ys)) as [I|N].
+      + now apply Nat.eqb_eq, H.
+      + rewrite in_app_iff in N. rewrite (proj1 (count_occ_not_In dec xs a)) by tauto.
+        symmetry. apply count_occ_not_In. tauto.
+    - intros H a _. apply Nat.eqb_eq, H.
+  Qed.
+
+  Fixpoint matches hs cs bs := match cs, bs with
+    | [], [] => true
+    | c :: cs', b :: bs' => same_bag read_eq_dec (expand hs (parts c)) b && matches hs cs' bs'
+    | _, _ => false
+    end.
+  Lemma matches_spec hs cs bs : matches hs cs bs = true <->
+      Forall2 (fun c b => Permutation (expand hs (parts c)) b) cs bs.
+  Proof.
+    revert bs. induction cs; intros [|b bs]; cbn [matches];
+      try (split; [discriminate|intro F; inversion F]).
+    - split; constructor.
+    - rewrite andb_true_iff, same_bag_spec, IHcs.
+      split; [intros [P Q]; now constructor|intros F; inversion F; auto].
+  Qed.
+
+  Section Semantics.
+    Context {D : Type}.
+    Local Notation DB := (nat * list D -> Prop).
+    Variables (input : DB) (keep : DB -> DB).
+    Definition source_rules (src : list (nat * clause)) (s : DB) (a : nat * list D) :=
+      keep s a \/ exists r, In r src /\ fst r = fst a /\ answer (lookup input s) (snd r) (snd a).
+    Definition reads (s h : DB) (rho : nat -> D) p := match p with
+      | original_read a => hit (lookup input s) rho a
+      | private_read i args => h (i, map rho args)
+      end.
+    Definition target_rules (dst : list statement) (s h : DB) (a : nat * list D) :=
+      keep s a \/ exists r, In r dst /\ lhs r = fst a /\ exists rho,
+        Forall (reads s h rho) (rhs r) /\ map rho (columns r) = snd a.
+
+    Lemma before cs bs s a :
+        source_rules (ungrouped cs bs) s a <-> original_source cs bs input keep s a.
+    Proof.
+      unfold source_rules, original_source, ungrouped.
+      split.
+      - intros [K|[r [I B]]]; [now left|right].
+        apply in_map_iff in I as [[c b] [<- I]]. now exists c, b.
+      - intros [K|[c [b [I B]]]]; [now left|right].
+        exists (owner c, rule b (output c)).
+        split; [apply in_map_iff; now exists (c,b)|exact B].
+    Qed.
+
+    Lemma after hs cs s h a :
+        target_rules (map (written hs) cs) s h a <-> rewritten hs cs input keep s h a.
+    Proof.
+      assert (E : forall rho p, reads s h rho (erase hs p) = read_piece hs (lookup input s) h rho p)
+        by (intros rho []; reflexivity).
+      unfold target_rules, rewritten.
+      split; intros [K|[r [I [O [rho [B R]]]]]]; try (now left); right.
+      - apply in_map_iff in I as [c [<- I]]. exists c. split; [exact I|].
+        split; [exact O|]. exists rho. split; [|exact R].
+        cbn [written rhs] in B. rewrite Forall_map, Forall_forall in B.
+        rewrite Forall_forall. intros x X. rewrite <- E. now apply B.
+      - exists (written hs r). split; [now apply in_map|]. split; [exact O|].
+        exists rho. split; [|exact R]. cbn [written rhs]. rewrite Forall_map, Forall_forall.
+        rewrite Forall_forall in B. intros x X. rewrite E. now apply B.
+    Qed.
+  End Semantics.
+
+  Definition law hs src dst := forall (D : Type) (input : nat * list D -> Prop)
+      (keep : (nat * list D -> Prop) -> nat * list D -> Prop),
+      positive keep -> forall a,
+      lfp (source_rules input keep src) a <->
+      lfp (extension (helpers hs input) (target_rules input keep dst)) (inl a).
+
+  Definition source_eq_dec (x y : nat * clause) : {x = y} + {x <> y}.
+  Proof.
+    decide equality; [|apply Nat.eq_dec]. decide equality;
+      apply list_eq_dec; [apply Nat.eq_dec|apply read_eq_dec].
+  Defined.
+  Definition access_eq_dec (x y : access) : {x = y} + {x <> y}.
+  Proof.
+    decide equality; [apply read_eq_dec|apply list_eq_dec, Nat.eq_dec|apply Nat.eq_dec].
+  Defined.
+  Definition statement_eq_dec (x y : statement) : {x = y} + {x <> y}.
+  Proof.
+    decide equality; [apply list_eq_dec, Nat.eq_dec|apply list_eq_dec, access_eq_dec|apply Nat.eq_dec].
+  Defined.
+
+  Definition certify hs cs src dst :=
+    let bs := map (fun p => body (snd p)) src in
+    check hs cs && matches hs cs bs &&
+    (if list_eq_dec source_eq_dec (ungrouped cs bs) src then true else false) &&
+    (if list_eq_dec statement_eq_dec (map (written hs) cs) dst then true else false).
+
+  Theorem checked hs cs src dst : certify hs cs src dst = true -> law hs src dst.
+  Proof.
+    unfold certify. remember (map (fun p => body (snd p)) src) as bs. clear Heqbs.
+    rewrite !andb_true_iff. intros [[[C P] S] T].
+    destruct (list_eq_dec source_eq_dec (ungrouped cs bs) src) as [<-|]; [|discriminate].
+    destruct (list_eq_dec statement_eq_dec (map (written hs) cs) dst) as [<-|]; [|discriminate].
+    clear S T. intros D input keep M a. apply matches_spec in P. symmetry.
+    refine (least_extension (source_rules input keep (ungrouped cs bs))
+      (helpers hs input) (target_rules input keep (map (written hs) cs))
+      (helpers_positive hs input) _ _ (inl a)).
+    - intros s t h k S H x X. apply after. apply after in X.
+      exact (rewritten_positive hs cs input keep M s t h k S H x X).
+    - intros s x. rewrite before, after. now apply permuted_inline.
+  Qed.
+
+  (* Liveness and expansion are identical for both targets. Only the
+     comparison with the emitted arguments detects the swapped columns. *)
+  Example swapped_arguments :
+    let p := rule [(0,[Some 0; Some 1]); (1,[Some 1; Some 2])] [0;2] in
+    let cs := [use 2 [call 0 [0;1;2]] [0;2]] in
+    let dst := fun args => [emit 2 [private_read 0 args] [0;2]] in
+    certify [p] cs [(2,p)] (dst [0;2]) = true /\
+    certify [p] cs [(2,p)] (dst [2;0]) = false.
+  Proof. split; reflexivity. Qed.
+
+  Example repeated_read :
+    let a := (0,[Some 1]) in let b := (1,[Some 0]) in
+    same_bag read_eq_dec [a;a;b] [b;a;a] = true /\ same_bag read_eq_dec [a;a;b] [a;b;b] = false.
+  Proof. split; reflexivity. Qed.
+End Certificate.
+
+(* The first and third reads share a private key. Expanding their call
+   puts the third read before the second, which still needs column 2. *)
+Example noncontiguous_projection :
+  let hs := [rule [(0,[Some 0; Some 1]); (2,[Some 1; Some 2])] [0;2]] in
+  let cs := [use 3 [call 0 [0;1;2]; atom (1,[Some 2])] [0]] in
+  let originals := [[(0,[Some 0; Some 1]); (1,[Some 2]); (2,[Some 1; Some 2])]] in
+  permuted_program_law hs cs originals.
+Proof.
+  cbn zeta. apply checked_permuted_program; [reflexivity|].
+  constructor; [cbn; apply perm_skip, perm_swap|constructor].
 Qed.
 
 (* Two local namings of a three-variable join. One site needs its first
@@ -421,5 +628,13 @@ Print Assumptions scoped_projection.
 Print Assumptions checked_body.
 Print Assumptions checked_inline.
 Print Assumptions checked_program.
+Print Assumptions permuted_inline.
+Print Assumptions checked_permuted_program.
+Print Assumptions Certificate.same_bag_spec.
+Print Assumptions Certificate.matches_spec.
+Print Assumptions Certificate.checked.
+Print Assumptions Certificate.swapped_arguments.
+Print Assumptions Certificate.repeated_read.
+Print Assumptions noncontiguous_projection.
 Print Assumptions shared_projection.
 Print Assumptions lost_join.
