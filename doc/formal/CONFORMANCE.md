@@ -510,6 +510,15 @@ a separate table per projection. Only equal nonzero full keys hit. A short
 witness or output lease cannot update the table, and a successful projection
 is retained across sibling retries. The proof models the order of these
 events, not CUDA atomic semantics, allocation or the generated Rust.
+`compact_refines` derives the history premise from a direct-mapped table
+with arbitrary slot collisions and uncacheable keys. `short_attempt` leaves
+the table untouched. `committed_attempt` permits distinct permutations
+of the deciding atomic events and output reservations, bounds the live
+prefix, and gives both fresh membership and the next table invariant.
+`epoch_admission` requires group equivalence only on absent keys, so a
+cached projection can compose with ordinary branches and projected unions.
+The event model assumes a per-slot order consistent with the returned full
+keys and successful outputs retained through publication.
 
 The [GPU binder](../../backends/gpu/datalog/src/bindings.rs) decodes
 one evaluation per terminal, checks the required projected unions and

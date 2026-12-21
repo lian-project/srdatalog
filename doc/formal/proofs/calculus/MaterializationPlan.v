@@ -1,4 +1,4 @@
-From Stdlib Require Import List Sorting.Permutation.
+From Stdlib Require Import List Sorting.Permutation Arith.PeanoNat.
 From Calculus Require Import Partition Factorization.
 Import ListNotations.
 Unset Implicit Arguments.
@@ -82,26 +82,31 @@ Section Epoch.
     rewrite flatten. now apply per_input.
   Qed.
 
-  (* Mix independent holes, shared traversals and set-only unions.
-     A projected union owes only this weaker local premise. *)
-  Hypothesis local_support : forall g, In g groups -> forall o,
+  (* At admission only fresh membership is observable. A persistent
+     projector may have no candidate at all for an already known key. *)
+  Variable known : Facts O.
+  Hypothesis local_support : forall g, In g groups -> forall o, known o = false ->
     In o (execute g) <-> In o (flat_map ordinary g).
 
-  Theorem epoch_support o :
-      In o (flat_map execute groups) <-> In o (flat_map ordinary holes).
+  Theorem epoch_support o : known o = false ->
+    In o (flat_map execute groups) <-> In o (flat_map ordinary holes).
   Proof.
-    pose proof (distribute ordinary holes groups cover) as D.
+    intro N. pose proof (distribute ordinary holes groups cover) as D.
     transitivity (In o (flat_map ordinary (concat groups))).
-    - rewrite flatten. apply substitute; [intro; reflexivity|exact local_support].
+    - rewrite flatten, !in_flat_map. split; intros [g [I V]]; exists g;
+        split; [exact I|now apply (local_support g I o N)|exact I|now apply (local_support g I o N)].
     - split; apply Permutation_in; [exact D|now symmetry].
   Qed.
 
-  Theorem epoch_admission (dec : forall x y : O, {x = y} + {x <> y}) known old candidates :
+  Theorem epoch_admission (dec : forall x y : O, {x = y} + {x <> y}) old candidates :
       equiv known old -> support (flat_map ordinary holes) candidates ->
       batch (admit dec known (flat_map execute groups)) (minus candidates old) /\
       apart old (minus candidates old).
   Proof.
-    intros E S. apply admission; [exact E|]. intro o. rewrite epoch_support. exact (S o).
+    intros E S. destruct (admission dec known old _ candidates E S) as [[_ M] D].
+    split; [split; [apply NoDup_filter, NoDup_nodup|]|exact D].
+    intro o. rewrite <- M. unfold admit. rewrite !filter_In, !nodup_In.
+    destruct (known o) eqn:N; cbn; [intuition discriminate|now rewrite (epoch_support o N)].
   Qed.
 End Epoch.
 
@@ -142,6 +147,104 @@ Section CachedProjection.
   Qed.
 End CachedProjection.
 
+(* One deciding atomic event per input: a successful load, or the
+   exchange after a load miss. Exchanging an equal key leaves the cell
+   unchanged. The events are ordered per slot; reservation order may be
+   different. No injectivity, collision bound or replacement fairness. *)
+Section DirectMapped.
+  Context {A Slot : Type}
+          (eq_key : forall a b : A, {a = b} + {a <> b})
+          (eq_slot : forall a b : Slot, {a = b} + {a <> b})
+          (index : A -> Slot) (cacheable : A -> bool).
+  Definition table := Slot -> option A.
+  Definition resident (t : table) (x : A) := exists i, t i = Some x.
+  Definition matches_key (t : table) (x : A) :=
+    if cacheable x then
+      match t (index x) with Some y => if eq_key x y then true else false | None => false end
+    else false.
+  Definition install (t : table) (x : A) : table :=
+    if cacheable x then fun i => if eq_slot i (index x) then Some x else t i
+    else t.
+
+  Lemma exact_hit t x : matches_key t x = true -> resident t x.
+  Proof.
+    unfold matches_key. destruct (cacheable x); [|discriminate].
+    destruct (t (index x)) as [y|] eqn:E; [|discriminate].
+    destruct (eq_key x y) as [->|]; [now exists (index y)|discriminate].
+  Qed.
+
+  Lemma replace_slot t x y : resident (install t x) y -> x = y \/ resident t y.
+  Proof.
+    intros [i H]. unfold install in H. destruct (cacheable x).
+    - destruct (eq_slot i (index x)); [left; now injection H|right; now exists i].
+    - right; now exists i.
+  Qed.
+
+  Fixpoint compact (t : table) (xs : list A) : table * list A :=
+    match xs with
+    | [] => (t, [])
+    | x :: rest =>
+        if matches_key t x then compact t rest
+        else let '(u, ys) := compact (install t x) rest in (u, x :: ys)
+    end.
+
+  Theorem compact_refines xs t history u ys :
+      (forall x, resident t x -> In x history) ->
+      compact t xs = (u, ys) ->
+      project history xs ys /\ length ys <= length xs /\
+      (forall x, resident u x -> In x history \/ In x ys).
+  Proof.
+    revert t history u ys. induction xs as [|x xs IH]; intros t h u ys H C.
+    - cbn in C. inversion C; subst. split; [constructor|]. cbn. auto.
+    - cbn in C. destruct (matches_key t x) eqn:E.
+      + destruct (IH t h u ys H C) as [P [L S]].
+        split; [apply hit; [apply H; now apply exact_hit|exact P]|].
+        split; [now apply le_S|exact S].
+      + destruct (compact (install t x) xs) as [v zs] eqn:F. inversion C; subst.
+        assert (K : forall y, resident (install t x) y -> In y (x :: h)).
+        { intros y R. apply replace_slot in R. cbn. intuition. }
+        destruct (IH _ _ _ _ K F) as [P [L S]].
+        split; [now apply emit|]. split; [now apply le_n_S|].
+        intros y R. specialize (S y R). cbn in *. tauto.
+  Qed.
+
+  (* Short attempts reject before any exchange. On success the table
+     is safe for any next snapshot containing the old and emitted keys. *)
+  Definition attempt (capacity : nat) (t : table) (xs : list A) :=
+    if Nat.leb (length xs) capacity then
+      let '(u, ys) := compact t xs in (u, Some ys)
+    else (t, None).
+
+  Theorem short_attempt capacity t xs :
+      capacity < length xs -> attempt capacity t xs = (t, None).
+  Proof.
+    intro H. unfold attempt. now rewrite (proj2 (Nat.leb_gt _ _) H).
+  Qed.
+
+  Theorem committed_attempt (known : Facts A) capacity t history input events u ys output :
+      (forall x, resident t x -> In x history) ->
+      (forall x, In x history -> known x = true) ->
+      Permutation input events -> attempt capacity t events = (u, Some ys) ->
+      Permutation ys output ->
+      length output <= capacity /\
+      (forall x, known x = false -> (In x output <-> In x input)) /\
+      (forall x, resident u x -> known x = true \/ In x output).
+  Proof.
+    intros H K I C O. unfold attempt in C.
+    destruct (Nat.leb (length events) capacity) eqn:B; [|discriminate].
+    apply Nat.leb_le in B. destruct (compact t events) as [v zs] eqn:F.
+    inversion C; subst. destruct (compact_refines _ _ _ _ _ H F) as [P [L S]].
+    split; [rewrite <- (Permutation_length O); exact (Nat.le_trans _ _ _ L B)|].
+    split.
+    - intros x N. pose proof (projection_history _ _ _ P x) as Q.
+      assert (~ In x history) by (intro M; rewrite (K x M) in N; discriminate).
+      split; intro M.
+      + apply (Permutation_in x (Permutation_sym I)). apply (Permutation_in x (Permutation_sym O)) in M. tauto.
+      + apply (Permutation_in x O). apply (Permutation_in x I) in M. tauto.
+    - intros x R. destruct (S x R) as [M|M]; [left; now apply K|right; exact (Permutation_in x O M)].
+  Qed.
+End DirectMapped.
+
 (* Reusing a prefix from before a publication can lose even membership.
    Keeping the value but changing its owner is also observable. *)
 Example stale_prefix : ~ In true (flat_map (fun x : bool => [x]) []) /\
@@ -160,5 +263,8 @@ Print Assumptions epoch_support.
 Print Assumptions epoch_admission.
 Print Assumptions projection_history.
 Print Assumptions cached_admission.
+Print Assumptions compact_refines.
+Print Assumptions short_attempt.
+Print Assumptions committed_attempt.
 Print Assumptions stale_prefix.
 Print Assumptions wrong_owner.
