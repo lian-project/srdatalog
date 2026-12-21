@@ -1838,7 +1838,7 @@ fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<
             if __cq_gpu_trace_memory { #(#census)* }
             ::gpu_relational_runtime::phases::mark(&__cq_gpu_pool, "fixpoint")?;
             ::gpu_relational_runtime::trace_work("fixpoint");
-            let mut __cq_gpu_output = ::gpu_relational_runtime::OutputStaging::new(&__cq_gpu_pool);
+            let mut __cq_gpu_output = ::gpu_datalog_runtime::output::staging(&__cq_gpu_pool);
             let __cq_gpu_result = #result;
             ::std::mem::drop(__cq_gpu_output);
             ::gpu_relational_runtime::phases::mark(&__cq_gpu_pool, "output")?;
