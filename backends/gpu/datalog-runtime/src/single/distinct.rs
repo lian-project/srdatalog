@@ -1,34 +1,78 @@
 use gpu_relational_runtime::{
-    Buffer, CandidateBatch, RadixDirectoryRun, RadixDirectoryRunParams, Result, Word,
+    Buffer, CandidateArena, CandidateBatch, Packing, Pool, RadixDirectoryRun, RadixDirectoryRunParams, Result, SortedBatch, Word,
 };
 use std::{
     fs::File,
     io::{BufWriter, Write},
     mem::size_of,
-    ops::Range,
     path::PathBuf,
-    time::{Duration, Instant},
+    sync::Arc,
+    time::Instant,
 };
 
-/// Sort just this writer's validated bag, without subtracting siblings or committed rows.
-pub(super) fn measure<W: Word>(
-    hole: usize,
-    round: usize,
-    batch: &CandidateBatch,
-    range: Range<usize>,
-    cursor_time: Duration,
-) -> Result<()> {
-    let packing = batch.packing();
+pub(super) struct Measurement<W> {
+    rows: usize,
+    distinct: usize,
+    seconds: f64,
+    export: Option<(PathBuf, Vec<W>)>,
+}
+
+pub(super) fn batch<W: Word>(batch: &CandidateBatch) -> Result<Measurement<W>> {
+    measure(batch.pool(), batch.packing(), |sorter| {
+        // SAFETY: a detached batch is already an immutable initialized
+        // interval. The empty set has no exclusions. Gather can borrow it
+        // directly; radix still copies into private mutable scratch.
+        let unique = unsafe { sorter.fresh_batches(batch.packing(), std::slice::from_ref(batch), None)? };
+        Ok(Some((batch.len(), unique)))
+    })?.ok_or_else(|| "missing private batch".into())
+}
+
+fn interval(first: usize, [end, failure]: [u32; 2], capacity: usize) -> Option<usize> {
+    // A low cursor can look in bounds after wrap. The failure word is sticky.
+    if failure != 0 || end as usize > capacity { return None; }
+    (end as usize).checked_sub(first)
+}
+
+/// # Safety
+/// Same prefix initialization and stream ordering as `Timer::measure_head`.
+pub(super) unsafe fn head<W: Word>(arena: &CandidateArena, packing: &Packing, first: usize) -> Result<Option<Measurement<W>>> {
+    let pool = arena.pool();
+    measure(pool, packing, |sorter| {
+        let (base, capacity, cursor) = arena.head_target(packing)?;
+        let mut status = [0u32; 2];
+        // SAFETY: the live head owns this initialized pair through synchronization.
+        unsafe {
+            cuda_core::simt::memory::memcpy_dtoh_async(
+                status.as_mut_ptr(), cursor as u64, size_of::<[u32; 2]>(), pool.stream().cu_stream(),
+            )?;
+        }
+        pool.stream().synchronize()?;
+        gpu_relational_runtime::record_readback();
+        let Some(rows) = interval(first, status, capacity) else { return Ok(None) };
+        // SAFETY: the sticky failure flag and writer contract establish
+        // this initialized interval. The private copy precedes its sort.
+        let input = unsafe { Buffer::<W>::uninitialized(pool.clone(), rows)? };
+        if rows != 0 {
+            unsafe {
+                cuda_core::simt::memory::memcpy_dtod_async(
+                    input.cu_deviceptr(), base as u64 + (first * size_of::<W>()) as u64,
+                    input.bytes(), pool.stream().cu_stream(),
+                )?;
+            }
+        }
+        Ok(Some((rows, unsafe { sorter.sort_unique(&input, rows)? })))
+    })
+}
+
+fn measure<W: Word>(
+    pool: &Arc<Pool>, packing: &Packing,
+    sort: impl FnOnce(&RadixDirectoryRun<W, u64, ()>) -> Result<Option<(usize, SortedBatch<W>)>>,
+) -> Result<Option<Measurement<W>>> {
     // Candidate lanes are native u128 at 128 bits, not MS-first [u64; 2].
     if W::BITS != packing.word_bits() || (W::BITS == 128 && W::MS_FIRST) {
         return Err("distinct word does not match native candidate packing".into());
     }
-    if range.start > range.end || range.end > batch.len() {
-        return Err("distinct writer range exceeds validated candidates".into());
-    }
-    let rows = range.len();
-    let pool = batch.pool();
-    let sorter = RadixDirectoryRun::<W, u64, ()>::new(
+    let sorter = RadixDirectoryRun::<W, u64, ()>::new_set(
         pool.clone(),
         RadixDirectoryRunParams {
             ratio: 2,
@@ -36,40 +80,28 @@ pub(super) fn measure<W: Word>(
             merge_tile_rows: 1024,
             block_threads: 256,
         },
+        W::BITS,
     )?;
     pool.context().synchronize()?;
     let start = Instant::now();
-    // SAFETY: the immutable batch exposes exactly its initialized native lanes.
-    // The checked range therefore fits in its allocation, including the byte
-    // offset. The copy initializes the entire disjoint buffer on the batch's
-    // own stream before it is read.
-    let input = unsafe { Buffer::<W>::uninitialized(pool.clone(), rows)? };
-    if rows != 0 {
-        let offset = range.start * size_of::<W>();
-        unsafe {
-            cuda_core::simt::memory::memcpy_dtod_async(
-                input.cu_deviceptr(),
-                batch.buffer().cu_deviceptr() + offset as u64,
-                input.bytes(),
-                pool.stream().cu_stream(),
-            )?;
-        }
-    }
-    // SAFETY: the full-width sort reads only the initialized input on that
-    // same stream, with no mutable aliases through synchronization.
-    let unique = unsafe { sorter.sort_unique(&input, rows)? };
+    let Some((rows, unique)) = sort(&sorter)? else { return Ok(None) };
     pool.context().synchronize()?;
-    let seconds = (cursor_time + start.elapsed()).as_secs_f64();
-    drop(input);
-    eprintln!(
-        "single_distinct\t{hole}\t{round}\t{rows}\t{}\t{seconds:.9}",
-        unique.len()
-    );
+    let seconds = start.elapsed().as_secs_f64();
+    let distinct = unique.len();
+    let export = match std::env::var_os("SINGLE_GATE_DIR") {
+        Some(dir) => Some((PathBuf::from(dir), unique.buffer().to_host_prefix(distinct)?)),
+        None => None,
+    };
+    Ok(Some(Measurement { rows, distinct, seconds, export }))
+}
 
-    if let Some(dir) = std::env::var_os("SINGLE_GATE_DIR") {
-        let path = PathBuf::from(dir).join(format!("{hole}-{round}.u32"));
-        let mut out = BufWriter::new(File::create(path)?);
-        for key in unique.buffer().to_host_prefix(unique.len())? {
+impl<W: Word> Measurement<W> {
+    pub(super) fn report(self, hole: usize, round: usize, packing: &Packing) -> Result<()> {
+        let Self { rows, distinct, seconds, export } = self;
+        eprintln!("single_distinct\t{hole}\t{round}\t{rows}\t{distinct}\t{seconds:.9}");
+        let Some((dir, keys)) = export else { return Ok(()) };
+        let mut out = BufWriter::new(File::create(dir.join(format!("{hole}-{round}.u32")))?);
+        for key in keys {
             // Invert the sign bias in logical field order without allocating a row.
             for field in packing.packed_fields() {
                 let encoded = key.extract(field.shift, field.bits);
@@ -79,6 +111,15 @@ pub(super) fn measure<W: Word>(
             }
         }
         out.flush()?;
+        Ok(())
     }
-    Ok(())
+}
+
+#[test]
+fn only_initialized_prefixes_can_be_sampled() {
+    assert_eq!(interval(3, [8, 0], 8), Some(5));
+    assert_eq!(interval(3, [3, 0], 8), Some(0));
+    assert_eq!(interval(3, [9, 0], 8), None);
+    assert_eq!(interval(3, [2, 0], 8), None);
+    assert_eq!(interval(3, [4, 1], 8), None);
 }

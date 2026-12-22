@@ -1,12 +1,12 @@
-//! Diagnostic for separable recursive writers. Never read candidates until
-//! the epoch has validated the entire head, including all sibling appends.
+//! Time a separable writer before its siblings run. Only publish the
+//! measurement from the attempt that passes whole-head validation.
 mod distinct;
 
-use gpu_relational_runtime::{CandidateArena, CandidateBatch, Result, Word};
+use gpu_relational_runtime::{CandidateArena, CandidateBatch, Packing, Result, Word};
 use std::{
     cell::Cell,
     collections::BTreeSet,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 pub struct Selection(BTreeSet<(usize, usize)>);
@@ -30,7 +30,7 @@ impl Selection {
         Ok(Self(pending))
     }
 
-    pub fn writer(&mut self, hole: usize, round: usize, live: bool) -> Option<Writer> {
+    pub fn writer<W: Word>(&mut self, hole: usize, round: usize, live: bool) -> Option<Writer<W>> {
         (live && self.0.remove(&(hole, round))).then(|| Writer {
             hole,
             round,
@@ -46,25 +46,20 @@ impl Selection {
     }
 }
 
-pub struct Writer {
+pub struct Writer<W> {
     hole: usize,
     round: usize,
-    output: Cell<Option<Output>>,
+    output: Cell<Option<distinct::Measurement<W>>>,
 }
 
-enum Output {
-    Interval(usize, usize, Duration),
-    Detached(CandidateBatch),
-}
-
-pub struct Timer<'a> {
-    writer: &'a Writer,
+pub struct Timer<'a, W> {
+    writer: &'a Writer<W>,
     first: Option<usize>,
     start: Instant,
 }
 
-impl Writer {
-    pub fn start(&self, arena: &CandidateArena, grouped: bool) -> Result<Timer<'_>> {
+impl<W: Word> Writer<W> {
+    pub fn start(&self, arena: &CandidateArena, grouped: bool) -> Result<Timer<'_, W>> {
         // A sibling can invalidate an otherwise successful attempt. Discard
         // even a detached result when the group re-enters this writer.
         self.output.take();
@@ -73,38 +68,38 @@ impl Writer {
         Ok(Timer { writer: self, first, start: Instant::now() })
     }
 
-    /// Called once, on a validated batch. An independent writer owns its
-    /// whole batch. Group members can switch between append and detached
-    /// union on replay; only the final attempt determines the range.
-    pub fn finish<W: Word>(&self, batch: &CandidateBatch) -> Result<()> {
-        let output = self.output.take();
-        let (batch, range, elapsed) = match &output {
-            Some(Output::Interval(first, end, time)) => (batch, *first..*end, *time),
-            Some(Output::Detached(own)) => (own, 0..own.len(), Duration::ZERO),
-            None => (batch, 0..batch.len(), Duration::ZERO),
-        };
-        distinct::measure::<W>(self.hole, self.round, batch, range, elapsed)
+    pub fn finish_head(&self, batch: &CandidateBatch) -> Result<()> {
+        self.output.take().ok_or("missing validated writer measurement")?
+            .report(self.hole, self.round, batch.packing())
+    }
+
+    pub fn finish(&self, batch: &CandidateBatch) -> Result<()> {
+        distinct::batch::<W>(batch)?.report(self.hole, self.round, batch.packing())
     }
 }
 
-impl Timer<'_> {
-    pub fn stop(self, arena: &CandidateArena, label: &str, delta: usize, detached: Option<&CandidateBatch>) -> Result<()> {
+impl<W: Word> Timer<'_, W> {
+    pub fn stop(&self, arena: &CandidateArena, label: &str, delta: usize) -> Result<()> {
         arena.pool().context().synchronize()?;
         let seconds = self.start.elapsed().as_secs_f64();
         let round = self.writer.round;
         eprintln!("single_profile\t{label}\t{round}\t{delta}\t{seconds:.9}");
-        if let Some(first) = self.first {
-            let output = if let Some(batch) = detached {
-                Output::Detached(batch.clone())
-            } else {
-                // Boundaries must be sampled before another writer appends.
-                // Charge the end read to DISTINCT as in the standalone clock.
-                let start = Instant::now();
-                let end = arena.trace_head_count()?;
-                Output::Interval(first, end, start.elapsed())
-            };
-            self.writer.output.set(Some(output));
-        }
+        Ok(())
+    }
+
+    /// # Safety
+    /// On the same head attempt as `start`, all dispatched writers must
+    /// initialize every in-capacity reservation or set the sticky failure
+    /// word. No other writer may run until this call returns.
+    pub unsafe fn measure_head(self, arena: &CandidateArena, packing: &Packing, detached: Option<&CandidateBatch>) -> Result<()> {
+        let first = self.first.ok_or("missing writer start cursor")?;
+        let output = if let Some(batch) = detached {
+            Some(distinct::batch(batch)?)
+        } else {
+            // SAFETY: the generated head writers satisfy the prefix contract.
+            unsafe { distinct::head(arena, packing, first)? }
+        };
+        self.writer.output.set(output);
         Ok(())
     }
 }
@@ -116,11 +111,11 @@ mod tests {
     #[test]
     fn only_the_requested_live_dispatch_consumes_a_selection() {
         let mut selected = Selection::parse("119:48 119:187 138:187").unwrap();
-        assert!(selected.writer(119, 48, false).is_none());
-        assert!(selected.writer(119, 48, true).is_some());
-        assert!(selected.writer(119, 48, true).is_none());
-        assert!(selected.writer(138, 48, true).is_none());
-        assert!(selected.writer(138, 187, true).is_some());
+        assert!(selected.writer::<u64>(119, 48, false).is_none());
+        assert!(selected.writer::<u64>(119, 48, true).is_some());
+        assert!(selected.writer::<u64>(119, 48, true).is_none());
+        assert!(selected.writer::<u64>(138, 48, true).is_none());
+        assert!(selected.writer::<u64>(138, 187, true).is_some());
         let error = selected.finish().unwrap_err().to_string();
         assert!(error.ends_with("{(119, 187)}"));
         for invalid in ["", "1:2 1:2", "1", "x:0", "1:2:3"] {

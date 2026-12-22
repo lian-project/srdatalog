@@ -2235,30 +2235,36 @@ fn phase(
                 let delta = inputs[rule.variant].iter().find(|&(&(full, _), _)| !full)
                     .map(|(_, host)| quote!(#host.len())).unwrap_or_else(|| quote!(0usize));
                 let word = &device.relations[rule.head].word;
-                let detached = if head { quote!(__cq_gpu_batch.as_ref()) } else { quote!(None) };
-                checks.push(quote!(let #probe = __cq_gpu_single.writer(#hole, __cq_gpu_round, #live);));
+                let measure = head.then(|| {
+                    let packing = local("packing", rule.head);
+                    // SAFETY: the launch above writes complete reservations or
+                    // flags failure. No sibling can launch between these probes.
+                    quote!(unsafe { timer.measure_head(__cq_gpu_arena, &#packing, __cq_gpu_batch.as_ref())?; })
+                });
+                checks.push(quote!(let #probe = __cq_gpu_single.writer::<#word>(#hole, __cq_gpu_round, #live);));
                 before = quote!(
                     let __cq_timer = #probe.as_ref().map(|p| p.start(__cq_gpu_arena, #head)).transpose()?;
                 );
                 after = quote!(
                     if let Some(timer) = __cq_timer {
-                        timer.stop(__cq_gpu_arena, #profile_label, #delta, #detached)?;
+                        timer.stop(__cq_gpu_arena, #profile_label, #delta)?;
+                        #measure
                     }
                 );
                 if head {
                     profiles.entry(rule.head).or_default().extend(quote!(
-                        if let Some(p) = &#probe { p.finish::<#word>(&batch)?; }
+                        if let Some(p) = &#probe { p.finish_head(&batch)?; }
                     ));
                 } else if member {
                     let result = local("result", hole);
                     publish.push(quote!(
                         if let Some(p) = &#probe {
-                            p.finish::<#word>(#result.as_ref().expect("validated private writer"))?;
+                            p.finish(#result.as_ref().expect("validated private writer"))?;
                         }
                     ));
                 } else {
                     after.extend(quote!(
-                        if let Some(p) = &#probe { p.finish::<#word>(&__cq_gpu_batch)?; }
+                        if let Some(p) = &#probe { p.finish(&__cq_gpu_batch)?; }
                     ));
                 }
             }

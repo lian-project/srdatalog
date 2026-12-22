@@ -206,8 +206,10 @@ unsafe fn up_emit_tile(
         }
         let mut dest = warp::shuffle_u64_sync(MASK, base, 0) + u64::from(prefix);
         if v != 0 && dest < capacity {
-            let g = up_value(*gdecode.add(i / words), p.group_signed);
-            let page = *wdecode.add(i % words);
+            // Both the speculative matrix and each stripe fit in MAX_WORDS.
+            let group = i as u32 / words as u32;
+            let g = up_value(*gdecode.add(group as usize), p.group_signed);
+            let page = *wdecode.add((i as u32 - group * words as u32) as usize);
             while v != 0 && dest < capacity {
                 let c = up_value((page << 5) | v.trailing_zeros(), p.member_signed);
                 *out.add(dest as usize) = up_pack(p, g, c);
@@ -706,18 +708,21 @@ mod union_project_kernels {
     ) {
         unsafe {
             let (id, stride) = up_thread();
-            let mut f = id / 32;
-            while f < n {
+            // Preserve the fragment builder's parallelism on a long list.
+            // Each worker owns one congruence class of fragment positions.
+            let mut worker = id / 32;
+            while worker < n * FRAGMENT_WARPS {
+                let f = worker / FRAGMENT_WARPS;
                 let p = frag.add(*offset.add(f) as usize);
-                let mut j = warp::lane_id();
-                let end = *length.add(f);
+                let mut j = (worker % FRAGMENT_WARPS) * 32 + id % 32;
+                let end = *length.add(f) as usize;
                 while j < end {
-                    let v = *p.add(j as usize);
-                    *p.add(j as usize) =
+                    let v = *p.add(j);
+                    *p.add(j) =
                         (u64::from(*wmap.add((v >> 32) as usize) - 1) << 32) | u64::from(v as u32);
-                    j += 32;
+                    j += FRAGMENT_WARPS * 32;
                 }
-                f += stride / 32;
+                worker += stride / 32;
             }
         }
     }
@@ -809,7 +814,10 @@ mod union_project_kernels {
                              marks: *mut u32) {
         unsafe {
             let first = *start as usize;
-            up_take_jobs(jobs.add(first), *end as usize - first, offset, length, frag, words, bits, marks, 1)
+            // A dense stripe has no shared marks to contend on. Split long
+            // lists just as for an interned representative's membership.
+            let workers = if marks.is_null() { 4 } else { 1 };
+            up_take_jobs(jobs.add(first), *end as usize - first, offset, length, frag, words, bits, marks, workers)
         }
     }
 
@@ -821,23 +829,31 @@ mod union_project_kernels {
         }
     }
 
-    /// Rows held by the marked tiles, one warp per mark word. 32 unmarked
-    /// tiles cost one read of their marks and none of the bitmap.
+    /// Count the stripe before reserving output. Without marks the last
+    /// tile is zero-padded; otherwise a warp visits only marked tiles.
     #[kernel] #[launch_bounds(256)] #[launch_contract(domain=1,block=(256,1,1))]
-    pub fn up_marked_rows(bits: *const u32, marks: *const u32, tiles: usize, total: *mut u64) {
+    pub fn up_stripe_rows(bits: *const u32, marks: *const u32, tiles: usize, total: *mut u64) {
         unsafe {
             let (id, stride) = up_thread();
             let lane = warp::lane_id() as usize;
-            let mut chunk = id / 32;
             let mut rows = 0u64;
-            while chunk < tiles.div_ceil(32) {
-                let mut marked = *marks.add(chunk);
-                while marked != 0 {
-                    let tile = chunk * 32 + marked.trailing_zeros() as usize;
-                    rows += u64::from((*bits.add(tile * 32 + lane)).count_ones());
-                    marked &= marked - 1;
+            if marks.is_null() {
+                let mut i = id;
+                while i < tiles * 32 {
+                    rows += u64::from((*bits.add(i)).count_ones());
+                    i += stride;
                 }
-                chunk += stride / 32;
+            } else {
+                let mut chunk = id / 32;
+                while chunk < tiles.div_ceil(32) {
+                    let mut marked = *marks.add(chunk);
+                    while marked != 0 {
+                        let tile = chunk * 32 + marked.trailing_zeros() as usize;
+                        rows += u64::from((*bits.add(tile * 32 + lane)).count_ones());
+                        marked &= marked - 1;
+                    }
+                    chunk += stride / 32;
+                }
             }
             let mut step = 16;
             while step != 0 {
@@ -1441,7 +1457,7 @@ pub fn execute<KD: ScalarTuple, WD: Word + 'static, KR: ScalarTuple, WR: Word + 
         let wdecode = u32s(nw)?;
         m.up_rank(stream, &m.prepare_up_rank(cfg(ng))?, gmap.ptr(), ng, gdecode.ptr(), shape)?;
         m.up_rank(stream, &m.prepare_up_rank(cfg(nw))?, wmap.ptr(), nw, wdecode.ptr(), unsafe { shape.add(1) })?;
-        m.up_remap_fragments(stream, &m.prepare_up_remap_fragments(cfg(sources * 32))?, off.ptr(), length.ptr(),
+        m.up_remap_fragments(stream, &m.prepare_up_remap_fragments(cfg(sources * FRAGMENT_WARPS * 32))?, off.ptr(), length.ptr(),
                              sources, frag.ptr(), wmap.ptr())?;
         let (groups, words) = {
             let ctl = &final_ctl;
@@ -1572,10 +1588,14 @@ pub fn execute<KD: ScalarTuple, WD: Word + 'static, KR: ScalarTuple, WR: Word + 
         let stripe = ((1usize << 26) / words).max(1).min(groups);
         let stripes = groups.div_ceil(stripe);
         let tiles = (stripe * words).div_ceil(32);
-        // The bitmap in whole tiles, then one mark bit per tile; each
-        // stripe's first job, then its cursor. One clear for each pair.
-        let scratch = zero(tiles * 32 + tiles.div_ceil(32))?;
-        let (bits, marks) = (scratch.ptr(), unsafe { scratch.ptr().add(tiles * 32) });
+        // One non-reused stripe needs no clearing after publication. Skip
+        // marking when two full u32 scans (count + publish) cost no more
+        // traffic than writing the estimated bag of u64 witnesses. The
+        // estimate affects only traversal, never capacity or membership.
+        let dense = stripes == 1 && (stripe * words) as u64 <= estimate;
+        let scratch = zero(tiles * 32 + if dense { 0 } else { tiles.div_ceil(32) })?;
+        let bits = scratch.ptr();
+        let marks = if dense { std::ptr::null_mut() } else { unsafe { bits.add(tiles * 32) } };
         let slices = zero(2 * stripes)?;
         let (starts, ends) = (slices.ptr(), unsafe { slices.ptr().add(stripes) });
         let jobs = u64s(n)?;
@@ -1588,16 +1608,23 @@ pub fn execute<KD: ScalarTuple, WD: Word + 'static, KR: ScalarTuple, WR: Word + 
         drop(edges);
         // Keep all eight native warps per CTA (6,816 workers on Ada).
         let take_kernel = m.prepare_up_take_edge_jobs(LaunchConfig1D::new(resident, 256, 0))?;
-        let count_kernel = m.prepare_up_marked_rows(cfg(tiles))?;
-        let publish_kernel = m.prepare_up_publish_marked(cfg(tiles))?;
+        let scan = cfg(if dense { stripe * words } else { tiles });
+        let count_kernel = m.prepare_up_stripe_rows(scan)?;
+        let marked_kernel = (!dense).then(|| m.prepare_up_publish_marked(scan)).transpose()?;
         let take = |k: usize| unsafe {
             m.up_take_edge_jobs(stream, &take_kernel, jobs.ptr(), starts.add(k), ends.add(k),
                                 off.ptr(), length.ptr(), frag.ptr(), words, bits, marks)
         };
         let publish = |k: usize, cursor: *mut u64, lease: &gpu_relational_runtime::CandidateLease| {
-            m.up_publish_marked(stream, &publish_kernel, bits, marks, tiles, words,
-                                unsafe { gdecode.ptr().add(k * stripe) }, wdecode.ptr(), p, cursor,
-                                lease.buffer().ptr(), lease.capacity() as u64)
+            if let Some(kernel) = &marked_kernel {
+                m.up_publish_marked(stream, kernel, bits, marks, tiles, words,
+                                    unsafe { gdecode.ptr().add(k * stripe) }, wdecode.ptr(), p, cursor,
+                                    lease.buffer().ptr(), lease.capacity() as u64)
+            } else {
+                m.up_publish(stream, &m.prepare_up_publish(scan)?, bits, groups * words, words,
+                             gdecode.ptr(), wdecode.ptr(), p, cursor, lease.buffer().ptr(),
+                             lease.capacity() as u64, std::ptr::null())
+            }
         };
         let bound = groups as u64 * children.min(32 * words) as u64;
         if let Some(cursor) = private_cursor(arena, bound)? {
@@ -1615,7 +1642,7 @@ pub fn execute<KD: ScalarTuple, WD: Word + 'static, KR: ScalarTuple, WR: Word + 
         let mut found = 0;
         for k in 0..stripes {
             take(k)?;
-            m.up_marked_rows(stream, &count_kernel, bits, marks, tiles, unsafe { ctl.ptr().add(1) })?;
+            m.up_stripe_rows(stream, &count_kernel, bits, marks, tiles, unsafe { ctl.ptr().add(1) })?;
             let total = {
                 let _trace = cq_gpu_runtime::nvtx::range(c"host2/read/union-stripe-rows");
                 let h = ctl.to_host()?;
@@ -1831,13 +1858,20 @@ mod kernel_tests {
             assert_eq!(&bitmap[..gs * WORDS], stripe, "compact stripe {first}");
             assert!(bitmap[gs * WORDS..].iter().all(|word| *word == 0), "rows beyond stripe {first}");
             assert_eq!(fallback.to_host()?.as_slice(), stripe, "fallback stripe {first}");
+            let dense = Buffer::<u32>::zeroed(pool.clone(), tiles * 32)?;
+            m.up_take_edge_jobs(stream, &m.prepare_up_take_edge_jobs(cfg(256, 256))?,
+                jobs.ptr(), unsafe { starts.ptr().add(k) }, unsafe { ends.ptr().add(k) }, offsets.ptr(),
+                lengths.ptr(), fragments.ptr(), WORDS, dense.ptr(), std::ptr::null_mut())?;
+            assert_eq!(dense.to_host()?, bitmap, "dense stripe {first}");
             let marked = marks.to_host()?;
             for tile in 0..tiles {
                 let set = bitmap[tile * 32..(tile + 1) * 32].iter().any(|word| *word != 0);
                 assert_eq!(marked[tile / 32] >> (tile % 32) & 1 == 1, set, "mark of tile {tile}, stripe {first}");
             }
-            m.up_marked_rows(stream, &m.prepare_up_marked_rows(cfg(256, 256))?,
-                compact.ptr(), marks.ptr(), tiles, unsafe { ctl.ptr().add(1) })?;
+            let dense_count = Buffer::<u64>::zeroed(pool.clone(), 1)?;
+            let count_kernel = m.prepare_up_stripe_rows(cfg(256, 256))?;
+            m.up_stripe_rows(stream, &count_kernel, compact.ptr(), std::ptr::null(), tiles, dense_count.ptr())?;
+            m.up_stripe_rows(stream, &count_kernel, compact.ptr(), marks.ptr(), tiles, unsafe { ctl.ptr().add(1) })?;
             m.up_publish_marked(stream, &m.prepare_up_publish_marked(cfg(256, 256))?,
                 compact.ptr(), marks.ptr(), tiles, WORDS, unsafe { gdecode.ptr().add(first) }, wdecode.ptr(), p,
                 ctl.ptr(), out.ptr(), capacity as u64)?;
@@ -1849,6 +1883,7 @@ mod kernel_tests {
                     }
                 }
             }
+            assert_eq!(dense_count.to_host()?, [want.len() as u64], "all tiles of stripe {first}");
             let end = published + want.len();
             assert_eq!(ctl.to_host()?, [end as u64; 2], "cursor and count after stripe {first}");
             let mut actual = out.to_host()?[published..end].to_vec();

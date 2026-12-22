@@ -143,7 +143,10 @@ drivers sample first unless a proven bound already rules out grouped union.
 If the group runs short or overflows, it discards the trial and repeats
 selection with the pilot enabled. The union ORs every matching run's exact word
 fragments. Large invocations can compare and intern entire source lists;
-other groups are processed in bounded stripes. Output groups can occupy
+other groups are processed in bounded stripes. A single stripe uses a full
+scan when counting and publishing its bitmap reads no more bytes than the
+estimated uncompressed output. Otherwise the kernels visit marked tiles
+and clear them for reuse by the next stripe. Output groups can occupy
 either head column, independently of which driver column supplied the witness.
 See `gpu_union_plan` under `GPU_DATALOG_TRACE_KERNELS=1` for the selected rules.
 Historical measurements of the assignment specialization and crossover are in
@@ -679,10 +682,15 @@ The tab-separated stderr records are:
 - `single_profile Label@delta#hole round delta_rows seconds`: context-synchronized
   host time around one dispatch attempt. Sum all attempts for the same pair.
 - `single_distinct hole round candidate_rows distinct_rows seconds`: once per
-  validated writer. Copy only its packed interval (or detached result) on
-  device, then sort and deduplicate privately. Includes the append end-cursor
-  read and synchronization, not sorter construction or export. A retry
-  invalidates the earlier interval, even if only a sibling overflowed.
+  validated writer. Immediately after a grouped dispatch, read the end cursor
+  and failure flag together. If the prefix is valid, copy only this writer's
+  packed interval on device. A detached batch already owns the interval, so
+  the empty private set can read it directly without an extra staging copy.
+  Sort and deduplicate at full word width before the next writer runs. The
+  clock includes the end read when needed, allocation, device copies and
+  synchronization, not sorter construction or export.
+  Only report the measurement after the whole head passes validation. A retry
+  discards the previous measurement, even if only a sibling overflowed.
 
 This is **not** the change to the relation. Neither old rows nor sibling
 outputs are subtracted. A set-producing operator can already have removed
