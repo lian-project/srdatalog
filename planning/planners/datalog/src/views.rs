@@ -4,16 +4,17 @@ use super::Library;
 use cq_cost_model::record::{ExportError, Result};
 use cq_datalog_specialize::{Filter, Selection, Site, compile_selected, eligible, visit_filters};
 use cq_datalog_stratify::{
-    factor::{Discovery, FactorDomain, Factors},
-    fold_projection::{ProjectionDomain, Projections},
+    factor::{Discovery, FactorDomain, Factors, Sharing},
+    fold_projection::{ProjectionDomain, Projections, maintenance},
 };
 use cq_lang_datalog_round::seminaive::source;
 use cq_lang_datalog_round::seminaive::strata::{self, Program};
 use cq_schedule::{
-    contract::Optimization,
+    contract::{Optimization, Pass},
     symbolic::{Bindings, Expression, Search},
 };
 use cq_stage::Language;
+use cq_stage_schedule::Stages;
 use std::rc::Rc;
 
 fn key(prefix: &str, source: &Program, site: Site) -> String {
@@ -122,10 +123,11 @@ fn projections(
     )
 }
 
-/// A site prefix and optional `subsets(width, limit)` or `unordered(width, limit)`.
+/// Bounded discovery may additionally request `within_rule` sharing.
 pub struct FactorOptions {
     prefix: syn::Ident,
     discovery: Discovery,
+    sharing: Sharing,
 }
 
 impl syn::parse::Parse for FactorOptions {
@@ -156,7 +158,21 @@ impl syn::parse::Parse for FactorOptions {
                 Discovery::Subsets { max_atoms, limit }
             }
         };
-        Ok(Self { prefix, discovery })
+        let sharing = if input.is_empty() {
+            Sharing::AcrossRules
+        } else {
+            input.parse::<syn::Token![,]>()?;
+            let scope: syn::Ident = input.parse()?;
+            if scope != "within_rule" {
+                return Err(syn::Error::new(scope.span(), "expected within_rule"));
+            }
+            Sharing::AcrossOccurrences
+        };
+        Ok(Self {
+            prefix,
+            discovery,
+            sharing,
+        })
     }
 }
 
@@ -169,7 +185,7 @@ pub fn factor_bindings(
     mut edits: Bindings,
 ) -> Result<Bindings> {
     let prefix = &options.prefix;
-    let mut space = Factors::discover_with(source, options.discovery)?;
+    let mut space = Factors::discover_sharing(source, options.discovery, options.sharing)?;
     let mut bindings = Bindings::new();
     while let Some(site) = space.site() {
         let key = format!("{prefix}.{site}");
@@ -202,16 +218,195 @@ fn factor_search(prefix: Rc<str>, space: Factors) -> Search<'static, Factors, Ex
     .bind(move |next| factor_search(Rc::clone(&prefix), next))
 }
 
+// One bit per *original* position. A predicate name or a set of clauses
+// would confuse duplicates, and compacting after a deletion would make
+// two different state interfaces share a receipt.
+fn deletions(key: &str) -> impl Iterator<Item = String> + use<> {
+    let bytes = key.as_bytes().to_vec();
+    (0..bytes.len()).filter_map(move |i| {
+        if bytes[i] == b'0' {
+            return None;
+        }
+        let mut next = bytes.clone();
+        next[i] = b'0';
+        Some(String::from_utf8(next).unwrap())
+    })
+}
+
+fn members(
+    prefix: &str,
+    limit: usize,
+    domain: maintenance::Representations,
+) -> Search<'static, maintenance::Representation, ExportError> {
+    let width = domain.width();
+    Search::group(
+        format!("{prefix}.state"),
+        "1".repeat(width),
+        limit,
+        move |raw| {
+            let positions = raw.bytes().enumerate().filter_map(|(i, b)| (b == b'1').then_some(i));
+            let Some(member) = domain.normalize(positions)? else {
+                return Ok(None);
+            };
+            let mut mask = vec![b'0'; width];
+            for &i in member.retained() {
+                mask[i] = b'1';
+            }
+            Ok(Some((String::from_utf8(mask).unwrap(), member)))
+        },
+        deletions,
+    )
+}
+
+/// A generated program with its feedback interface. Position i in
+/// `retained()` names the original view supplying Old{i} and State{i}.
+pub struct MaintenancePlan {
+    pub program: source::Program,
+    member: Rc<maintenance::Representation>,
+}
+
+impl MaintenancePlan {
+    pub fn retained(&self) -> &[usize] {
+        self.member.retained()
+    }
+
+    /// Attach statistics measured for the same previous snapshot and batch.
+    /// OldN and optional StateN facts use original stored positions. BatchN
+    /// and TempN keep their numbering. Never substitute input statistics
+    /// for the result of a fixed point.
+    pub fn with_evidence(
+        mut self,
+        evidence: &cq_syntax::declared_evidence::DeclaredEvidence,
+    ) -> Result<source::Program> {
+        use cq_syntax::declared_evidence::DeclaredEvidence;
+        use quote::format_ident;
+        let mut by_name = std::collections::BTreeMap::new();
+        for b in &evidence.bindings {
+            if by_name.insert(&b.relation, b).is_some() {
+                return Err(ExportError(format!("duplicate maintenance evidence for {}", b.relation)));
+            }
+        }
+        let mut bindings = Vec::new();
+        let mut attach = |original: &syn::Ident, relation, required| -> Result<()> {
+            if let Some(binding) = by_name.get(original) {
+                bindings.push(cq_syntax::declared_evidence::RelationBinding {
+                    relation, ..(**binding).clone()
+                });
+            } else if required {
+                return Err(ExportError(format!("missing maintenance evidence for {original}")));
+            }
+            Ok(())
+        };
+        for (i, slot) in self.retained().iter().enumerate() {
+            attach(&format_ident!("Old{slot}"), format_ident!("Old{i}"), true)?;
+            attach(&format_ident!("State{slot}"), format_ident!("State{i}"), false)?;
+        }
+        // Synthesis emits a pair (Old, State) per slot, then the fixed
+        // batch interface, optional temporaries and the query answer.
+        for d in self.program.declarations.iter().skip(2 * self.retained().len()) {
+            attach(&d.name, d.name.clone(), d.value.is_some())?;
+        }
+        self.program.declared_evidence = Some(DeclaredEvidence {
+            document: evidence.document.clone(), bindings,
+        });
+        self.program.check()?;
+        Ok(self.program)
+    }
+}
+
+/// One observation, with a separate dense state interface per alternative.
+/// Compose via `bind` with implementation rules for the actual generated
+/// Source. Supply evidence for that layout, not the original predicates.
+pub fn representations(
+    prefix: &str,
+    limit: usize,
+    domain: maintenance::Representations,
+) -> Search<'static, MaintenancePlan, ExportError> {
+    let site = format!("{prefix}.round");
+    members(prefix, limit, domain).bind(move |member| {
+        let member = Rc::new(member);
+        let mut arms = vec![("direct".into(), Expression::generate(|| Ok(false)))];
+        if member.supports_factoring() {
+            arms.push(("factored".into(), Expression::generate(|| Ok(true))));
+        }
+        match Expression::choose(site.clone(), arms) {
+            Ok(choice) => choice.then(move |factored| Ok(MaintenancePlan {
+                program: member.compile(factored)?,
+                member: Rc::clone(&member),
+            })).into(),
+            Err(e) => Search::invalid(e),
+        }
+    })
+}
+
+fn representation_plans(
+    prefix: String,
+    limit: usize,
+    request: maintenance::Request,
+) -> Optimization<proc_macro2::TokenStream, source::Program, (), ExportError> {
+    Optimization::nested(
+        move |_, tokens| Ok(((), request.representations(syn::parse2(tokens)?)?, ())),
+        move |(), domain| representations(&prefix, limit, domain),
+        |_, (), plan| Ok((plan.program, plan.member)),
+        |_, (), member, program| {
+            // The compiler has checked each rule. The graph additionally
+            // promises the ordered, dense feedback interface plus Answer.
+            if program.outputs.len() != member.retained().len() + 1
+                || program.outputs.last().unwrap() != "Answer"
+                || program.outputs.iter().take(member.retained().len()).enumerate()
+                    .any(|(i, name)| name != format!("State{i}").as_str())
+            {
+                return Err(ExportError("wrong maintenance output interface".into()));
+            }
+            Ok(())
+        },
+    )
+}
+
 pub fn library() -> Result<Library> {
     let mut lib = Library::default();
+    // This is a different input and output interface, not an endomorphism
+    // of Source. Link it as a front end rather than a schedule rewrite.
+    lib.translation::<proc_macro2::TokenStream, source::Program>("maintenance", |tokens, args| {
+        let request: maintenance::Request = syn::parse2(args)?;
+        request.compile(&syn::parse2(tokens.clone())?)
+    })?;
+    lib.optimization("representations", |_, args| {
+        use syn::parse::Parser;
+        let parse = |input: syn::parse::ParseStream<'_>| {
+            let prefix: syn::Ident = input.parse()?;
+            input.parse::<syn::Token![,]>()?;
+            let limit = input.parse::<syn::LitInt>()?.base10_parse()?;
+            input.parse::<syn::Token![,]>()?;
+            Ok(representation_plans(prefix.to_string(), limit, input.parse()?))
+        };
+        Ok(parse.parse2(args)?)
+    })?;
+    lib.pass::<source::Program, source::Program, (), _>("require_maintenance", |_, args| {
+        let request = Rc::new(syn::parse2::<maintenance::Request>(args)?);
+        Ok(move |_: &(), _: &mut ()| {
+            let request = Rc::clone(&request);
+            Ok(Pass::require(move |_, input| {
+                if request.select(input)?.feasible {
+                    Ok(())
+                } else {
+                    Err(ExportError("no maintainable subset answers the query".into()))
+                }
+            }))
+        })
+    })?;
     lib.optimization("factor", |_, args| {
-        let FactorOptions { prefix, discovery } = syn::parse2(args)?;
+        let FactorOptions {
+            prefix,
+            discovery,
+            sharing,
+        } = syn::parse2(args)?;
         let prefix: Rc<str> = prefix.to_string().into();
         Ok(Optimization::nested(
             move |_: &(), input| {
                 Ok((
                     Rc::clone(&prefix),
-                    Factors::discover_with(input, discovery)?,
+                    Factors::discover_sharing(input, discovery, sharing)?,
                     (),
                 ))
             },

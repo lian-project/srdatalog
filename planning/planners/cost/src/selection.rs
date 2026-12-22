@@ -1,6 +1,7 @@
 //! Offline selection. A receipt records only decisions and the identities of
 //! the selected input and residual. Neither is a trusted intermediate value.
 use crate::cost::formula::{CodegenPlan, MacroProgram, PhysicalPlan, PlanningContext, native, schedule};
+use crate::{cost::{Analysis, Session}, export::Recording};
 use cq_cost_model::{
     Space, bounds,
     estimate::Profile,
@@ -145,9 +146,37 @@ pub fn candidates<'a, A: 'a>(
         return Ok(fixed(input, evidence, library, manual, check)?.into());
     }
     let prefix = library.proposals(input.borrow(), evidence, manual)?;
-    let context = Rc::new((input, check));
-    Ok(prefix.bind(move |program| {
-        let record = context.0.borrow();
+    Ok(Search::scoped(move |scope| {
+        let record = input.borrow();
+        let analysis = Analysis::new(Recording::new(record), evidence, profile, space);
+        scope.run(linked(&analysis.session(), library, prefix, |term| check(record, term)))
+    }))
+}
+
+/// All discovery and final solves in this traversal borrow the same
+/// preparation. The scope ends before another export can be visited.
+pub(crate) fn in_session<'a, A: 'a>(
+    session: &'a Session<'_>,
+    library: &'a schedule::Library,
+    manual: schedule::Strategy,
+    check: impl Fn(schedule::Schedule) -> Result<A, ExportError> + 'a,
+) -> Result<Search<'a, A, ExportError>, ExportError> {
+    let prefix = library.proposals(session.input(), session.evidence(), manual)?;
+    Ok(linked(session, library, prefix, check))
+}
+
+fn linked<'a, A: 'a>(
+    session: &'a Session<'_>,
+    library: &'a schedule::Library,
+    prefix: schedule::Strategy,
+    check: impl Fn(schedule::Schedule) -> Result<A, ExportError> + 'a,
+) -> Search<'a, A, ExportError> {
+    let record = session.input();
+    if !library.has_refinements() {
+        return prefix.then(move |program| check(schedule::check(record, &program)?)).into();
+    }
+    let check = Rc::new(check);
+    prefix.bind(move |program| {
         // Refinement.refined_exact: solver errors are outcomes at this
         // prefix. Invalid family declarations are structural errors, not
         // a missing alternative that a later pin can exclude.
@@ -155,18 +184,15 @@ pub fn candidates<'a, A: 'a>(
             Ok(pair) => pair,
             Err(e) => return Search::lift(Err(e)),
         };
-        match library.refinements(record, evidence, profile, space, &parent) {
+        match library.refinements(session, &parent) {
             Err(e) => Search::lift(Err(e)),
-            Ok(None) => Search::lift((context.1)(record, parent)),
+            Ok(None) => Search::lift(check(parent)),
             Ok(Some(children)) => {
-                let context = Rc::clone(&context);
-                children.then(move |child| {
-                    let record = context.0.borrow();
-                    (context.1)(record, base.refine(record, &child)?)
-                })
+                let check = Rc::clone(&check);
+                children.then(move |child| check(base.refine(record, &child)?))
             }
         }
-    }))
+    })
 }
 
 /// Dependent composition: validate each reached export before linking its
@@ -185,15 +211,19 @@ pub fn exports<'a, O: 'a, A: 'a>(
 ) -> Search<'a, A, ExportError> {
     let manual = manual.reusable();
     inputs.bind(move |input| {
-        if let Err(e) = compiler.check_incumbent(&input) {
-            return Search::invalid(e.0);
-        }
-        match candidates(input, evidence, profile, space, library, manual(), move |record, term| {
-            check(record, term, compiler)
-        }) {
-            Ok(plans) => plans,
-            Err(e) => Search::invalid(e.0),
-        }
+        let manual = manual();
+        Search::scoped(move |scope| {
+            let record = Recording::new(&input);
+            if let Err(e) = compiler.check_record(&record) {
+                return scope.run(Search::invalid(e.0));
+            }
+            let analysis = Analysis::new(record, evidence, profile, space);
+            let session = analysis.session();
+            scope.run(match in_session(&session, library, manual, |term| check(&input, term, compiler)) {
+                Ok(plans) => plans,
+                Err(e) => Search::invalid(e.0),
+            })
+        })
     })
 }
 
@@ -227,14 +257,14 @@ impl Planner<'_> {
     ) -> Result<(PhysicalPlan, Selection)> {
         mode.check_input(self.input)?;
         // A caller pricing the serialized result needs it for every candidate.
-        let prepare = |input: &PlannerInput, term: schedule::Schedule| {
-            term.plan_with(input, self.evidence, self.profile, self.space, &compose)
-        };
+        let analysis = Analysis::new(Recording::new(self.input), self.evidence, self.profile, self.space);
+        let session = analysis.session();
+        let prepare = |term: schedule::Schedule| term.prepare_in(&session, &compose)?.residualize();
         if library.has_refinements() {
-            let plans = candidates(self.input, self.evidence, self.profile, self.space, library, manual, prepare)?;
+            let plans = in_session(&session, library, manual, prepare)?;
             return mode.select(plans.constrain(pins.0), eligible, price, Ok, identity);
         }
-        let plans = fixed(self.input, self.evidence, library, manual, prepare)?;
+        let plans = fixed(self.input, self.evidence, library, manual, |_, term| prepare(term))?;
         mode.select(plans.constrain(pins.0)?, eligible, price, Ok, identity)
     }
 }
@@ -268,8 +298,8 @@ impl<'a> MacroPlanner<'a> {
         Ok((Self { evidence, profile, space, library, compiler }, strategy))
     }
 
-    fn prepare(&self, input: &PlannerInput, term: schedule::Schedule) -> Result<MacroProgram, ExportError> {
-        term.prepare_with(input, self.evidence, self.profile, self.space, |env| self.compiler.compose(env))
+    fn prepare(&self, session: &Session<'_>, term: schedule::Schedule) -> Result<MacroProgram, ExportError> {
+        term.prepare_in(session, |env| self.compiler.compose(env))
     }
 
     /// Run an installed application library on a single checked recording.
@@ -281,17 +311,18 @@ impl<'a> MacroPlanner<'a> {
         mode: Mode,
     ) -> Result<(PhysicalPlan, Selection)> {
         mode.check_input(input)?;
+        let analysis = Analysis::new(Recording::new(input), self.evidence, self.profile, self.space);
+        let session = analysis.session();
         if let Some(backend) = self.compiler.alternatives() {
-            let plans = backend.plans(input, self.evidence, self.profile, self.space, &self.library, manual)?;
+            let plans = backend.plans(input, &session, &self.library, manual)?;
             return self.select(plans.constrain(pins.0), mode,
                 native::MacroCandidate::score, native::MacroCandidate::finish);
         }
-        let prepare = |input: &PlannerInput, term| self.prepare(input, term);
         if self.library.has_refinements() {
-            let plans = candidates(input, self.evidence, self.profile, self.space, &self.library, manual, prepare)?;
+            let plans = in_session(&session, &self.library, manual, |term| self.prepare(&session, term))?;
             return self.select(plans.constrain(pins.0), mode, |p| (&p.report, 0), Ok);
         }
-        let plans = fixed(input, self.evidence, &self.library, manual, prepare)?;
+        let plans = fixed(input, self.evidence, &self.library, manual, |_, term| self.prepare(&session, term))?;
         self.select(plans.constrain(pins.0)?, mode, |p| (&p.report, 0), Ok)
     }
 
@@ -318,30 +349,57 @@ impl<'a> MacroPlanner<'a> {
         pins: Pins,
         mode: Mode,
     ) -> Result<((PhysicalPlan, Rc<PlannerInput>), Selection)> {
+        self.plan_with_facts(inputs, |_| Ok(self.evidence), manual, pins, mode)
+    }
+
+    /// Run-scoped evidence belongs to a particular program, not the entire
+    /// equivalence group. Keep the dataset and price scale fixed, and use
+    /// each recording's checked facts for both solving and final scoring.
+    pub fn plan_with_facts<'e>(
+        &self,
+        inputs: Search<'_, PlannerInput, ExportError>,
+        facts: impl Fn(&PlannerInput) -> Result<&'e DatasetEvidence, ExportError>,
+        manual: schedule::Strategy,
+        pins: Pins,
+        mode: Mode,
+    ) -> Result<((PhysicalPlan, Rc<PlannerInput>), Selection)> {
         let manual = manual.reusable();
-        let plans = inputs.bind(move |input| {
-            if let Err(e) = self.compiler.check_incumbent(&input) {
-                return Search::invalid(e.0);
-            }
+        let (facts, manual) = (&facts, &manual);
+        let plans = inputs.bind(move |input| Search::scoped(move |scope| {
             let input = Rc::new(input);
-            let plans = if let Some(backend) = self.compiler.alternatives() {
-                backend.plans(Rc::clone(&input), self.evidence, self.profile, self.space,
-                    &self.library, manual()).map(|plans| plans.then(|p| Ok(ExportPlan::Backend(p))))
-            } else {
-                candidates(Rc::clone(&input), self.evidence, self.profile, self.space, &self.library, manual(),
-                    |record, term| self.prepare(record, term).map(ExportPlan::Fixed))
-            };
-            match plans {
-                Ok(plans) => plans.then(move |plan| Ok((plan, Rc::clone(&input)))),
-                Err(e) => Search::invalid(e.0),
+            let record = Recording::new(&input);
+            if let Err(e) = self.compiler.check_record(&record) {
+                return scope.run(Search::invalid(e.0));
             }
-        });
+            let evidence = match facts(&input) {
+                Ok(evidence) => evidence,
+                Err(e) => return scope.run(Search::invalid(e.0)),
+            };
+            if !std::ptr::eq(evidence, self.evidence)
+                && (evidence.dataset != self.evidence.dataset || evidence.targets != self.evidence.targets)
+            {
+                return scope.run(Search::invalid("recordings must share a dataset and target costs"));
+            }
+            let analysis = Analysis::new(record, evidence, self.profile, self.space);
+            let session = analysis.session();
+            let plans = if let Some(backend) = self.compiler.alternatives() {
+                backend.plans(Rc::clone(&input), &session, &self.library, manual())
+                    .map(|plans| plans.then(|p| Ok(ExportPlan::Backend(p))))
+            } else {
+                in_session(&session, &self.library, manual(),
+                    |term| self.prepare(&session, term).map(ExportPlan::Fixed))
+            };
+            scope.run(match plans {
+                Ok(plans) => plans.then(|plan| Ok((plan, Rc::clone(&input), evidence))),
+                Err(e) => Search::invalid(e.0),
+            })
+        }));
         mode.select(plans.constrain(pins.0), |_| Ok(true),
-            |(plan, _)| self.price(match plan {
+            |(plan, _, evidence)| Self::price(evidence, match plan {
                 ExportPlan::Backend(p) => p.score(),
                 ExportPlan::Fixed(p) => (&p.report, 0),
             }),
-            |(plan, input)| {
+            |(plan, input, _)| {
                 let program = match plan {
                     ExportPlan::Backend(p) => p.finish()?,
                     ExportPlan::Fixed(p) => p,
@@ -352,11 +410,11 @@ impl<'a> MacroPlanner<'a> {
         )
     }
 
-    fn price(&self, (report, preference): (&cq_cost_model::AdviceReport, usize))
+    fn price(evidence: &DatasetEvidence, (report, preference): (&cq_cost_model::AdviceReport, usize))
         -> Result<impl Ord + use<>, ExportError>
     {
         let bound = report.whole_run.as_ref()
-            .map(|cost| bounds::upper(cost, self.evidence)).transpose()?.flatten();
+            .map(|cost| bounds::upper(cost, evidence)).transpose()?.flatten();
         let score = bound.map(|q| q.exact().map_err(|e| ExportError(e.to_string()))).transpose()?;
         Ok((score.is_none(), score, preference))
     }
@@ -371,7 +429,7 @@ impl<'a> MacroPlanner<'a> {
         mode.select(
             plans,
             |_| Ok(true),
-            |f| self.price(score(f)),
+            |f| Self::price(self.evidence, score(f)),
             |winner| finish(winner)?.residualize(),
             identity,
         )

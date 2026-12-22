@@ -452,9 +452,10 @@ require join_order == [S, R];
 ```
 
 The generator runs once per reached rule schedule, before selection.
-Both policies see the same initial model; neither inherits exclusions or
-index charges from the other. Within **one** branch a second rule can reuse
-the first rule's index. A manual order that changes the checked valuation
+For one export, the built-in planners share the checked Round and initial
+model across rule schedules, discovery solves and policies. They do not
+share winners, exclusions or index charges. Within **one** branch a second
+rule can reuse the first rule's index. A manual order that changes the checked valuation
 rebuilds the affected branch's model and calls that policy again. It does
 not run the generator again. Supplying a second policy via
 `Statement::order_policy` is an error.
@@ -464,6 +465,9 @@ Replay reconstructs the chosen branch without pricing its siblings. This
 does not enumerate every possible join order. Use `Library::refine` instead
 when a family must inspect a solved plan; installing a refiner still incurs
 its discovery solve.
+Each export and each replay starts fresh. The planner does not use the
+recorded hash as a cache key or skip a provider's replay guard. Calling
+`Schedule::realize` or `Schedule::plan` yourself starts a separate solve.
 
 ### Comparing physical plans after one solve
 
@@ -1542,6 +1546,33 @@ rejects the whole search. Equivalent orders give one site, not additional
 physical join plans. A symmetric self-join has one deterministic mapping;
 alternative projections arising from its symmetries are not enumerated.
 
+#### Sharing a join within one rule
+
+Append `within_rule` to bounded discovery (`subsets` or `unordered`) to
+allow two disjoint uses in the same rule as well as uses across rules.
+This is an argument to the `views::factor` library operation, not a
+scheduler keyword. Existing graphs without it still require two rules.
+
+```datalog
+struct Supported;
+relation Seed(x:u32) = (seed);
+relation Edge(a:u32,x:u32) = (edges);
+relation Guard(x:u32,y:u32) = (guard);
+relation Reach(x:u32);
+output Reach;
+Start: Reach(x) :- Seed(x);
+Step: Reach(x) :- Reach(a), Edge(a,x), Reach(b), Edge(b,y), Guard(x,y);
+```
+
+With `views::factor[joins, subsets(2, 10), within_rule]` and
+`--bind 'joins.Step@0..2=materialize'`, the helper is
+`H(x) :- Reach(a), Edge(a,x)` and `Step` reads `H(x), H(y), Guard(x,y)`.
+The two calls need not have the same predecessor. The ten pairs in
+`Step` exhaust the discovery budget. If the first match overlaps every
+other match, `materialize` reserves the first live match with a disjoint
+partner and fills around it. If there is no such pair, there is no
+decision. Use `inline` to keep the original reads.
+
 #### Checking a factored query with Rocq
 
 Save the original Source and the output of `cq-compile --emit source`
@@ -1553,6 +1584,12 @@ cargo run --quiet --locked -p cq-datalog-stratify --example factor_proof -- \
     original.dl factored.dl > Factor.v
 coqc -Q doc/formal/proofs/routes Routes -Q doc/formal/proofs/calculus Calculus Factor.v
 ```
+
+`certified_round` checks a second interpretation of the positive rules:
+compute the helpers from the current snapshot, then use them immediately
+in the public rules. This gives the original one-round result. The Rust
+rewrite emits **ordinary private relations**, not this temporary schedule;
+its guarantee is about final results, not matching round numbers.
 
 The exporter checks the pair without the graph or bindings. It can
 backtrack on repeated reads. It rejects unchanged inputs and unrelated
@@ -1606,6 +1643,167 @@ all original predicates for every input, without assuming valid strata.
 Opaque Rust expressions in unchanged rules leave only the conditional
 theorems above; the exporter reports this on stderr. In both cases the
 parser and conversion to numbered clauses remain trusted.
+
+### Checking recursive view maintenance
+
+Suppose `Reach(x,y)` starts with `Edge(x,y)` and grows by joining
+`Reach(x,y), Edge(y,z)` to produce `Reach(x,z)`. Can the planner discard
+the first column of `Reach` if the query only asks for destinations?
+This optional Source-to-Source guard answers yes and returns its input
+unchanged. It checks a proposed representation, not its cost.
+
+```text
+fn(src) {
+    checked <- views::require_maintenance[100000,
+        stored { Dest(y) :- Reach(_,y); Edges(x,y) :- Edge(x,y); }
+        incoming { D(y) :- Reach(_,y); E(x,y) :- Edge(x,y); }
+        temporary { Next(y) :- Reach(_,y); Links(x,y) :- Edge(x,y); }
+        query { Answer(y) :- Reach(_,y); }
+    ](src);
+    return checked;
+}
+```
+
+Each clause in `stored` proposes one relation. Each `incoming` clause
+describes what the updater can see of an arbitrary insertion batch, **not**
+what it can read from the old database. Each `temporary` clause describes
+a view of the next round. These three blocks can be empty. Names on their
+left are labels; bodies always read the original predicates. The nonempty
+`query` block is a union of clauses with one head name and arity.
+
+The planner repeatedly removes views that cannot be computed both after
+one round and after a batch, using the current stored views. It tries
+the temporary views first for the round and falls back to direct rewriting
+if they fail. It then checks the query on the survivors. Replacing the
+stored `Edges` with only `Edges(x) :- Edge(x,_);` loses the destination
+needed for the next round, even if each batch still supplies full edges.
+
+For a report, parse the bracket contents as
+`cq_datalog_stratify::fold_projection::maintenance::Request` and call
+`select(&source)`. `retained` lists zero-based stored positions, `feasible`
+reports query coverage, `factored` records whether a nonempty temporary
+proposal worked on the survivors, and `work` counts charged search units.
+`select_factored(&source, &target)` also tries the private definitions of
+a checked `views::factor` rewrite as temporary views.
+
+The first argument limits search work across all iterations: branch
+construction, view expansion and matching (including failed probes).
+Exhaustion is an error, not evidence of infeasibility. This is not a time
+or memory limit. The test assumes set semantics, positive variable atoms
+(`_` is fresh per occurrence) and direct, bound outputs. Run it before
+specialization or hoisting and without a round observer. It checks all
+snapshots, not just reachable states. It neither changes generated code
+nor establishes that a smaller state is faster.
+
+### Compiling an insertion program
+
+`views::maintenance` takes the same arguments as the guard above but
+starts from the original **tokens**. It generates a new Source with a
+different interface. For the same `Paths` example, save this graph as
+`update.graph`:
+
+```text
+fn(tokens) {
+    update <- views::maintenance[100000,
+        stored { Dest(y) :- Reach(_,y); Edges(x,y) :- Edge(x,y); }
+        incoming { D(y) :- Reach(_,y); E(x,y) :- Edge(x,y); }
+        temporary { Next(y) :- Reach(_,y); Links(x,y) :- Edge(x,y); }
+        query { Answer(y) :- Reach(_,y); }
+    ](tokens);
+    return update;
+}
+```
+
+```sh
+cargo run --locked -p cq-datalog-schedules --bin cq-compile -- \
+  --source paths.dl --graph update.graph --emit source --out update.dl
+```
+
+Use the generated Source as the body of `cq_datalog::datalog!`. The
+equivalent Rust planner entry is `request.compile(&source)` or
+`request.compile_factored(&source, &target)` for a checked factor proposal.
+Compilation fails if the reader is infeasible or search exhausts its limit.
+
+- `old_0`, `old_1`, … supply **all** previous stored results in dense
+  `retained` order. Start with empty relations for an empty database.
+- `batch_0`, `batch_1`, … supply the declared incoming views of this
+  batch alone, in request order. In this example `batch_0` contains the
+  destinations of newly supplied `Reach` seeds and `batch_1` contains
+  the inserted edges. With only new edges, leave `batch_0` empty.
+- Outputs are `State0`, `State1`, … followed by `Answer`. Feed the
+  state outputs back as the next old inputs. Here they are the set of
+  destinations and the full edge set. Empty and overlapping batches
+  are allowed. A zero-column proposition uses one `()` column: the set
+  is empty for false and contains `((),)` for true.
+
+All seed rules read the same old state and incoming views. Recursive
+rules read the new state, optionally through private `Temp` relations.
+The result is the least fixed point; the private relations can change
+round counts. Plan and compile this new Source normally. It does not
+inherit the old program's storage choices, evidence or observer.
+
+### Searching maintained representations
+
+`views::representations` searches a finite `stored` catalogue instead
+of committing to the greatest maintainable subset. For `Paths`, the
+following graph offers both full reachability and just its destinations.
+The insertion interface must therefore provide full `Reach` seeds.
+The query still observes only destinations.
+
+```text
+fn(tokens) {
+    update <- views::representations[paths, 3, 100000,
+        stored { P(x,y) :- Reach(x,y); D(y) :- Reach(_,y); E(x,y) :- Edge(x,y); }
+        incoming { R(x,y) :- Reach(x,y); E(x,y) :- Edge(x,y); }
+        temporary { R(x,y) :- Reach(x,y); E(x,y) :- Edge(x,y); }
+        query { Answer(y) :- Reach(_,y); }
+    ](tokens);
+    return update;
+}
+```
+
+`paths.state` has one bit per **original** stored position. `111`,
+`101` and `011` survive. `011` has `Old0` for destinations and `Old1`
+for edges. Keep using that layout for feedback; another layout's state
+is not interchangeable. `paths.round=direct` is available for all
+three. `factored` is available only when the temporary views can be
+built and suffice to recover the state. `011` cannot recover full
+reachability. To replay one implementation, save this as `search.graph`:
+
+```sh
+cargo run --locked -p cq-datalog-schedules --bin cq-compile -- \
+  --source paths.dl --graph search.graph --emit source --out projected.dl \
+  --bind paths.state=011 --bind paths.round=direct
+```
+
+The first limit (3) counts distinct feasible states, not deletion paths
+or round implementations. The second (100000) bounds shared synthesis
+work, including failed probes. Exhaustion is an error, not a partial
+minimum. Replay checks reachability and skips unselected implementations.
+
+For cost selection use the [Rust example](../planning/planners/datalog/tests/representations.rs).
+Pass `request.representations(source)?` to
+`cq_datalog_schedules::views::representations`. Use `then` to attach
+evidence with `plan.with_evidence(&facts)?` and export the generated
+program, or `bind` to explore multiple lowerings. Supply one evidence
+document for the same snapshot and insertion, binding `Old0`, `Old1`, …
+by **original** position and `Batch0`, `Batch1`, … in incoming order,
+with columns `c0`, `c1`, … . Bind derived `StateN` facts by original
+position too, separately from the old inputs. Collect the actual view
+statistics, not counts from the original base tables. Input counts alone
+may leave whole-run cost unknown. Recursive run facts are specific to
+one generated program and must not be shared across different programs.
+Use `MacroPlanner::plan_with_facts` to look up each recording's own
+document, with identical dataset identity and target costs. Missing
+whole-run prices sort after known ones; if all are missing, the winner
+is **not** evidence of a cost improvement. With common facts,
+`MacroPlanner::plan_with_input` suffices. Both return the winning
+recording, pipeline and receipt. The plan limit
+counts matching complete candidates. It ranks one invocation under
+the existing cost model, not a sequence of future batches or the cost
+of migrating between layouts. Use the winning recording's Source, not
+the original query. `--emit program` for ordinary same-interface
+rewrites is not a maintenance entry point.
 
 ### Scheduling MiniLinq inside a rule
 

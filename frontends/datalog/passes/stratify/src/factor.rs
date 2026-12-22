@@ -147,6 +147,13 @@ pub enum Discovery {
     },
 }
 
+/// Which disjoint calls can justify a shared definition.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Sharing {
+    AcrossRules,
+    AcrossOccurrences,
+}
+
 #[derive(Hash, PartialEq, Eq)]
 enum Symbol {
     Relation(usize),
@@ -256,7 +263,11 @@ impl Orders {
 // Intern ordered, alpha-normalized prefixes. Traverse only interval
 // extensions by default. Subset discovery also visits later siblings;
 // undo just the bindings introduced by the atom being popped.
-fn index(rules: &[Option<Rule>], discovery: Discovery) -> Option<Vec<Vec<Occurrence>>> {
+fn index(
+    rules: &[Option<Rule>],
+    discovery: Discovery,
+    sharing: Sharing,
+) -> Option<Vec<Vec<Occurrence>>> {
     let mut remaining = match discovery {
         Discovery::Unordered { limit, .. } => Some(limit),
         _ => None,
@@ -355,7 +366,10 @@ fn index(rules: &[Option<Rule>], discovery: Discovery) -> Option<Vec<Vec<Occurre
     }
     let mut groups: Vec<_> = postings
         .into_values()
-        .filter(|sites| sites[0].rule != sites.last().unwrap().rule)
+        .filter(|sites| match sharing {
+            Sharing::AcrossRules => sites[0].rule != sites.last().unwrap().rule,
+            Sharing::AcrossOccurrences => sites.len() >= 2,
+        })
         .collect();
     // Postings are visited in (rule, lexicographic path) order.
     groups.sort_unstable_by(|a, b| {
@@ -376,6 +390,7 @@ struct Catalog {
     positions: BTreeMap<String, usize>,
     rules: Vec<Option<Rule>>,
     groups: Vec<Vec<Occurrence>>,
+    sharing: Sharing,
 }
 
 #[derive(Clone)]
@@ -398,6 +413,19 @@ impl Factors {
     }
 
     pub fn discover_with(source: Program, discovery: Discovery) -> syn::Result<Self> {
+        Self::discover_sharing(source, discovery, Sharing::AcrossRules)
+    }
+
+    pub fn discover_sharing(
+        source: Program,
+        discovery: Discovery,
+        sharing: Sharing,
+    ) -> syn::Result<Self> {
+        ensure(
+            sharing == Sharing::AcrossRules || !matches!(discovery, Discovery::Intervals),
+            &source.name,
+            "within-rule sharing requires bounded discovery",
+        )?;
         let positions = source::contract::check(&source)?.positions;
         let rules = if eligible(&source) {
             source
@@ -422,7 +450,7 @@ impl Factors {
                 "factor subset limit exceeded; reduce the width or raise the discovery limit",
             )?;
         }
-        let groups = index(&rules, discovery).ok_or_else(|| {
+        let groups = index(&rules, discovery, sharing).ok_or_else(|| {
             syn::Error::new_spanned(
                 &source.name,
                 "factor order limit exceeded; reduce the width or raise the discovery limit",
@@ -434,6 +462,7 @@ impl Factors {
                 positions,
                 rules,
                 groups,
+                sharing,
             }),
             next: 0,
             picked: Rc::new(BTreeMap::new()),
@@ -445,7 +474,7 @@ impl Factors {
         &self.catalog.source
     }
 
-    fn available(&self) -> impl Iterator<Item = &Occurrence> {
+    fn available(&self) -> impl Iterator<Item = &Occurrence> + Clone {
         self.catalog.groups[self.next].iter().filter(|s| {
             !self
                 .picked
@@ -459,11 +488,15 @@ impl Factors {
             // Ordinary IDBs cannot represent zero-column propositions.
             let mut first = None;
             let mut live = false;
-            let viable = self.available().any(|s| {
+            let across_rules = self.available().any(|s| {
                 live |= s.live;
                 *first.get_or_insert(s.rule) != s.rule && live
             });
-            if viable {
+            if across_rules
+                || (live
+                    && self.catalog.sharing == Sharing::AcrossOccurrences
+                    && shareable(self.available()).is_some())
+            {
                 break;
             }
             self.next += 1;
@@ -640,8 +673,15 @@ impl Factors {
     }
 }
 
+// A usable family contains a live site with a disjoint partner. The first
+// live site alone need not work: it can intersect both ends of a valid pair.
+fn shareable<'a>(sites: impl Iterator<Item = &'a Occurrence> + Clone) -> Option<&'a Occurrence> {
+    sites
+        .clone()
+        .find(|s| s.live && sites.clone().any(|t| !s.overlaps(t)))
+}
+
 // The short label denotes exactly one set, not a second path to that set.
-// If leftmost selection hides every live use, reserve the first live one.
 fn greedy(sites: &[Occurrence]) -> Vec<Occurrence> {
     let mut result = Vec::new();
     let mut fill = |required: Option<&Occurrence>| {
@@ -659,10 +699,10 @@ fn greedy(sites: &[Occurrence]) -> Vec<Occurrence> {
                 result.push(s.clone());
             }
         }
-        result.iter().any(|s| s.live)
+        result.len() >= 2 && result.iter().any(|s| s.live)
     };
     if !fill(None) {
-        fill(sites.iter().find(|s| s.live));
+        fill(shareable(sites.iter()));
     }
     result
 }
@@ -755,13 +795,19 @@ impl FactorDomain {
             }) {
                 continue;
             }
+            let within = space.catalog.sharing == Sharing::AcrossOccurrences;
             let multiple = previous
                 .as_ref()
-                .is_some_and(|p| p.multiple || p.site.rule != site.rule);
+                .is_some_and(|p| within || p.multiple || p.site.rule != site.rule);
             let live = site.live || previous.as_ref().is_some_and(|p| p.live);
             // An extension must still be able to supply each missing
             // property. Disjointness is checked against every earlier call.
-            if (!multiple && site.rule == last_rule) || (!live && index >= group.last_live) {
+            let last = if within {
+                index + 1 == group.sites.len()
+            } else {
+                site.rule == last_rule
+            };
+            if (!multiple && last) || (!live && index >= group.last_live) {
                 continue;
             }
             let calls = Rc::new(Calls {
@@ -788,7 +834,7 @@ fn read<'a>(name: &Ident, args: impl Iterator<Item = &'a Ident>) -> Atom {
     syn::parse_quote!(#name(#(#args),*))
 }
 
-fn schema(
+pub(crate) fn schema(
     source: &Program,
     name: &Ident,
     columns: impl Iterator<Item = (usize, usize)>,
@@ -808,7 +854,7 @@ fn schema(
 struct Definition {
     rule: Rule,
     needed: Vec<bool>,
-    callers: BTreeSet<usize>,
+    calls: usize,
 }
 
 // Definition variables are numbered on first use. Bind them in that
@@ -1114,7 +1160,7 @@ fn check_changed(
             Definition {
                 needed: vec![false; rule.head.len()],
                 rule,
-                callers: BTreeSet::new(),
+                calls: 0,
             },
         );
     }
@@ -1161,7 +1207,9 @@ fn check_changed(
                 calls += 1;
             }
             let def = definitions.get_mut(&symbol_name(&atom.relation)).unwrap();
-            def.callers.insert(caller);
+            // Reconstruction consumes disjoint original positions, even
+            // for two uses of the same template in one valuation.
+            def.calls += 1;
             for (slot, live) in def.needed.iter_mut().zip(needed) {
                 *slot |= live;
             }
@@ -1176,9 +1224,9 @@ fn check_changed(
     }
     for def in definitions.values() {
         ensure(
-            def.callers.len() >= 2 && def.needed.iter().all(|&live| live),
+            def.calls >= 2 && def.needed.iter().all(|&live| live),
             target,
-            "a factor must project exactly the live union of at least two rules",
+            "a factor must project exactly the live union of at least two calls",
         )?;
     }
     Ok(())
@@ -1284,6 +1332,42 @@ mod tests {
         let second = &choices["materialize(P@1..3,Q@0..2)"];
         check(default.source(), second).unwrap();
         assert!(default.validate(second).is_err());
+    }
+
+    #[test]
+    fn within_rule_requires_a_disjoint_live_pair() {
+        let source: Program = syn::parse_quote! {
+            struct Paths;
+            relation E(x:u32,y:u32) = (e);
+            relation A(x:u32);
+            output A;
+            P: A(x) :- E(x,y), E(y,z), E(z,w);
+        };
+        let space = Factors::discover_sharing(
+            source,
+            Discovery::Subsets {
+                max_atoms: 2,
+                limit: 3,
+            },
+            Sharing::AcrossOccurrences,
+        )
+        .unwrap();
+        assert!(space.site().is_none());
+
+        // The first match blocks both others. Greedy must restart from
+        // the live partner, not publish a helper that is used only once.
+        let site = |a, b| Occurrence {
+            rule: 0,
+            start: a,
+            end: b + 1,
+            sparse: Some(Rc::from([a, b])),
+            order: None,
+            live: true,
+        };
+        let sites = [site(0, 2), site(0, 3), site(1, 2)];
+        let calls = greedy(&sites);
+        assert_eq!(calls.len(), 2);
+        assert!(calls == sites[1..]);
     }
 
     #[test]

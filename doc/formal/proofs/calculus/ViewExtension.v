@@ -548,19 +548,38 @@ Module Certificate.
     (if list_eq_dec source_eq_dec (ungrouped cs bs) src then true else false) &&
     (if list_eq_dec statement_eq_dec (map (written hs) cs) dst then true else false).
 
-  Theorem checked hs cs src dst : certify hs cs src dst = true -> law hs src dst.
+  (* The same certificate licenses two distinct implementations: an
+     extra recursive predicate, or a local binding on one snapshot. *)
+  Lemma checked_parts hs cs src dst : certify hs cs src dst = true ->
+      exists bs, check hs cs = true /\
+        Forall2 (fun c b => Permutation (expand hs (parts c)) b) cs bs /\
+        ungrouped cs bs = src /\ map (written hs) cs = dst.
   Proof.
     unfold certify. remember (map (fun p => body (snd p)) src) as bs. clear Heqbs.
     rewrite !andb_true_iff. intros [[[C P] S] T].
     destruct (list_eq_dec source_eq_dec (ungrouped cs bs) src) as [<-|]; [|discriminate].
     destruct (list_eq_dec statement_eq_dec (map (written hs) cs) dst) as [<-|]; [|discriminate].
-    clear S T. intros D input keep M a. apply matches_spec in P. symmetry.
-    refine (least_extension (source_rules input keep (ungrouped cs bs))
-      (helpers hs input) (target_rules input keep (map (written hs) cs))
-      (helpers_positive hs input) _ _ (inl a)).
-    - intros s t h k S H x X. apply after. apply after in X.
-      exact (rewritten_positive hs cs input keep M s t h k S H x X).
-    - intros s x. rewrite before, after. now apply permuted_inline.
+    exists bs. apply matches_spec in P. auto.
+  Qed.
+
+  Theorem local_binding hs cs src dst : certify hs cs src dst = true ->
+      forall (D : Type) (input : nat * list D -> Prop) keep s a,
+        source_rules input keep src s a <->
+        target_rules input keep dst s (helpers hs input s) a.
+  Proof.
+    intros H D input keep s a. destruct (checked_parts _ _ _ _ H) as [bs [C [P [<- <-]]]].
+    rewrite before, after. now apply permuted_inline.
+  Qed.
+
+  Theorem checked hs cs src dst : certify hs cs src dst = true -> law hs src dst.
+  Proof.
+    intros H D input keep M a. symmetry.
+    refine (least_extension (source_rules input keep src)
+      (helpers hs input) (target_rules input keep dst)
+      (helpers_positive hs input) _ (local_binding _ _ _ _ H D input keep) (inl a)).
+    destruct (checked_parts _ _ _ _ H) as [bs [_ [_ [_ <-]]]].
+    intros s t h k S U x X. apply after. apply after in X.
+    exact (rewritten_positive hs cs input keep M s t h k S U x X).
   Qed.
 
   (* Liveness and expansion are identical for both targets. Only the
@@ -632,6 +651,7 @@ Print Assumptions permuted_inline.
 Print Assumptions checked_permuted_program.
 Print Assumptions Certificate.same_bag_spec.
 Print Assumptions Certificate.matches_spec.
+Print Assumptions Certificate.local_binding.
 Print Assumptions Certificate.checked.
 Print Assumptions Certificate.swapped_arguments.
 Print Assumptions Certificate.repeated_read.

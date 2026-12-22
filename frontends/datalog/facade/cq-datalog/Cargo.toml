@@ -67,6 +67,10 @@ name = "fold_projection"
 path = "../../tests/fold_projection.rs"
 
 [[test]]
+name = "maintenance"
+path = "../../tests/maintenance.rs"
+
+[[test]]
 name = "per_hole"
 path = "../../tests/per_hole.rs"
 

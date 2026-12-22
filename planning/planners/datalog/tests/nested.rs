@@ -967,6 +967,177 @@ fn factor_interposed_reads_keep_the_skipped_join_key() {
 }
 
 #[test]
+fn recursive_maintenance_guard() {
+    use round::seminaive::source::Program;
+    let source: Program = syn::parse_quote! {
+        struct Paths;
+        relation Edge(x:u32,y:u32) = (edges);
+        relation Reach(x:u32,y:u32);
+        output Reach;
+        Reach(x,y) :- Edge(x,y);
+        Reach(x,z) :- Reach(x,y), Edge(y,z);
+    };
+    let graph = include_str!("../../../../doc/pipeline.md")
+        .split_once("### Checking recursive view maintenance").unwrap().1
+        .split_once("```text\n").unwrap().1.split_once("```").unwrap().0;
+    let lib = library().unwrap();
+    let run = |g| lib.compile_graph::<Program, Program, _>((), g).unwrap()(source.clone());
+    assert_eq!(run(graph).unwrap(), source);
+    let missing = graph.replace("Edges(x,y) :- Edge(x,y);", "Edges(x) :- Edge(x,_);");
+    assert!(run(&missing).unwrap_err().to_string().contains("no maintainable subset"));
+    assert!(run(&graph.replace("100000", "0")).unwrap_err().to_string().contains("work limit"));
+
+    let entry = include_str!("../../../../doc/pipeline.md")
+        .split_once("### Compiling an insertion program").unwrap().1
+        .split_once("```text\n").unwrap().1.split_once("```").unwrap().0;
+    let generate = |g: &str| {
+        lib.compile_graph::<proc_macro2::TokenStream, Program, _>((), g).unwrap()(
+            source.to_token_stream(),
+        )
+    };
+    let selected = generate(entry).unwrap();
+    assert_eq!(selected.outputs.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        ["State0", "State1", "Answer"]);
+    assert!(selected.declarations.iter().any(|r| r.name == "Temp0"));
+    let fallback = generate(&entry.replace("Next(y) :- Reach(_,y);", "")).unwrap();
+    assert!(!fallback.declarations.iter().any(|r| r.name == "Temp0"));
+    for program in [selected, fallback] {
+        cq_datalog_stratify::compile(&program).unwrap();
+    }
+    assert!(generate(&entry.replace("100000", "0")).unwrap_err().to_string().contains("work limit"));
+}
+
+#[test]
+fn factor_within_rule_uses_independent_witnesses() {
+    use cq_datalog_schedules::views::factor_bindings;
+    use cq_datalog_stratify::factor;
+    use round::seminaive::source::{self, Program};
+    let original: Program = syn::parse_quote! {
+        struct Supported;
+        relation Seed(x:u32) = (seed);
+        relation Edge(a:u32,x:u32) = (edges);
+        relation Guard(x:u32,y:u32) = (guard);
+        relation Reach(x:u32);
+        output Reach;
+        Start: Reach(x) :- Seed(x);
+        Step: Reach(x) :- Reach(a), Edge(a,x), Reach(b), Edge(b,y), Guard(x,y);
+    };
+    let edits = Bindings::from([("joins.Step@0..2".into(), "materialize".into())]);
+    let pins = |opts, edits| factor_bindings(&opts, original.clone(), edits);
+    assert!(pins(syn::parse_quote!(joins, subsets(2, 10)), edits.clone()).is_err());
+    assert!(pins(syn::parse_quote!(joins, subsets(2, 9), within_rule), edits.clone()).is_err());
+    let opts = || syn::parse_quote!(joins, subsets(2, 10), within_rule);
+    let lib = library().unwrap();
+    let search = || {
+        lib.search::<_, Program, _>(
+            (),
+            "fn(s) { t <- views::factor[joins, subsets(2, 10), within_rule](s); return t; }",
+            || Ok(original.clone()),
+        )
+        .unwrap()
+    };
+    assert_eq!(search().replay(&pins(opts(), Bindings::new()).unwrap()).unwrap(), original);
+    let mut target = search().replay(&pins(opts(), edits).unwrap()).unwrap();
+    let helper = &target.rules[2].head.relation;
+    let def: source::Query = syn::parse_quote!(#helper(x) :- Reach(a), Edge(a,x););
+    let step: source::Query = syn::parse_quote!(Reach(x) :- #helper(x), #helper(y), Guard(x,y););
+    assert_eq!(target.rules[2], def);
+    assert_eq!(target.rules[1], step);
+    let sites = factor::witnesses(&original, &target).unwrap();
+    assert_eq!(sites[&(1, 0)], [0, 1]);
+    assert_eq!(sites[&(1, 1)], [2, 3]);
+    cq_datalog_stratify::compile(&target).unwrap();
+    factor_pair("Within", &original, &target);
+    // The round can use H, but its external update cannot join an
+    // incoming edge with a hidden old Reach. Recheck the cut after pruning.
+    use cq_datalog_stratify::fold_projection::maintenance::Request;
+    let request: Request = syn::parse_quote! {
+        100000, stored {
+            H(x) :- Reach(a), Edge(a,x);
+            S(x) :- Seed(x);
+            E(x,y) :- Edge(x,y);
+            G(x,y) :- Guard(x,y);
+        }
+        incoming {
+            S(x) :- Seed(x);
+            E(x,y) :- Edge(x,y);
+            G(x,y) :- Guard(x,y);
+            R(x) :- Reach(x);
+        }
+        temporary { S(x) :- Seed(x); E(x,y) :- Edge(x,y); G(x,y) :- Guard(x,y); }
+        query { Q(x) :- Reach(a), Edge(a,x); }
+    };
+    let analysis = request.select_factored(&original, &target).unwrap();
+    assert_eq!(analysis.retained, [1, 2, 3]);
+    assert!(!analysis.feasible && !analysis.factored);
+    assert!(request.compile_factored(&original, &target).is_err());
+    let all: Request = syn::parse_quote! {
+        100000, stored { S(x) :- Seed(x); E(x,y) :- Edge(x,y); G(x,y) :- Guard(x,y); R(x) :- Reach(x); }
+        incoming { S(x) :- Seed(x); E(x,y) :- Edge(x,y); G(x,y) :- Guard(x,y); R(x) :- Reach(x); }
+        temporary { S(x) :- Seed(x); E(x,y) :- Edge(x,y); G(x,y) :- Guard(x,y); R(x) :- Reach(x); }
+        query { Q(x) :- Reach(x); }
+    };
+    let with_helper = all.compile_factored(&original, &target).unwrap();
+    assert!(with_helper.rules.iter().any(|q| q.head.relation == "Temp0"
+        && q.body.iter().any(|item| item.atom().is_some_and(|a| a.relation == "State3"))
+        && q.body.iter().any(|item| item.atom().is_some_and(|a| a.relation == "State1"))));
+    if let Some(dir) = std::env::var_os("CQ_ROCQ_FACTOR_PAIRS") {
+        // Only the EDB interface is supplied here. The two rule bodies,
+        // temporary view and its projection come from the serialized pair.
+        std::fs::write(std::path::Path::new(&dir).join("Within.round"), r#"
+Definition base := [rule [(0,[Some 0])] [0];
+                    rule [(1,[Some 0;Some 1])] [0;1];
+                    rule [(2,[Some 0;Some 1])] [0;1]].
+Definition proposed := hs ++ base.
+Definition stored := proposed ++ tl (map snd src).
+Example discovered_cut :
+  FactoredRound.accepts (by_owner src) stored proposed = true /\
+  FactoredRound.accepts (by_owner src) stored base = false /\
+  forallb (RecursiveSelection.readable (by_owner src) stored) stored = true.
+Proof. vm_compute. repeat split. Qed.
+Print Assumptions discovered_cut.
+"#).unwrap();
+    }
+    target.rules[1] = syn::parse_quote!(Reach(x) :- #helper(x), #helper(x), Guard(x,y););
+    source::contract::check(&target).unwrap();
+    assert!(factor::check(&original, &target).is_err());
+    assert!(request.select_factored(&original, &target).is_err());
+    assert!(all.compile_factored(&original, &target).is_err());
+}
+
+#[test]
+fn factor_within_rule_pins_a_proper_subset_of_calls() {
+    use cq_datalog_schedules::views::factor_bindings;
+    use round::seminaive::source::{self, Program};
+    let original: Program = syn::parse_quote! {
+        struct Chain;
+        relation E(x:u32,y:u32) = (e);
+        relation F(x:u32,y:u32) = (f);
+        relation A(x:u32,y:u32);
+        output A;
+        P: A(x,z) :- E(x,a), F(a,b), E(b,c), F(c,d), E(d,e), F(e,z);
+    };
+    let pins = |arm: &str| factor_bindings(
+        &syn::parse_quote!(joins, unordered(2, 21), within_rule),
+        original.clone(),
+        Bindings::from([("joins.P@0..2".into(), arm.into())]),
+    );
+    assert!(pins("materialize(P@0..2)").is_err());
+    assert!(pins("materialize(P@0..2,P@1..3)").is_err());
+    let selected = pins("materialize(P@0..2,P@4..6)").unwrap();
+    let target = library().unwrap().search::<_, Program, _>(
+        (),
+        "fn(s) { t <- views::factor[joins, unordered(2, 21), within_rule](s); return t; }",
+        || Ok(original.clone()),
+    ).unwrap().replay(&selected).unwrap();
+    let helper = &target.rules[1].head.relation;
+    let expected: source::Query = syn::parse_quote!(A(x,z) :- #helper(x,b), E(b,c), F(c,d), #helper(d,z););
+    assert_eq!(target.rules[0], expected);
+    cq_datalog_stratify::factor::check(&original, &target).unwrap();
+    factor_pair("WithinSubset", &original, &target);
+}
+
+#[test]
 fn factor_after_reuse_below_negation() {
     use round::seminaive::source::{self, Program};
     let original: Program = syn::parse_quote! {

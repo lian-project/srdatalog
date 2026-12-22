@@ -1,11 +1,11 @@
 //! Check compiler records and adopt cost-model proposals through production.
 use cq_cost_model::{AdviceReport, Decision, IndexDemand, Listing, Model, Space, bounds};
 use cq_cost_model::estimate::{Profile, Synthesized};
-use std::rc::Rc;
-use cq_cost_model::record::{CheckedIr, ExportError, PlannerInput, Result};
+use std::{cell::OnceCell, rc::Rc};
+use cq_cost_model::record::{ExportError, PlannerInput, Result, Target};
 use cq_evidence::DatasetEvidence;
 use cq_lang_datalog_round as round;
-use crate::export::CheckInput;
+use crate::export::Recording;
 
 pub mod advice;
 pub mod estimate;
@@ -32,32 +32,72 @@ struct Prepared<'a> {
     recorded: Option<Rc<round::Program>>,
 }
 
-fn prepare<'a>(
-    input: &'a PlannerInput, evidence: &'a DatasetEvidence, target: &'a str,
-    space: Space, profile: Option<&'a Profile>, synthesized: &'a mut Option<Synthesized>,
-) -> Result<Prepared<'a>> {
-    input.check()?;
-    let dataset = dataset(input, evidence)?;
-    let recorded = match &input.checked_ir {
-        CheckedIr::Datalog { .. } => Some(Rc::new(advice::recorded(input)?)),
-        CheckedIr::Cq {} => None,
-    };
-    *synthesized = profile.map(|profile| {
-        let program = recorded.as_ref().ok_or_else(|| error("derived-relation estimates need a recorded Datalog Round"))?;
-        cq_cost_model::estimate::synthesize(input, evidence, profile, estimate::project(program, evidence)?)
-    }).transpose()?;
-    let mut model = Model::new(dataset, target, space, profile.zip(synthesized.as_ref()))?;
-    if let Some(program) = &recorded {
-        let source = &program.storage.seminaive.strata.source;
-        if source.declared_evidence.is_some() {
-            let measured = synthesized.as_ref().map_or(evidence, |extended| &extended.evidence);
-            model.infer_rows(|| Ok((inferred::project(source)?, inferred::bound(source, measured)?)), |at| {
-                let owner = program.context.owner(at);
-                program.context.strata.iter().any(|s| !s.steps.is_empty() && s.members.contains(&owner))
-            })?;
-        }
+/// The model borrows its synthesized statistics. Keep their storage in
+/// the enclosing scope, separate from the cell containing the model.
+pub(crate) struct Analysis<'a> {
+    record: Recording<'a>,
+    evidence: &'a DatasetEvidence,
+    target: &'a str,
+    space: Space,
+    profile: Option<&'a Profile>,
+    history: OnceCell<Result<Synthesized>>,
+}
+
+impl<'a> Analysis<'a> {
+    pub(crate) fn new(record: Recording<'a>, evidence: &'a DatasetEvidence, profile: Option<&'a Profile>, space: Space) -> Self {
+        let target = match record.input().configuration.target {
+            Target::Gpu => "gpu",
+            Target::Cpu => "cpu",
+            Target::CpuPar => "cpu-par",
+        };
+        Self { record, evidence, target, space, profile, history: OnceCell::new() }
     }
-    Ok(Prepared { model, recorded })
+
+    pub(crate) fn session(&self) -> Session<'_> {
+        Session { analysis: self, initial: OnceCell::new() }
+    }
+
+    fn prepare(&self) -> Result<Prepared<'_>> {
+        let input = self.record.input();
+        let recorded = self.record.validate()?.cloned();
+        let evidence = self.evidence;
+        let dataset = dataset(input, evidence)?;
+        let synthesized = self.profile.map(|profile| {
+            self.history.get_or_init(|| {
+                let program = recorded.as_ref().ok_or_else(|| error("derived-relation estimates need a recorded Datalog Round"))?;
+                cq_cost_model::estimate::synthesize(input, evidence, profile, estimate::project(program, evidence)?)
+            }).as_ref().map_err(Clone::clone)
+        }).transpose()?;
+        let mut model = Model::new(dataset, self.target, self.space, self.profile.zip(synthesized))?;
+        if let Some(program) = &recorded {
+            let source = &program.storage.seminaive.strata.source;
+            if source.declared_evidence.is_some() {
+                let measured = synthesized.map_or(evidence, |extended| &extended.evidence);
+                model.infer_rows(|| Ok((inferred::project(source)?, inferred::bound(source, measured)?)), |at| {
+                    let owner = program.context.owner(at);
+                    program.context.strata.iter().any(|s| !s.steps.is_empty() && s.members.contains(&owner))
+                })?;
+            }
+        }
+        Ok(Prepared { model, recorded })
+    }
+}
+
+/// Preparation.substitution: one immutable question per export. Demand the
+/// answer only at a solve, after preflight, pins and per-term validation.
+pub(crate) struct Session<'a> {
+    analysis: &'a Analysis<'a>,
+    initial: OnceCell<Result<Prepared<'a>>>,
+}
+
+impl Session<'_> {
+    pub(crate) fn input(&self) -> &PlannerInput { self.analysis.record.input() }
+    pub(crate) fn evidence(&self) -> &DatasetEvidence { self.analysis.evidence }
+
+    fn solver<'s>(&'s self, requirements: orders::Requirements<'s>) -> Result<Solver<'s>> {
+        let initial = self.initial.get_or_init(|| self.analysis.prepare()).as_ref().map_err(Clone::clone)?;
+        Ok(Solver { analysis: self.analysis, initial, requirements })
+    }
 }
 
 /// Rank each hole's valuations by their estimated work, found by a search
@@ -103,7 +143,7 @@ pub fn listed(
     space: Space,
     profile: Option<&Profile>,
 ) -> Result<Vec<Listing>> {
-    prepare(input, evidence, target, space, profile, &mut None)?.model.listed()
+    Analysis { target, ..Analysis::new(Recording::new(input), evidence, profile, space) }.prepare()?.model.listed()
 }
 
 fn analyze_inner(
@@ -113,29 +153,14 @@ fn analyze_inner(
     space: Space,
     profile: Option<&Profile>,
 ) -> Result<AdviceReport> {
-    let problem = Problem { input, evidence, target, space, profile, requirements: Default::default() };
-    problem.prepare(&mut None)?.solve(None, |report, _, _, _| Ok(report))
-}
-
-struct Problem<'a> {
-    input: &'a PlannerInput,
-    evidence: &'a DatasetEvidence,
-    target: &'a str,
-    space: Space,
-    profile: Option<&'a Profile>,
-    requirements: orders::Requirements<'a>,
+    let analysis = Analysis { target, ..Analysis::new(Recording::new(input), evidence, profile, space) };
+    analysis.session().solver(Default::default())?.solve(None, |report, _, _, _| Ok(report))
 }
 
 struct Solver<'a> {
-    problem: &'a Problem<'a>,
-    initial: Prepared<'a>,
-}
-
-impl Problem<'_> {
-    fn prepare<'a>(&'a self, synthesized: &'a mut Option<Synthesized>) -> Result<Solver<'a>> {
-        let initial = prepare(self.input, self.evidence, self.target, self.space, self.profile, synthesized)?;
-        Ok(Solver { problem: self, initial })
-    }
+    analysis: &'a Analysis<'a>,
+    initial: &'a Prepared<'a>,
+    requirements: orders::Requirements<'a>,
 }
 
 impl Solver<'_> {
@@ -146,9 +171,8 @@ impl Solver<'_> {
         policy: Option<&dyn formula::schedule::OrderPolicy>,
         finish: impl FnOnce(AdviceReport, &cq_cost_model::Proposals<'_>, Option<&Rc<round::Program>>, Option<advice::Compiled>) -> Result<T>,
     ) -> Result<T> {
-        let problem = self.problem;
-        let input = problem.input;
-        let mut search = problem.requirements.search();
+        let input = self.analysis.record.input();
+        let mut search = self.requirements.search();
         let mut finish = Some(finish);
         let mut attempt = |prepared: &Prepared<'_>| {
             let model = &prepared.model;
@@ -220,14 +244,19 @@ impl Solver<'_> {
             let finish = finish.take().expect("only the accepted solution is lowered");
             Ok(Ok(finish(report, &proposals, recorded, compiled)?))
         };
-        let mut result = attempt(&self.initial)?;
+        let mut result = attempt(self.initial)?;
         loop {
             match result {
                 Ok(solution) => return Ok(solution),
                 Err(next) => {
-                    // Only a changed valuation invalidates the prepared facts.
-                    result = attempt(&prepare(&next, problem.evidence, problem.target,
-                        problem.space, problem.profile, &mut None)?)?;
+                    // Bypass the slot: changed VO, same evidence and pricing
+                    // context. Never replace a sibling's original model.
+                    let analysis = Analysis {
+                        target: self.analysis.target,
+                        ..Analysis::new(Recording::new(&next), self.analysis.evidence,
+                            self.analysis.profile, self.analysis.space)
+                    };
+                    result = attempt(&analysis.prepare()?)?;
                 }
             }
         }

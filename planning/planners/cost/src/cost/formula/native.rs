@@ -1,7 +1,7 @@
 //! Compiler input is a solved plan, never a partially filled macro configuration.
 //! The stock operations are ordinary library entries, not syntax. A compiler
 //! can add intermediate representations without changing the interpreter.
-use crate::export::CheckInput;
+use crate::export::Recording as Export;
 
 use super::{
     CodegenPlan, ExecutionModel, ExpansionPolicy, LoweringContext, MergePolicy,
@@ -27,7 +27,7 @@ pub use super::device::GpuPlan;
 
 /// Validated graph export. Reconstructing the authored Round is one
 /// implementation of the replay obligation, not a law of all providers.
-pub struct Incumbent<'a>(&'a PlannerInput);
+pub struct Incumbent<'a>(&'a PlannerInput, Option<&'a round::Program>);
 
 impl<'a> Incumbent<'a> {
     pub fn input(&self) -> &'a PlannerInput { self.0 }
@@ -36,7 +36,7 @@ impl<'a> Incumbent<'a> {
         self,
         compare: impl FnOnce(&round::Program, &round::Program) -> Result<()>,
     ) -> Result<()> {
-        crate::cost::advice::check_incumbent(self.0, compare)
+        crate::cost::advice::check_incumbent(self.0, self.1, compare)
     }
 }
 
@@ -820,10 +820,10 @@ impl<O> Clone for Registration<O> {
 }
 
 impl<O> Registration<O> {
-    fn check_record(&self, input: &PlannerInput) -> Result<()> {
-        input.check()?;
-        (self.check_input)(input)?;
-        (self.check_incumbent)(Incumbent(input))
+    fn check_record(&self, record: &Export<'_>) -> Result<()> {
+        let program = record.validate()?;
+        (self.check_input)(record.input())?;
+        (self.check_incumbent)(Incumbent(record.input(), program.map(Rc::as_ref)))
     }
 }
 
@@ -901,7 +901,11 @@ impl<O> Compiler<O> {
     }
 
     pub fn check_incumbent(&self, input: &PlannerInput) -> Result<()> {
-        self.provider.check_record(input)
+        self.check_record(&Export::new(input))
+    }
+
+    pub(crate) fn check_record(&self, record: &Export<'_>) -> Result<()> {
+        self.provider.check_record(record)
     }
 
     pub fn select(&self, env: &PlanningContext<'_, '_>) -> Result<Resolved> {
@@ -979,29 +983,22 @@ impl BackendSearch<CodegenPlan> {
     pub(crate) fn plans<'a, I: Borrow<PlannerInput> + Clone + 'a>(
         &'a self,
         input: I,
-        evidence: &'a cq_evidence::DatasetEvidence,
-        profile: Option<&'a super::Profile>,
-        space: super::Space,
+        session: &'a super::Session<'_>,
         rules: &'a Library,
         manual: Strategy,
     ) -> Result<Search<'a, MacroCandidate<I>, ExportError>> {
         // Borrow a single recording or share an owned export by Rc. Bind
         // once per term, not once per graph leaf. The only way to construct
         // the frame and packet is from this same call to the solver.
-        let terms = crate::selection::candidates(
-            input.clone(), evidence, profile, space, rules, manual, move |record, term| {
-                term.check_input::<CodegenPlan>(record)?;
+        let terms = crate::selection::in_session(
+            session, rules, manual, move |term| {
+                term.check_input::<CodegenPlan>(session.input())?;
                 let input = input.clone();
                 Ok(Search::scoped(move |scope| {
                     let term = Rc::new(term);
                     let inputs = super::Inputs::Linked(&term);
                     let policy = term.request::<super::schedule::OrderSearch>().and_then(|s| s.policy());
-                    let problem = match super::problem(input.borrow(), evidence, profile, space, &inputs) {
-                        Ok(problem) => problem,
-                        Err(e) => return scope.run(Search::lift(Err(e))),
-                    };
-                    let mut history = None;
-                    let solver = match problem.prepare(&mut history) {
+                    let solver = match super::solver(session, &inputs) {
                         Ok(solver) => solver,
                         Err(e) => return scope.run(Search::lift(Err(e))),
                     };
@@ -1235,36 +1232,33 @@ impl<'a, P: Provider, R: Borrow<PlannerInput> + 'a> PlanSearch<'a, P, R> {
         let provider = register::<P>();
         let resolve = Rc::new(resolve);
         inputs.bind(move |input| {
-            if let Err(e) = provider.check_record(input.borrow()) {
-                return Search::invalid(e.0);
-            }
-            let input = Recording(Rc::new(input));
             let resolve = Rc::clone(&resolve);
-            let terms = crate::selection::candidates(
-                input.clone(), evidence, profile, space, rules, manual(),
-                move |record, term| {
-                    term.check_input::<P::Plan>(record)?;
-                    let input = input.clone();
-                    let resolve = Rc::clone(&resolve);
+            let manual = manual();
+            Search::scoped(move |scope| {
+                let input = Recording(Rc::new(input));
+                let record = Export::new(input.borrow());
+                if let Err(e) = provider.check_record(&record) {
+                    return scope.run(Search::invalid(e.0));
+                }
+                let analysis = super::Analysis::new(record, evidence, profile, space);
+                let session = analysis.session();
+                let terms = crate::selection::in_session(&session, rules, manual, |term| {
+                    term.check_input::<P::Plan>(session.input())?;
+                    let (session, input, resolve) = (&session, &input, &resolve);
                     Ok(Search::scoped(move |scope| {
                         let term = Rc::new(term);
                         let inputs = super::Inputs::Linked(&term);
-                        let problem = match super::problem(input.borrow(), evidence, profile, space, &inputs) {
-                            Ok(p) => p,
-                            Err(e) => return scope.run(Search::lift(Err(e))),
-                        };
-                        let mut synthesized = None;
-                        match problem.prepare(&mut synthesized) {
+                        match super::solver(session, &inputs) {
                             Err(e) => scope.run(Search::lift(Err(e))),
-                            Ok(solver) => resolve(&solver, &input, &term, scope),
+                            Ok(solver) => resolve(&solver, input, &term, scope),
                         }
                     }))
-                },
-            );
-            match terms {
-                Ok(terms) => terms.bind(|plans| plans),
-                Err(e) => Search::invalid(e.0),
-            }
+                });
+                scope.run(match terms {
+                    Ok(terms) => terms.bind(|plans| plans),
+                    Err(e) => Search::invalid(e.0),
+                })
+            })
         })
     }
 

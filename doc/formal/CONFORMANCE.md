@@ -230,6 +230,336 @@ distinct-value threshold, a capped count works for fresh insertions but
 not arbitrary repeated ones. Three distinct representatives suffice. This
 models the observation, not the application's bit-table algorithm.
 
+[Provenance](proofs/calculus/Provenance.v) makes that future-observation
+test executable for one Boolean output of a positive ground program. In
+[positive Boolean provenance](https://doi.org/10.1145/1265530.1265535),
+a list of conjunctions denotes alternative sufficient sets of input facts.
+After seeing `P`, replace each conjunction `C` by `C \ P` and absorb
+supersets. For example, `(a AND b) OR (c AND d)` becomes `b OR (c AND d)`
+after `a`. The answer is still false, but inserting `b` now distinguishes
+this state from an empty database. Once `a` and `b` are present the empty
+conjunction absorbs all other alternatives. False (no alternatives) and
+true (an empty conjunction) must not be confused.
+
+* `residual_spec` evaluates the remaining requirements on any further
+  input `D` exactly as the original query on `P ∪ D`. `residual_product`
+  commutes this operation with conjunction from `Unfolding`. This is set
+  semantics: absorption would lose witness multiplicities in a bag.
+* `future_test` either returns a separating insertion sequence from one
+  residual antichain or proves agreement for **all** insertion sequences.
+  If a positive formula holds where another fails, a single satisfied
+  clause suffices: deleting other facts cannot make the second formula true.
+  `state_exact` and `necessary` identify the coarsest information needed by
+  any self-maintained state for this observation. Equivalence is semantic,
+  not list equality, a space bound or a prediction of execution cost.
+  `stored` and `answer` implement the existing `Layout` and `Reader` laws;
+  the update also tolerates repeated inputs.
+* `symbolic_spec` interprets each finite iteration, with input facts
+  separate from the recursive carrier. `recursive_test` compares the
+  bounded closures. For a complete enumeration of recursive facts,
+  `symbolic_least` identifies these with the least model for every input.
+  This is not a grounding proof or a method for changing negative inputs.
+  Expanding proof alternatives may be exponential or worse; this is a
+  reference decision procedure, not part of the Rust planner.
+
+[DerivativeViews](proofs/calculus/DerivativeViews.v) synthesizes another
+representation of exactly that information. For every subset `W` of a
+single clause, build the ordinary positive query `Q_W(P) = Q(P ∪ W)`
+by erasing the atoms in `W`. Store which queries are true, in fixed
+schema order. For any future batch `D`, `lookup_exact` answers `Q(P ∪ D)`
+by testing whether a stored true `W` is included in `D`. A proof of the
+answer can always supply such a `W`: keep just its missing inputs.
+An insertion `a` updates each column `W` by this same lookup on `W ∪ {a}`,
+without reading the database. `two_representations` proves equality of
+these tables exactly when the residual formulas are equivalent. This
+minimizes information, **not** column count: the construction may enumerate
+exponentially many subsets of a clause.
+
+For one Boolean output and arbitrary insertions, `unary_exact` decides
+when **the answer bit alone** suffices. Either the empty input already
+proves the answer or each clause contains some fact that alone proves it.
+Then the update is OR with the singleton answer. This is semantic, not
+a syntactic ban on joins: `a OR (a AND b)` qualifies, `a AND b` does not.
+It does not apply to fresh-only protocols, restricted inputs, deletions,
+or to several output bits that can help maintain each other.
+
+[PositiveRewriting](proofs/calculus/PositiveRewriting.v) instead asks
+whether an **existing finite family** of named positive views will do.
+For each sufficient clause `C` of the target query, evaluate all the views
+on just `C`. Require every name true there, and take the disjunction over
+clauses. `least_cover` shows this is the least monotone overapproximation
+on tables of view names. `positive_iff` proves exact positive rewriting
+is possible iff inclusion of true view names implies inclusion of answers.
+This is stronger than equality-based determinacy. For example, storing
+`a`, `a OR b`, `a AND b` determines `b`, but `{b}` makes fewer views true
+than `{a}` and has the opposite answer. Decoding needs negation.
+
+`failure_spec` either certifies the generated rewrite or returns two
+finite input databases witnessing this obstruction. It checks proofs of
+the required views by conjunction, not all subsets of a global input
+domain. `recursive_reader` applies the test to a finite ground closure.
+`maintainable_iff` tests each stored column after each insertion mentioned
+in that column; other insertions leave it unchanged. All updates read the
+same old table. `layout` and `reader` realize accepted choices using the
+ordinary materialization contracts. Storing just `a AND b` passes the
+reader test but fails maintenance. The result is complete for positive
+Boolean formulas over those names, not arbitrary Rust, non-ground Datalog
+or cost-optimal selection. Proof expansion can be exponential.
+
+[ViewSelection](proofs/calculus/ViewSelection.v) connects synthesis to
+reuse. `synthesized` proves that the derivative family always passes both
+positive checks. For a given finite catalogue, remove every column whose
+next value cannot be expressed using the current columns. Repeat until
+stable. A removed column cannot work in any smaller family, because a
+positive rewrite over fewer names also works with more names available.
+This does **not** mean adding a column preserves self-maintenance: the
+new column has its own update obligations. For example, `abc` can use
+`ab`, `ac`, `bc` to update, but none of those pairs can update using only
+these four columns. First the pairs disappear, then `abc` does.
+
+[Catalogue](proofs/calculus/Catalogue.v) proves this elimination rule
+once, for any update test that remains successful when more views are
+available. `greatest_spec` gives the greatest self-maintainable subfamily
+by inclusion. By `feasible`, testing the requested answer once
+on this result decides whether **any** subfamily works. This avoids a
+powerset search over the catalogue for feasibility, not the cost of each
+rewriting check. It neither ranks feasible alternatives nor changes
+planner policy.
+
+[CanonicalViews](proofs/calculus/CanonicalViews.v) lifts the clause
+profile construction to relations. Interpret each variable of one source
+clause as a distinct value and its body as a database. Evaluate each
+catalogue query there. Turn every resulting view tuple into a read, using
+the original variables, and keep the source head. `calls_spec` proves
+that enumeration is exact. `least_cover` shows that every query over
+views that preserves homomorphisms and covers the source must contain
+this candidate. In contrast to Boolean profiles, a homomorphism may
+identify distinct values; checking inclusion of named bits alone is not
+the relational test.
+
+[RelationalRewriting](proofs/calculus/RelationalRewriting.v) expands
+the candidate with fresh witnesses per call, retaining shared projected
+arguments. `complete` proves the reverse containment check succeeds iff
+some union of conjunctive queries over these views is exact on every
+database. The source is a union of positive, variable-only conjunctive
+clauses. Each catalogue entry is a single such clause with every head
+variable bound in the body. `range_restricted` proves that a successful
+rewrite also binds every output variable if the source does. This is
+not assumed of the generated candidates. Name existential variables explicitly;
+`None` in the existing containment matcher is not a fresh variable.
+Local witnesses matter: two uses of `V(x) :- Edge(x,y)` suffice for
+`Edge(x,u), Edge(z,v)` projected to `(x,z)`, but cannot enforce `u = v`.
+The construction enumerates tuples of source variables and is a Rocq
+reference algorithm, not a planner pass.
+
+[BatchRewriting](proofs/calculus/BatchRewriting.v) reduces nonrecursive
+insert maintenance to that same test. Give the old and incoming relations
+separate names. In each output clause independently choose old or incoming
+for **each occurrence**, so a self-join includes both mixed cases. The
+available views are now two catalogues: projections or joins on the old
+database, and queries on the incoming batch (possibly identity views).
+`synthesize` decides whether a union of conjunctive queries over those
+catalogues can produce the next answer and gives that query. `joint`
+decides the same question for all stored views reading one old snapshot.
+`transition` and `replay` use the same commuting-step law as the ground
+case: starting with any extensionally correct table, the generated
+queries maintain all its rows across every finite batch sequence.
+An old two-edge path relation alone is insufficient even with all incoming
+edges: a single old edge may be invisible until a new edge arrives.
+
+This is set semantics with arbitrary, possibly overlapping insertions.
+It computes the full next answer, not a minimal delta or a physical
+schedule. The reference expansion has `2^n` arms for `n` occurrences;
+it is not a proposal to emit that many runtime variants. No claim here
+for deletions, negation, or maintaining a recursive least fixed point.
+
+[RelationalSelection](proofs/calculus/RelationalSelection.v) applies
+the same elimination rule to relational views. `rewriting_iff` proves
+the analogue of the Boolean inclusion test: every map of values carrying
+all view rows from one database into another must also carry every answer
+row. This is necessary and sufficient here for a union of conjunctive
+queries over the views. `provides_iff` checks that one catalogue can
+reconstruct every relation of another. It compares meanings, not slot
+numbers: removing an old view also shifts the incoming batch slots.
+
+`substitute` lets two mutually reconstructible catalogues exchange their
+maintenance programs by **resynthesis**. The old state must provide the
+inputs of the original programs, and the new results must suffice to
+reconstruct the replacement state. The incoming catalogue only needs to
+supply the old incoming information. For example, storing both an edge
+relation and its column reversal is redundant. Either one suffices for
+a two-edge path, but dropping both at once can lose even the ability to
+update the path. Recheck the remaining family after each removal.
+
+With fixed incoming views, `feasible` decides if **any** subcatalogue
+admits both an exact reader for the query and simultaneous batch updates
+for every stored view. `selected_replay` proves the synthesized reader
+returns the query result after every finite insertion history. The
+greatest subcatalogue is a feasibility bound, not a minimum-storage or
+minimum-time plan. All claims use the same fragment as `BatchRewriting`.
+
+The batch and single-insertion tests need not eliminate views in the
+same order. For `abc` with only the three pairs available, inserting
+`b` and `c` together can expose an old `a` invisible in every pair.
+`mixed_batch` rejects the triple immediately. `cascade` shows a genuine
+second round: incoming edges expose only their sources. A stored full
+edge relation cannot be updated. Once it is dropped, a new mark can no
+longer be joined with old sources to maintain the marked-source view.
+
+[RecursiveViews](proofs/calculus/RecursiveViews.v) lifts a one-round
+view equation to a positive recursive program. A snapshot contains all
+facts, including seeds. One round adds every consequence of the rules
+on that snapshot. Every satisfying valuation uses finitely many rows,
+so a match on the union of the increasing rounds already holds in one
+finite round. Thus the union is the least model (`least_model`), and
+taking a conjunctive view commutes with that union (`observe_limit`).
+Neither statement needs a finite grounding. If the stored state stops
+changing, its eventual answer is already exact (`stop`), even if the
+hidden state has not stabilized. This does not guarantee termination.
+
+[ConjunctiveRound](proofs/calculus/ConjunctiveRound.v) constructs the
+round equation for any proposed conjunctive view. Each occurrence
+independently reads an old row or a rule conclusion of the same arity.
+Give different occurrences disjoint local variables, equate the rule
+head to the call arguments, then solve all equalities across the entire
+branch. For `R(x) :- Edge(x,w)`, two calls `R(x), R(y)` do not have
+to share `w`. Conversely an arm `Pair(x,x) :- R(x)` forces both columns
+of `Pair(u,v)` to agree, including in other reads and the output.
+`next_exact` proves that the resulting union gives precisely the view
+on the next snapshot. This is one round, not recursive inlining. The
+number of branches is the product of the per-occurrence choice counts.
+
+[RecursiveSelection](proofs/calculus/RecursiveSelection.v) applies the
+same relational rewriting test to that union as to a final query.
+`compile_complete` characterizes existence of an inflationary UCQ
+round on the views, for **every** base snapshot. A failure does not
+exclude a program that works only on reachable states or preserves only
+the final result. `choice` eliminates a view if either its recursive
+round or its external insertion update cannot be expressed. The two
+tests must succeed on the same remaining catalogue. `feasible` proves
+that testing the reader there decides whether **any** proposed subset
+admits all three programs. The compiled round omits the old arm because
+insertion already retains it. Dropping it from the *test* would be
+wrong: `Reach(x,y) :- Reach(x,y), Guard(x)` adds nothing, even when the
+contribution of this rule alone cannot be read without the hidden guard.
+
+For single-relation projections, [ProjectionMaintenance](proofs/calculus/ProjectionMaintenance.v)
+can instead project the heads of matching rules directly. `projection_test`
+proves that this cheaper test accepts exactly the same catalogues,
+including catalogues that also contain joins.
+
+For `Reach(x,z) :- Reach(x,y), Edge(y,z)`, the destination of `Reach`
+and both columns of `Edge` suffice, even when new seeds expose only
+destinations. Storing only edge sources loses the next destination.
+`RecursiveSelection.selected` combines external batch maintenance, recursive closure and
+a final reader: from the previous materialized result and just the
+incoming views of each batch, it gives the same answer after any finite
+history as evaluating from scratch with all new seeds. It assumes the
+stored state represents **all selected views** at the old least model,
+not just the answer. The compiled readers, updates and round programs
+are reference constructions, not a semi-naive execution schedule.
+
+[FactoredRound](proofs/calculus/FactoredRound.v) accepts a proposal for
+temporary views in two steps: compute them on the next snapshot from the
+old stored views, then reconstruct the desired views from the temporary
+ones. For example, if `Reach` has an old and a derived arm, compute its
+new table once and join that table with itself instead of distributing
+the four combinations through `Reach(x,y), Reach(y,z)`. `sufficient`
+proves this implies success of the direct test. The converse need not
+hold for a given proposal, so rejection invokes the direct test. The
+batch update is checked in either case. `same_catalogue` proves that
+this decision preserves the exact selected list, including order and
+multiplicity. `rounds` proves both plans agree with the base program
+at every finite round. A successful proposal avoids expanding the
+stored views for the recursive test; it does not remove the worst-case
+cost of testing temporary views, batch updates or the final reader.
+
+`Source.checked` connects the [Rust exporter](../../frontends/datalog/passes/stratify/examples/factor_proof.rs)
+to this semantics. `certified_round` uses the emitted definitions and
+calls, not a second expansion of the original query. Evaluating private
+heads **on the current snapshot** and immediately consuming them gives
+one inflationary step of the serialized positive clauses. `Source.compare`
+uses those definitions plus supplied views as the proposed intermediate
+catalogue in `rounds`. At each finite round, reading the selected views
+from this local evaluation agrees with the chosen two-stage or direct
+plan. The selection theorem requires named clauses and well-formed views;
+the local certificate also handles wildcards. Neither equates these round
+numbers with the ordinary Rust private-IDB schedule.
+`make projection-fold` checks a recursive `within_rule` example against
+`accepts`: the emitted projection and the input relations suffice without
+storing `Reach`; the inputs alone fail as temporary views, although the
+direct one-round rewrite succeeds. This is not a batch feasibility claim.
+
+The opt-in [Rust selector](../../frontends/datalog/passes/stratify/src/fold_projection/maintenance.rs)
+implements the decision and optional program synthesis. It enumerates
+homomorphisms on canonical databases and deduplicates projected tuples
+instead of enumerating the active domain to the power of each arity.
+Each wildcard becomes a separate variable. Each producer use has fresh
+locals; repeated head variables induce equalities across the whole branch.
+[CanonicalEvaluation](proofs/calculus/CanonicalEvaluation.v) proves that
+for each expansion it suffices to test its distinguished tuple. The
+right-hand side can merge old and incoming rows **after** expansion
+(`batch`), or run one inflationary step using only producers of predicates
+in the view (`round`). Producers still read the full old expansion.
+The left-hand products are streamed, not eliminated. A single work limit
+covers failed matches, direct fallback, pruning and final query testing.
+No prefix decision is published on exhaustion.
+
+[MaintenanceClosure](proofs/calculus/MaintenanceClosure.v) interprets
+the [generated program](../../frontends/datalog/passes/stratify/src/fold_projection/maintenance/synthesis.rs)
+as simultaneous positive equations. Immutable old and batch inputs
+supply the seed, never the recursively growing relations. `least_state`
+eliminates private relations at the **least solution**, not at each
+round. `selected` proves exact retained views, private results and
+answers after any finite insertion history, starting with all retained
+views of the previous least model and receiving the specified views of
+each batch. This is not a deletion, cost or iteration-count guarantee.
+
+`make maintenance` compares Rust's selected list, query decision and
+temporary-view acceptance with Rocq on the resolved clauses, including
+cascade, lost witnesses, duplicate projections, repeated heads and
+fallback. For feasible examples it also reads back the emitted Source
+and checks mutual UCQ containment for each seed, private definition,
+recursive equation and reader. The [planner guard](../../planning/planners/datalog/src/views.rs)
+requires feasibility without changing Source; `views::maintenance`
+deliberately starts a different program. The [CPU comparison](../../frontends/datalog/tests/maintenance.rs)
+checks both execution paths against full recomputation. The parser,
+numbering, unit encoding of propositions, types, enumeration, unifier,
+budget accounting and Rust implementation remain trusted; finite
+comparisons are not extraction.
+
+[RepresentationSearch](proofs/calculus/RepresentationSearch.v) fixes the
+original positive program, batch views, stored proposals and observed
+query. Keys are ordered subsets of **positions**, including distinct
+copies of equal clauses. `normalize_views` identifies positional
+elimination with `RecursiveSelection.choose`; `interior` proves
+contraction, monotonicity and idempotence. `query_failure` excludes
+every subset below an unreadable normal form. From the normalized full
+catalogue, delete one position and normalize again. For any feasible
+target still contained, a deletion outside it preserves containment
+and strictly decreases size. `search_exact` gives precisely the
+feasible canonical keys. `same_answers` compares different private
+states only when each is initialized from the same original database
+and receives the corresponding views of the same batches.
+
+[GroupMemo](proofs/calculus/GroupMemo.v) proves coverage without
+duplicate expansions, cutoff and preservation of minimum price over
+eligible **complete** implementations, not local cost substitution.
+`memo_minimum` instantiates this for representation search. The finite
+bound of two to the number of proposals is on expansions, not the
+cost of normalization, code generation or physical planning. No
+estimate is used as a pruning bound. [Search::group](../../planning/schedule/src/symbolic/search.rs)
+uses an iterator stack in place of a pending list, remembers rejected
+and redirected raw inputs as well as successful keys, and streams
+implementations to the continuation. This relies on deterministic
+idempotent normalization and a fixed context; membership in a group
+does not by itself license a cache hit. The [provider](../../planning/planners/datalog/src/views.rs)
+uses positional bit strings, retaining dense slots only inside an
+implementation. `make maintenance` also compares the visited keys
+and supported round implementations against Rocq. This is not a
+proof of the Rust traversal, evidence bindings, cost estimates or
+tie breaking. Unknown prices and replay use the existing planner policy.
+
 [Elimination](proofs/calculus/Elimination.v) needs **less** than a commuting
 step. Freeze lower strata and include seeds in `A` and `B`. For monotone
 equations `X ≥ B(X,Y)` and `Y ≥ A(X)`, `elimination_iff` gives exactly
@@ -2120,6 +2450,28 @@ agree on the returned outcome from fresh state, even if they disagree on
 final state or on inputs with previous charges. `Parameters.equivalent_paths`
 and `equivalent_replay` then apply, including failure paths. This does not
 prove that a particular price model or mutable extension is independent.
+
+[`Preparation.v`](proofs/calculus/Preparation.v) models adaptive requests
+to one lazy slot. `criterion` characterizes safe substitution for clients
+that can observe the whole reply, including errors: every request served
+from the slot must have the same reply as a fresh preparation of its base.
+`substitution` covers arbitrary continuations, `once` bounds local misses,
+and `replay` and `selection` preserve the receipt interpretation and bounded
+result, including cutoff and assessment errors. This is not a theorem
+about substituting the cheapest implementation of a subquery.
+
+In Rust, [`Recording`](../../planning/planners/cost/src/export.rs) retains
+the Round only after reconstructing and comparing the full export.
+[`Session`](../../planning/planners/cost/src/cost.rs) fixes that borrow,
+evidence, profile, target and valuation space. Only the original question
+can access its cell; `Step::Revalue` prepares a separate recording and
+leaves the slot intact. Provider guards still precede proposal generation;
+constraint checking precedes model demand. A new solve starts with fresh
+orders, proposals and compiler feedback, even on a hit. The proof assumes
+deterministic preparation, not pointer identity or an injective digest.
+The [cursor tests](../../planning/planners/cost/tests/support/provider.rs)
+compare complete reports and residuals against isolated solves and reject
+a changed projection with the same claimed hash. This is not extraction.
 
 [`Search::scoped`](../../planning/schedule/src/symbolic/search.rs) introduces
 no node in the tree: `Scope::run` uses the enclosing request, path and

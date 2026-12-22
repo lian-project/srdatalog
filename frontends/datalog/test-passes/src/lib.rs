@@ -87,6 +87,26 @@ pub fn per_hole_pipeline(input: proc_macro::TokenStream) -> proc_macro::TokenStr
         .into()
 }
 
+/// Compile a maintenance request followed by its source, then execute the
+/// generated program through the ordinary CPU macro, not a rewrite stage.
+#[proc_macro]
+pub fn maintenance(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    use cq_datalog_stratify::fold_projection::maintenance::Request;
+    use syn::parse::Parser;
+
+    let expand = |input: syn::parse::ParseStream<'_>| {
+        let request: Request = input.parse()?;
+        let source = input.parse()?;
+        let factored = request.select(&source)?.factored;
+        let program = request.compile(&source)?;
+        Ok(quote::quote!((#factored, ::cq_datalog::datalog! { #program })))
+    };
+    expand
+        .parse(input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
 /// Evaluate checked DL-Source using native Rust and a naive set fixpoint.
 /// Returns a HashSet for one output, or a tuple of HashSets for many outputs.
 #[proc_macro]

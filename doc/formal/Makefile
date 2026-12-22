@@ -23,6 +23,17 @@ unfolding:
 	    test -s "$$file"; \
 	    $${COQC:-coqc} -Q proofs/routes Routes -Q proofs/calculus Calculus "$$file"; \
 	done
+.PHONY: maintenance
+maintenance:
+	@set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
+	CQ_ROCQ_MAINTENANCE="$$dir/CompareMaintenance.v" \
+	    cargo test --quiet --locked -p cq-datalog-stratify --lib fold_projection::maintenance; \
+	test -s "$$dir/CompareMaintenance.v"; \
+	$${COQC:-coqc} -Q proofs/routes Routes -Q proofs/calculus Calculus "$$dir/CompareMaintenance.v"; \
+	CQ_ROCQ_REPRESENTATIONS="$$dir/CompareRepresentations.v" \
+	    cargo test --quiet --locked -p cq-datalog-schedules --test representations; \
+	test -s "$$dir/CompareRepresentations.v"; \
+	$${COQC:-coqc} -Q proofs/routes Routes -Q proofs/calculus Calculus "$$dir/CompareRepresentations.v"
 .PHONY: projection-fold
 projection-fold:
 	@set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
@@ -30,10 +41,12 @@ projection-fold:
 	CQ_ROCQ_PROJECTION_FOLD="$$dir/CompareFold.v" CQ_ROCQ_PROJECTION_FAMILY="$$dir/CompareFamily.v" \
 	    CQ_ROCQ_PROJECTION_FOREST="$$dir/CompareForest.v" CQ_ROCQ_CONTAINMENT="$$dir/CompareContainment.v" \
 	    CQ_ROCQ_FACTOR_PAIRS="$$dir" \
-	    cargo test --quiet --locked -p cq-datalog-schedules --test nested -- documented_dispatch projections_discover factor_interposed factor_after_reuse; \
+	    cargo test --quiet --locked -p cq-datalog-schedules --test nested -- documented_dispatch projections_discover factor_interposed factor_after_reuse factor_within_rule; \
 	export_pair() { cargo run --quiet --locked -p cq-datalog-stratify --example factor_proof -- \
 	    "$$dir/$$1.before" "$$dir/$$1.after" > "$$dir/Compare$$1.v"; }; \
-	for name in Choice7 Choice3 Choice5 Choice6 Interposed Interleaved Reversed; do export_pair "$$name"; done; \
+	pairs="Choice7 Choice3 Choice5 Choice6 Interposed Interleaved Reversed Within WithinSubset"; \
+	for name in $$pairs; do export_pair "$$name"; done; \
+	cat "$$dir/Within.round" >> "$$dir/CompareWithin.v"; \
 	test -s "$$dir/Swapped.before" && test -s "$$dir/Swapped.after" || exit 1; \
 	if export_pair Swapped 2>"$$dir/rejection"; then echo 'accepted swapped call arguments'; exit 1; fi; \
 	grep -q 'did not reconstruct' "$$dir/rejection" || { cat "$$dir/rejection"; exit 1; }; \
@@ -41,13 +54,13 @@ projection-fold:
 	    cargo run --quiet --locked -p cq-datalog-stratify --example factor_proof -- \
 	        "$$dir/Signed.original" "$$dir/$$name.before" "$$dir/$$name.after" > "$$dir/Compare$$name.v"; \
 	done; \
-	for name in Choice7 Choice3 Choice5 Choice6 Interposed Interleaved Reversed Signed; do \
-	    echo 'Check certified_program.' >> "$$dir/Compare$$name.v"; \
+	for name in $$pairs Signed; do \
+	    echo 'Check certified_program. Check certified_round.' >> "$$dir/Compare$$name.v"; \
 	done; \
 	if $${COQC:-coqc} -Q proofs/routes Routes -Q proofs/calculus Calculus "$$dir/CompareWrongProjection.v" >"$$dir/rejection" 2>&1; then \
 	    echo 'accepted reversed intermediate projection'; exit 1; fi; \
 	grep -Eq 'Unable to unify "(true|false)" with "(false|true)"' "$$dir/rejection" || { cat "$$dir/rejection"; exit 1; }; \
-	for name in Fold Family Forest Containment Choice7 Choice3 Choice5 Choice6 Interposed Interleaved Reversed Signed; do \
+	for name in Fold Family Forest Containment $$pairs Signed; do \
 	    file="$$dir/Compare$$name.v"; \
 	    test -s "$$file"; \
 	    $${COQC:-coqc} -Q proofs/routes Routes -Q proofs/calculus Calculus "$$file"; \

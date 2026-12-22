@@ -29,6 +29,9 @@ prove calculus Calculus Language.v Equations.v Interpretation.v Alternatives.v S
     Logical.v Indexed.v SemiJoin.v Resources.v Iteration.v Positive.v FiniteClosure.v Propagation.v HornClosure.v \
     Determinacy.v Elimination.v Unfolding.v Substitution.v ProjectionFold.v ProjectionRules.v ViewExtension.v Stratified.v SignedRules.v \
     Owned.v RecursivePlan.v ClosureExample.v ForkJoin.v Materialization.v ViewProjection.v \
+    Provenance.v DerivativeViews.v PositiveRewriting.v Catalogue.v ViewSelection.v \
+    CanonicalViews.v RelationalRewriting.v BatchRewriting.v RelationalSelection.v \
+    RecursiveViews.v ConjunctiveRound.v RecursiveSelection.v CanonicalEvaluation.v ProjectionMaintenance.v FactoredRound.v MaintenanceClosure.v \
     Partition.v Factorization.v MaterializationPlan.v Publication.v Layouts.v PhysicalExample.v \
     Pipeline.v Decision.v Realization.v Reschedule.v CompilerExample.v Symbolic.v Parameters.v Contracts.v \
     Elaboration.v ValueTerms.v Graph.v Scoped.v Linker.v Prefix.v Outcomes.v Requests.v Planning.v ScheduleExample.v \
@@ -36,4 +39,5 @@ prove calculus Calculus Language.v Equations.v Interpretation.v Alternatives.v S
     Deduction.v PlanSearch.v PlanSearchExample.v FiniteMemo.v DynamicProgramming.v \
     PlanComplexity.v DynamicProgrammingExample.v Residual.v AtomOrder.v SupportReduction.v OrderExample.v \
     Shared.v SharedOrder.v Descending.v PartialReads.v PartialExample.v Memoized.v PartialMemo.v \
-    EstimateOrder.v Budget.v VariableOrder.v PhysicalCost.v VariableEnumeration.v Lowering.v Replay.v OrderPolicy.v ValuationPolicy.v
+    EstimateOrder.v Budget.v VariableOrder.v PhysicalCost.v VariableEnumeration.v Lowering.v Replay.v OrderPolicy.v ValuationPolicy.v \
+    GroupMemo.v RepresentationSearch.v Preparation.v

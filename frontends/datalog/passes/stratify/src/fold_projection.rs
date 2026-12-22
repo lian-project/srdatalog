@@ -9,6 +9,8 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use syn::{Expr, Ident, Token, parse::ParseStream, punctuated::Punctuated};
 
+pub mod maintenance;
+
 // Intern variables locally; each wildcard is a fresh existential. A homomorphism
 // preserves predicates and argument positions, not syntactic occurrence order.
 struct Arm {
@@ -63,46 +65,66 @@ fn arm(rule: usize, query: &Query, graph: &Graph) -> Option<Arm> {
 // remaining atom can map to ANY matching atom, including an already used
 // one. Backtrack only bindings introduced since this particular attempt.
 fn maps(from: &Arm, to: &Arm, head: impl Iterator<Item = (usize, usize)>) -> bool {
+    let Ok(found) = visit_maps(from, to, head, || Ok::<_, std::convert::Infallible>(()), |_| true);
+    found
+}
+
+// The same homomorphisms give all canonical view tuples. Short-circuit
+// for containment, enumerate for projection. An explicit stack keeps the
+// host stack independent of the number of conjuncts.
+fn visit_maps<E>(
+    from: &Arm,
+    to: &Arm,
+    head: impl Iterator<Item = (usize, usize)>,
+    mut probe: impl FnMut() -> Result<(), E>,
+    mut visit: impl FnMut(&[usize]) -> bool,
+) -> Result<bool, E> {
     const FREE: usize = usize::MAX;
-    fn extend(
-        body: &[(usize, Vec<usize>)],
-        to: &Arm,
-        map: &mut [usize],
-        trail: &mut Vec<usize>,
-    ) -> bool {
-        let Some(((relation, args), rest)) = body.split_first() else {
-            return true;
-        };
-        for (other, row) in &to.body {
-            if relation != other {
-                continue;
-            }
-            let mark = trail.len();
-            // Both occurrences have the declaration's checked arity.
-            let fits = args.iter().zip(row).all(|(&x, &y)| {
-                if map[x] == FREE {
-                    map[x] = y;
-                    trail.push(x);
-                }
-                map[x] == y
-            });
-            if fits && extend(rest, to, map, trail) {
-                return true;
-            }
-            for x in trail.drain(mark..) {
-                map[x] = FREE;
-            }
-        }
-        false
-    }
     let mut map = vec![FREE; from.variables];
     for (x, y) in head {
         if map[x] != FREE && map[x] != y {
-            return false;
+            return Ok(false);
         }
         map[x] = y;
     }
-    extend(&from.body, to, &mut map, &mut Vec::new())
+    let mut trail = Vec::new();
+    let mut frames = Vec::new();
+    let mut next = 0;
+    'search: loop {
+        if let Some((relation, args)) = from.body.get(frames.len()) {
+            for (i, (other, row)) in to.body.iter().enumerate().skip(next) {
+                probe()?;
+                if relation != other {
+                    continue;
+                }
+                let mark = trail.len();
+                // Both occurrences have the declaration's checked arity.
+                if args.iter().zip(row).all(|(&x, &y)| {
+                    if map[x] == FREE {
+                        map[x] = y;
+                        trail.push(x);
+                    }
+                    map[x] == y
+                }) {
+                    frames.push((i + 1, mark));
+                    next = 0;
+                    continue 'search;
+                }
+                for x in trail.drain(mark..) {
+                    map[x] = FREE;
+                }
+            }
+        } else if visit(&map) {
+            return Ok(true);
+        }
+        let Some((resume, mark)) = frames.pop() else {
+            return Ok(false);
+        };
+        next = resume;
+        for x in trail.drain(mark..) {
+            map[x] = FREE;
+        }
+    }
 }
 
 // A contiguous restriction of the distinguished tuple. The full match,

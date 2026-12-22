@@ -1,6 +1,7 @@
 use super::{Bindings, Error, Expression, check_pins, covers, rank};
 use crate::policy::{PlanError, PlanSpace, sealed};
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::marker::PhantomData;
 use std::ops::ControlFlow::{self, Break, Continue};
 
@@ -67,6 +68,87 @@ impl<'a, T: 'a, E: 'a> Search<'a, T, E> {
     /// A checked result at the current path, unlike a linking error.
     pub fn lift(value: Result<T, E>) -> Self {
         Self(Box::new(move |_, path, emit| emit(path, value)))
+    }
+
+    /// Explore one logical equivalence group, not the tree of rule histories.
+    /// Keys are exact expression identities within this invocation; the goal,
+    /// required properties and other context must be fixed or part of the key.
+    /// `normalize` must be deterministic and idempotent on successful keys.
+    /// `None` proves the whole branch empty, not a failed analysis or cutoff.
+    /// `transform` supplies all successors of a normalized expression. Both
+    /// the reachable set and each successor iterator must be finite.
+    ///
+    /// GroupMemo.coverage: expand each reachable key once. Stream the value
+    /// to its implementation rules via `bind`; keep keys, not IRs or prices.
+    /// A receipt names a normalized expression, never a path used to find it.
+    pub fn group<I: Iterator<Item = String> + 'a>(
+        name: String,
+        root: String,
+        limit: usize,
+        mut normalize: impl FnMut(&str) -> Result<Option<(String, T)>, E> + 'a,
+        transform: impl Fn(&str) -> I + 'a,
+    ) -> Self {
+        Self(Box::new(move |request, path, emit| {
+            if name.is_empty() || path.contains_key(&name) {
+                return Err(Error::Binding(format!("invalid or duplicate choice site `{name}`")));
+            }
+            let pin = match request {
+                Request::Replay(b) => Some(b.get(&name).ok_or_else(|| {
+                    Error::Binding(format!("missing choice `{name}`"))
+                })?),
+                Request::Explore(b) => b.get(&name),
+            };
+            let mut seen = BTreeSet::new();
+            let mut count = 0;
+            let mut stack = Vec::<I>::new();
+            let mut next = Some(root);
+            loop {
+                let raw = match next.take() {
+                    Some(k) => k,
+                    None => match stack.last_mut() {
+                        None => break,
+                        Some(children) => match children.next() {
+                            Some(k) => k,
+                            None => { stack.pop(); continue; }
+                        },
+                    },
+                };
+                if seen.contains(&raw) {
+                    continue;
+                }
+                let normalized = normalize(&raw).map_err(Error::Evaluation)?;
+                let Some((key, value)) = normalized else {
+                    seen.insert(raw);
+                    continue;
+                };
+                if key.is_empty() {
+                    return Err(Error::Binding(format!("empty group key at `{name}`")));
+                }
+                // A rejected or redirected input cannot be a successful
+                // normal form (idempotence). Thus one index suffices.
+                if raw != key {
+                    seen.insert(raw);
+                    if seen.contains(&key) {
+                        continue;
+                    }
+                }
+                if count == limit {
+                    return Err(Error::Binding(format!("group `{name}` exceeds {limit} expressions")));
+                }
+                count += 1;
+                if pin.is_none_or(|p| p == &key) {
+                    path.insert(name.clone(), key.clone());
+                    let flow = emit(path, Ok(value))?;
+                    path.remove(&name);
+                    if flow.is_break() || pin.is_some() {
+                        return Ok(flow);
+                    }
+                }
+                stack.push(transform(&key));
+                seen.insert(key);
+            }
+            Ok(Continue(()))
+        }))
     }
 
     /// One finite parameter, represented by a prefix tree instead of a list.

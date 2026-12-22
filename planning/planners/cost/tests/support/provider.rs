@@ -264,6 +264,49 @@ fn direct_order_search_shares_the_model_and_prices_only_checked_cursors() {
     assert_eq!((priced[original], priced[1 - original]), (0, 2));
 }
 
+#[test]
+fn a_revaluation_cannot_change_the_next_schedule_or_validate_a_sibling_export() {
+    use cq_cost::selection::{MacroPlanner, Pins};
+    let files = Fixture::new();
+    let facts = evidence(&files);
+    let input = program(&facts);
+    let source = "drive <- {a, b}; match drive {
+        a => { require join_order == [R, S]; }
+        b => { require join_order == [S, R]; }
+    }";
+    let (planner, manual) = MacroPlanner::link(
+        cq_cost_model::record::Target::Cpu, &facts, None, Default::default(), source, Default::default(),
+    ).unwrap();
+    let manual = manual.reusable();
+    let isolated = |text| planner.library.compile(&input, text).unwrap()
+        .plan(&input, &facts, None, Default::default()).unwrap();
+    let left = isolated("require join_order == [R, S];");
+    let right = isolated("require join_order == [S, R];");
+    let mut observed = Vec::new();
+    let (_, receipt) = cq_cost::selection::Planner {
+        input: &input, evidence: &facts, profile: None, space: Default::default(),
+    }.select(&planner.library, manual(), Pins::default(), Mode::Search { limit: 2 },
+        |env| env.standard(), |_| Ok(true), |plan| {
+            observed.push(serde_json::to_vec(plan).unwrap());
+            Ok(plan.tuning.join_orders[&0][0] == 0)
+        }).unwrap();
+    assert_eq!(observed, [serde_json::to_vec(&left).unwrap(), serde_json::to_vec(&right).unwrap()]);
+    let (again, _) = planner.plan_exports(Search::pure(input.clone()), manual(), Pins::default(),
+        Mode::Replay(receipt)).unwrap();
+    assert_eq!(again.pipeline, right.pipeline);
+
+    // Both records claim exactly the same identity. Only the first is valid.
+    let mut stale = input.clone();
+    stale.holes[0].occurrences[0].logical_relation = "Wrong".into();
+    let exports = Expression::choose("export".into(), vec![
+        ("a".into(), Expression::generate(|| Ok(input.clone()))),
+        ("b".into(), Expression::generate(|| Ok(stale.clone()))),
+    ]).unwrap();
+    let err = planner.plan_exports(exports.into(), manual(), Pins::default(),
+        Mode::Search { limit: 4 }).err().unwrap();
+    assert!(err.to_string().contains("checked-record projection differs"), "{err}");
+}
+
 pub(super) fn shared_indexes(input: PlannerInput, facts: &cq_evidence::DatasetEvidence) {
     use cq_schedule::policy;
     use native::Serial;

@@ -549,6 +549,7 @@ fn certificate(
     Ok(format!(
         "From Stdlib Require Import List.
 From Calculus Require Import ProjectionFold ProjectionRules ViewExtension Stratified SignedRules.
+From Calculus Require FactoredRound.
 Import ListNotations ViewExtension.Certificate.
 Definition definitions : list (nat * clause) := {definitions}.
 Lemma certified_owners : length definitions = {private_count} /\\ indexed definitions.
@@ -558,8 +559,14 @@ Definition hs := map snd definitions.
 Definition cs := {}.
 Definition src := {}.
 Definition dst := {}.
+Lemma certificate_ok : certify hs cs src dst = true.
+Proof. vm_compute. reflexivity. Qed.
 Theorem certified : law hs src dst.
-Proof. apply (checked hs cs); vm_compute; reflexivity. Qed.
+Proof. exact (checked hs cs src dst certificate_ok). Qed.
+Theorem certified_round : FactoredRound.Source.exact definitions src dst.
+Proof. exact (FactoredRound.Source.checked definitions cs src dst
+  (proj2 certified_owners) certificate_ok). Qed.
+Print Assumptions certified_round.
 Theorem certified_stratified : stratified_law hs src dst.
 Proof. apply lift_certificate, certified. Qed.
 Example no_unused_column : forallb (fun i => classes_in (head (template hs i)) (required hs cs i))

@@ -3,7 +3,6 @@
 use cq_cost_model::{AdmissionHint, AdmissionOwner, AdviceReport, Candidate, Decision, FixedAdmission, IndexDemand, IndexVersion};
 use cq_cost_model::record::{self, CheckedIr, Origin, PlannerInput, Result};
 use cq_cost_model::variables::Planner;
-use crate::export::CheckInput;
 use cq_datalog_seminaive::{Difference, OrderAtom, RulePlan};
 use cq_lang_datalog_round as round;
 use round::seminaive::strata;
@@ -177,12 +176,12 @@ fn check_constraints(program: &round::Program, report: &AdviceReport) -> Result<
 
 /// Independently verify the admission constraints without replaying cost choice.
 pub fn check_admission_constraints(input: &PlannerInput, report: &AdviceReport) -> Result<()> {
-    input.check()?;
+    let program = crate::export::validate(input)?;
     check_report(input, report)?;
-    match &input.checked_ir {
-        CheckedIr::Datalog { round, .. } => check_constraints(&syn::parse_str(round)?, report),
-        CheckedIr::Cq {} if report.holes.iter().all(|hole| hole.admission.is_none()) => Ok(()),
-        CheckedIr::Cq {} => Err(error("CQ advice cannot invent a Datalog admission owner")),
+    match program {
+        Some(program) => check_constraints(&program, report),
+        None if report.holes.iter().all(|hole| hole.admission.is_none()) => Ok(()),
+        None => Err(error("CQ advice cannot invent a Datalog admission owner")),
     }
 }
 
@@ -194,8 +193,7 @@ fn difference(hint: AdmissionHint) -> Difference {
 /// only selected whole-occurrence orders. The result is a complete replacement
 /// directive set, not something to append beside conflicting old advice.
 pub fn datalog_plans(input: &PlannerInput, report: &AdviceReport) -> Result<Vec<RulePlan>> {
-    input.check()?;
-    datalog_plans_checked(input, &recorded(input)?, report)
+    datalog_plans_checked(input, &checked_round(input)?, report)
 }
 
 /// The directive of one variant: a selected valuation with its admission
@@ -240,6 +238,10 @@ fn variant_plan(program: &round::Program, erased: Option<&strata::Program>, inde
 }
 
 /// The recorded Round program of a Datalog input.
+fn checked_round(input: &PlannerInput) -> Result<round::Program> {
+    crate::export::validate(input)?.ok_or_else(|| error("Datalog advice needs a recorded Round"))
+}
+
 pub(crate) fn recorded(input: &PlannerInput) -> Result<round::Program> {
     let CheckedIr::Datalog { round: recorded, .. } = &input.checked_ir else { return Err(error("Datalog advice needs a recorded Round")); };
     Ok(syn::parse_str(recorded)?)
@@ -342,14 +344,14 @@ pub(crate) fn provisioned(program: &round::Program, hole: &record::Hole, plan: &
 /// shared production checkers. This receipt does not claim GPU/custom physical
 /// pipeline realization; those front ends consume the same directives on adoption.
 pub fn compile_datalog_advice(input: &PlannerInput, plans: &[RulePlan]) -> Result<round::Program> {
-    input.check()?;
-    compile_datalog_advice_checked(&recorded(input)?, plans)
+    compile_datalog_advice_checked(&checked_round(input)?, plans)
 }
 
 /// Reconstruct the common logical program, then ask the linked provider
 /// to check its physical realization before changing any orders.
 pub(crate) fn check_incumbent(
     input: &PlannerInput,
+    original: Option<&round::Program>,
     check: impl FnOnce(&round::Program, &round::Program) -> Result<()>,
 ) -> Result<()> {
     const REJECT: &str = "cannot replay the compiler graph incumbent exactly; use direct graph emission";
@@ -357,11 +359,11 @@ pub(crate) fn check_incumbent(
     if !matches!(input.checked_ir, CheckedIr::Datalog { source_form: record::SourceForm::Authored, .. }) {
         return Err(error(format!("{REJECT} (missing authored source)")));
     }
-    let original = recorded(input)?;
-    let planned = plans_with(input, &original, |_| Ok(None))
-        .and_then(|plans| compile_datalog_advice_checked(&original, &plans))
+    let original = original.ok_or_else(|| error("Datalog advice needs a recorded Round"))?;
+    let planned = plans_with(input, original, |_| Ok(None))
+        .and_then(|plans| compile_datalog_advice_checked(original, &plans))
         .map_err(|reason| error(format!("{REJECT} ({reason})")))?;
-    check(&original, &planned).map_err(|reason| error(format!("{REJECT} ({reason})")))
+    check(original, &planned).map_err(|reason| error(format!("{REJECT} ({reason})")))
 }
 
 /// The default `datalog!` pipeline with `plans` as the seminaive `plan(..)`
@@ -437,8 +439,7 @@ fn check_compiled(report: &AdviceReport, planned: &round::Program) -> Result<()>
 /// Check adopted directives against the costed hole constraints before compiling.
 /// Removing/changing a difference constraint cannot silently select another owner.
 pub fn check_datalog_advice(input: &PlannerInput, report: &AdviceReport, plans: &[RulePlan]) -> Result<round::Program> {
-    input.check()?;
-    let program = recorded(input)?;
+    let program = checked_round(input)?;
     let expected = datalog_plans_checked(input, &program, report)?;
     if plans != expected {
         return Err(error("adopted advice differs from the recorded orders or fixed admission constraints"));
@@ -532,8 +533,7 @@ pub fn advise(planner: &Planner<'_>, target: &str) -> Result<Advised> {
 /// production rejects them together, each is compiled alone and the
 /// rejected ones keep their variant's own directives.
 pub fn adopt(input: &PlannerInput, valuations: &BTreeMap<usize, Candidate>) -> Result<Advised> {
-    input.check()?;
-    let program = recorded(input)?;
+    let program = checked_round(input)?;
     let mut chosen: BTreeMap<usize, &Candidate> = valuations.iter().map(|(hole, candidate)| (*hole, candidate)).collect();
     let mut rejected = Vec::new();
     let plans = match compile_plans_for(input, &program, &chosen) {

@@ -1400,6 +1400,13 @@ The renaming witness is not part of the emitted query.
 on the union of the two finite supports, then checks that erasing the
 witness yields the supplied target rules, including their ordered arguments.
 Its conclusion interprets only those arguments at a private read.
+For local evaluation, \code{Certificate.local_binding} gives the stronger
+one-step equality $F(s)=T(s,H(s))$ for each snapshot $s$. Two calls in
+one body may use different existential witnesses; variables they share
+must be visible in both projections. \code{FactoredRound.Source.checked}
+applies this equality to the emitted definition heads and consumer rules.
+This is not equality of rounds with an independently iterated private
+relation, whose contents may lag behind $H(s)$.
 
 Both projection reuse and factorization admit the same composition law.
 For a map $f:A\to B$ of old facts into the next vocabulary, write
@@ -1477,8 +1484,13 @@ each block order, and any common sequence gives the inverse construction.
 Taking the least interned sequence identifier selects one alignment,
 not all automorphisms. The checker consumes the selected positions in
 helper order but places the call at their minimum.
-The budget limits discovery, not the semantic check or the number of caller
-sets. Opaque Rust terms and observable rounds are excluded.
+By default a selected family spans two or more rules. Bounded discovery
+with \code{within_rule} instead requires two or more disjoint occurrences.
+A feasible family exists precisely when some occurrence with a live
+column has a disjoint partner. Testing this can take quadratic time in
+the number of matching occurrences in one rule. The budget limits
+indexed subsets and permutations, not the semantic check or the number
+of caller sets. Opaque Rust terms and observable rounds are excluded.
 
 \subsection{Stratify: Source to Strata}
 Construct the deterministic dependency SCC order. Independently check both

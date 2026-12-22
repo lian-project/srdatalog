@@ -12,6 +12,7 @@ cq-stage.workspace = true
 cq-syntax.workspace = true
 cq-lang-cq.workspace = true
 cq-datalog-support.workspace = true
+cq-datalog-stratify.workspace = true
 cq-lang-datalog-source.workspace = true
 cq-lang-datalog-strata.workspace = true
 cq-lang-datalog-seminaive.workspace = true
@@ -23,7 +24,6 @@ syn.workspace = true
 
 [dev-dependencies]
 cq-datalog-testkit = { path = "../testkit" }
-cq-datalog-stratify.workspace = true
 cq-datalog-seminaive.workspace = true
 cq-datalog-storage.workspace = true
 cq-datalog-fork.workspace = true

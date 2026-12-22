@@ -498,22 +498,46 @@ pub trait CheckInput {
     fn check_against(&self, expected: &Identity) -> Result<()>;
     fn canonical_json(&self) -> Result<String>;
 }
+/// The parsed witness belongs to this borrow, never to an input_hash lookup.
+pub(crate) struct Recording<'a> {
+    input: &'a PlannerInput,
+    checked: std::cell::OnceCell<Result<Option<std::rc::Rc<round::Program>>>>,
+}
+
+impl<'a> Recording<'a> {
+    pub(crate) fn new(input: &'a PlannerInput) -> Self {
+        Self { input, checked: Default::default() }
+    }
+
+    pub(crate) fn input(&self) -> &'a PlannerInput { self.input }
+
+    pub(crate) fn validate(&self) -> Result<Option<&std::rc::Rc<round::Program>>> {
+        self.checked.get_or_init(|| validate(self.input).map(|p| p.map(std::rc::Rc::new)))
+            .as_ref().map(Option::as_ref).map_err(Clone::clone)
+    }
+}
+
+/// Recheck full IR and every projection, without rerunning any producer.
+pub(crate) fn validate(input: &PlannerInput) -> Result<Option<round::Program>> {
+    require(input.schema == SCHEMA, "unsupported planner-input version")?;
+    let plans = input.holes.iter().map(checked_plan).collect::<Result<Vec<_>>>()?;
+    let (expected, program) = match &input.checked_ir {
+        CheckedIr::Cq {} => {
+            require(plans.len() == 1, "CQ requires exactly one complete checked VO")?;
+            (export_cq(&input.source, &plans[0].0, &plans[0].1, input.configuration.clone())?, None)
+        }
+        CheckedIr::Datalog { round, .. } => {
+            let round: round::Program = syn::parse_str(round)?;
+            (export_datalog(&input.source, &round, &plans, input.configuration.clone())?, Some(round))
+        }
+    };
+    require(input == &expected, "planner input identity, candidate, occurrence or checked-record projection differs")?;
+    Ok(program)
+}
+
 impl CheckInput for PlannerInput {
-    /// Recheck full IR and every projection, without rerunning any producer.
     fn check(&self) -> Result<()> {
-        require(self.schema == SCHEMA, "unsupported planner-input version")?;
-        let plans = self.holes.iter().map(checked_plan).collect::<Result<Vec<_>>>()?;
-        let expected = match &self.checked_ir {
-            CheckedIr::Cq {} => {
-                require(plans.len() == 1, "CQ requires exactly one complete checked VO")?;
-                export_cq(&self.source, &plans[0].0, &plans[0].1, self.configuration.clone())?
-            }
-            CheckedIr::Datalog { round, .. } => {
-                let round: round::Program = syn::parse_str(round)?;
-                export_datalog(&self.source, &round, &plans, self.configuration.clone())?
-            }
-        };
-        require(self == &expected, "planner input identity, candidate, occurrence or checked-record projection differs")
+        validate(self).map(drop)
     }
     /// Binding a later result to a compilation requires an out-of-band expected
     /// identity; a self-consistent digest is not an authenticity certificate.

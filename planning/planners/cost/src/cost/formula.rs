@@ -1,7 +1,8 @@
 //! Offline residualization. The model supplies facts and checked winners;
 //! only a trusted Rust composition supplies invocations. No extension registry,
 //! file access or cost calculation is needed during expansion.
-use super::{Problem, Solver, error, round};
+use super::{Analysis, Session, Solver, error, round};
+use crate::export::Recording;
 use cq_cost_model::{
     AdviceReport, Proposals, Space,
     estimate::Profile,
@@ -300,7 +301,8 @@ pub fn with_solution<A>(
     tuning: &PlanConstraints,
     lower: impl FnOnce(&PlanningContext<'_, '_>) -> Result<A>,
 ) -> Result<(AdviceReport, A)> {
-    let (solution, output) = solve_with(input, evidence, profile, space, Inputs::Single(tuning), lower)?;
+    let analysis = Analysis::new(Recording::new(input), evidence, profile, space);
+    let (solution, output) = solve_with(&analysis.session(), Inputs::Single(tuning), lower)?;
     Ok((solution.report, output))
 }
 
@@ -314,28 +316,20 @@ struct Solution {
 }
 
 fn solve_with<A>(
-    input: &PlannerInput,
-    evidence: &DatasetEvidence,
-    profile: Option<&Profile>,
-    space: Space,
+    session: &Session<'_>,
     inputs: Inputs<'_>,
     lower: impl FnOnce(&PlanningContext<'_, '_>) -> Result<A>,
 ) -> Result<(Solution, A)> {
-    let problem = problem(input, evidence, profile, space, &inputs)?;
+    let solver = solver(session, &inputs)?;
     let policy = inputs.request::<schedule::OrderSearch>().and_then(|search| search.policy());
-    solve_using(&problem.prepare(&mut None)?, policy, |solution, proposals| {
-        let artifact = lower(&solution.context(input, inputs, proposals))?;
+    solve_using(&solver, policy, |solution, proposals| {
+        let artifact = lower(&solution.context(session.input(), inputs, proposals))?;
         Ok((solution, artifact))
     })
 }
 
-fn problem<'a>(
-    input: &'a PlannerInput,
-    evidence: &'a DatasetEvidence,
-    profile: Option<&'a Profile>,
-    space: Space,
-    inputs: &'a Inputs<'_>,
-) -> Result<Problem<'a>> {
+fn solver<'a>(session: &'a Session<'_>, inputs: &'a Inputs<'_>) -> Result<Solver<'a>> {
+    let input = session.input();
     if !matches!(
         input.checked_ir,
         CheckedIr::Datalog {
@@ -350,15 +344,7 @@ fn problem<'a>(
     if !matches!(input.identity.dataset, DatasetIdentity::Bound { .. }) {
         return Err(error("a formula requires dataset-bound evidence"));
     }
-    let target = match input.configuration.target {
-        Target::Gpu => "gpu",
-        Target::Cpu => "cpu",
-        Target::CpuPar => "cpu-par",
-    };
-    Ok(Problem {
-        input, evidence, target, space, profile,
-        requirements: inputs.constraints().validate(input)?,
-    })
+    session.solver(inputs.constraints().validate(input)?)
 }
 
 impl Solution {

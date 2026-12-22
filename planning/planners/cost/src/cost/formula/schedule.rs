@@ -325,11 +325,9 @@ impl Schedule {
         transform: impl FnOnce(A) -> Result<B>,
     ) -> Result<(cq_cost_model::AdviceReport, B)> {
         self.check_input::<A>(input)?;
+        let analysis = super::Analysis::new(crate::export::Recording::new(input), evidence, profile, space);
         let (solution, output) = super::solve_with(
-            input,
-            evidence,
-            profile,
-            space,
+            &analysis.session(),
             super::Inputs::Linked(self),
             |env| {
                 let mut artifact = lower(env)?;
@@ -379,10 +377,18 @@ impl Schedule {
         space: Space,
         compose: impl FnOnce(&PlanningContext<'_, '_>) -> Result<CodegenPlan>,
     ) -> Result<MacroProgram> {
+        let analysis = super::Analysis::new(crate::export::Recording::new(input), evidence, profile, space);
+        self.prepare_in(&analysis.session(), compose)
+    }
+
+    pub(crate) fn prepare_in(
+        &self,
+        session: &super::Session<'_>,
+        compose: impl FnOnce(&PlanningContext<'_, '_>) -> Result<CodegenPlan>,
+    ) -> Result<MacroProgram> {
+        let input = session.input();
         self.check_input::<CodegenPlan>(input)?;
-        let (solution, assembly) = super::solve_with(
-            input, evidence, profile, space, super::Inputs::Linked(self), compose,
-        )?;
+        let (solution, assembly) = super::solve_with(session, super::Inputs::Linked(self), compose)?;
         let variants = solution.compiled.1.storage.seminaive.variants.len();
         self.finish_macro(input, solution.report, variants, assembly)
     }
@@ -893,16 +899,13 @@ impl Library {
 
     pub(crate) fn refinements(
         &self,
-        input: &PlannerInput,
-        evidence: &DatasetEvidence,
-        profile: Option<&Profile>,
-        space: Space,
+        session: &super::Session<'_>,
         parent: &Schedule,
     ) -> Result<Option<Search<'static, Program, ExportError>>> {
         // Only owned terms escape the discovery solve. Do not price the
         // parent, run assembly edits, or pass its report to a child solver.
         let (_, terms) = super::solve_with(
-            input, evidence, profile, space, super::Inputs::Linked(parent), |env| {
+            session, super::Inputs::Linked(parent), |env| {
                 Ok(self.refinement_terms(env))
             },
         )?;
