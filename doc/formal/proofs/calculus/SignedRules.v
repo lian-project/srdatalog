@@ -141,12 +141,46 @@ Definition split_rules rs :=
 Definition accounts rs ctx ss :=
   split_rules rs = (map plain ss, map unchanged ctx).
 
+(* A helper call uses a declaration index, not the position of a rule.
+   Only a dense, ordered table of actual heads licenses positional lookup. *)
+Definition indexed (ds : list (nat * clause)) :=
+  map fst ds = seq 0 (length ds).
+
+Lemma definition_at ds i q :
+    indexed ds -> nth_error ds i = Some q ->
+    fst q = i /\ template (map snd ds) i = snd q.
+Proof.
+  intros E N. unfold indexed in E.
+  assert (I : i < length ds) by (apply nth_error_Some; congruence).
+  split.
+  - assert (H : nth i (map fst ds) 0 = fst q).
+    { apply nth_error_nth. now rewrite nth_error_map, N. }
+    rewrite E, seq_nth in H by exact I. now symmetry.
+  - unfold template. apply nth_error_nth. now rewrite nth_error_map, N.
+Qed.
+
 Section Whole.
   Context {D : Type}.
   Local Notation Fact := (nat * list D)%type.
   Local Notation DB := (Fact -> Prop).
   Variable input : DB.
   Variable env : environment D.
+  Definition run_definitions (ds : list (nat * clause)) (p : DB) (a : Fact) :=
+    exists q, In q ds /\ fst q = fst a /\ answer (lookup input p) (snd q) (snd a).
+
+  Lemma index_definitions ds p a : indexed ds ->
+      (run_definitions ds p a <-> helpers (map snd ds) input p a).
+  Proof.
+    intro E. unfold helpers, views. rewrite length_map. split.
+    - intros [q [H [O R]]]. apply In_nth_error in H as [i N].
+      destruct (definition_at ds i q E N) as [F T].
+      rewrite <- O, F, T. split; [apply nth_error_Some; congruence|exact R].
+    - intros [I R]. apply nth_error_Some in I.
+      destruct (nth_error ds (fst a)) as [q|] eqn:N; [|contradiction].
+      destruct (definition_at ds _ q E N) as [F T].
+      exists q. split; [eapply nth_error_In; exact N|]. rewrite T in R. now split.
+  Qed.
+
   Definition run_rules rs (g p h : DB) (a : Fact) :=
     exists r, In r rs /\ lhs (statement_of r) = fst a /\ exists rho,
       Forall (reads input p h rho) (rhs (statement_of r)) /\
@@ -201,11 +235,11 @@ Proof.
   - exact H.
 Qed.
 
-Definition whole_law inputs first last hs r t u :=
+Definition whole_law inputs first last ds r t u :=
   forall (D : Type) (data : nat * list D -> Prop) (env : environment D),
   let input := fun a => In (fst a) inputs /\ data a in
   let old := fun g p => run_rules input env first g p (fun _ => False) in
-  let new := fun g => extension (helpers hs input) (run_rules input env last (project g)) in
+  let new := fun g => extension (run_definitions input ds) (run_rules input env last (project g)) in
   forall a, evaluate (original_rank r) old a <-> evaluate (extended_rank t u) new (inl a).
 
 (* The intermediate list is checked against the actual input of the
@@ -219,15 +253,17 @@ Lemma checked_middle first middle mid :
     accounts middle (frame first) (map direct mid) -> middle_law first middle mid.
 Proof. intro M. split; [exact M|]. intros. now apply regroup_original. Qed.
 
-Theorem checked_program inputs edges first last src hs dst r t u :
+Theorem checked_program inputs edges first last src ds dst r t u :
+    let hs := map snd ds in
+    indexed ds ->
     accounts first (frame first) (map direct src) ->
     accounts last (frame first) dst ->
     excludes inputs (frame first) edges = true ->
     check_context r (frame first) = true -> check_source r src = true ->
     check_context t (frame first) = true -> check_target t u hs dst = true ->
-    joint_law edges src hs dst -> whole_law inputs first last hs r t u.
+    joint_law edges src hs dst -> whole_law inputs first last ds r t u.
 Proof.
-  intros F L X C P B T J D data env input old new a.
+  intros hs Idefs F L X C P B T J D data env input old new a.
   pose (ctx := context input env (frame first)).
   pose (start := fun g => source_rules input (ctx g) src).
   pose (finish := fun g : nat * list D + nat * list D -> Prop =>
@@ -250,9 +286,16 @@ Proof.
       * exact V.
     + symmetry. apply same_evaluation; [exact V|].
       intros g p [b|b]; [exact (regroup_public input env _ _ _ (project g) (project p)
-        (fun x => p (inr x)) b L)|reflexivity].
+        (fun x => p (inr x)) b L)|exact (index_definitions input ds (project p) b Idefs)].
 Qed.
 
+Example private_ownership :
+  let q := rule [] [] in
+  indexed [(0,q);(1,q)] /\ ~ indexed [(1,q);(0,q)] /\ ~ indexed [(0,q);(0,q)].
+Proof. repeat split; discriminate. Qed.
+
+Print Assumptions definition_at.
+Print Assumptions index_definitions.
 Print Assumptions regroup_public.
 Print Assumptions regroup_original.
 Print Assumptions same_evaluation.

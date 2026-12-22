@@ -350,7 +350,9 @@ reads, parameter bindings and predicates. It compares both subsequences
 in order, with multiplicity. `checked_middle` identifies the intermediate
 operator with the factor input at every interpretation. `checked_program`
 uses `regroup_original` and `regroup_public` to transport both endpoints,
-checks both rank assignments (including private definitions and calls),
+uses `index_definitions` to identify the emitted private clauses with
+the indexed templates only after checking their head IDs in declaration
+order, checks both rank assignments (including private definitions and calls),
 restricts input to declared EDB predicates and excludes extra producer
 arms. `certified_program` compares the resulting programs on all original
 facts without stratification hypotheses. It does not verify SCC discovery.

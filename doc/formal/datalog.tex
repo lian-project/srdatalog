@@ -1451,7 +1451,9 @@ filtering by absence of negative reads, parameters and guards must recover
 exactly the positive statements; its complement must reconstruct the
 same unchanged rules, including multiplicities. The intermediate operator
 agrees pointwise with the factor input. The endpoint theorem interprets
-the unsplit lists, and private definitions at the target.
+the unsplit lists and the target's private clauses by their written
+heads. Positional access to the template table is justified by checking
+that its head sequence is exactly $0,\ldots,n-1$ in declaration order.
 A fixed environment supplies values for closed expressions and predicates
 on the ordered argument lists of \code{where} constraints. A closed
 argument binds a fresh variable outside negation. This does not require

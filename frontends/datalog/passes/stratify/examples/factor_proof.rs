@@ -279,17 +279,17 @@ fn signed_program<'a>(
     };
     Ok(format!(
         "
-From Calculus Require Import SignedRules.
 Definition first_rules : list public_rule := {first}.
 Definition middle_rules : list public_rule := {middle}.
 Definition last_rules : list public_rule := {last}.
 Theorem certified_middle : middle_law first_rules middle_rules src.
 Proof. apply checked_middle. reflexivity. Qed.
 Print Assumptions certified_middle.
-Theorem certified_program : whole_law {inputs} first_rules last_rules hs
+Theorem certified_program : whole_law {inputs} first_rules last_rules definitions
     {} {} {}.
 Proof.
-  apply (SignedRules.checked_program {inputs} {edges} first_rules last_rules {initial} hs dst).
+  apply (SignedRules.checked_program {inputs} {edges} first_rules last_rules {initial} definitions dst).
+  - exact (proj2 certified_owners).
   - reflexivity.
   - reflexivity.
   - vm_compute. reflexivity.
@@ -486,12 +486,16 @@ fn certificate(
         .unwrap_or_default();
     let signed = signed_program(before, source, target, &relations)?;
     let helpers = &target.rules[source.rules.len()..];
+    let private_count = target.declarations.len() - source.declarations.len();
     let mut formals = Vec::with_capacity(helpers.len());
-    let hs = list(helpers.iter().map(|q| {
+    let definitions = list(helpers.iter().map(|q| {
         let mut names = Names::default();
         let clause = names.clause(q, &relations);
         formals.push(names);
-        clause
+        // Use the same declaration namespace as private_read. Rocq checks
+        // that these heads, not just the bodies, justify indexing by slot.
+        let owner = relation(&q.head.relation) - source.declarations.len();
+        format!("({owner},{clause})")
     }));
     let mut src = Vec::new();
     let mut dst = Vec::new();
@@ -544,9 +548,13 @@ fn certificate(
     }
     Ok(format!(
         "From Stdlib Require Import List.
-From Calculus Require Import ProjectionFold ProjectionRules ViewExtension Stratified.
+From Calculus Require Import ProjectionFold ProjectionRules ViewExtension Stratified SignedRules.
 Import ListNotations ViewExtension.Certificate.
-Definition hs := {hs}.
+Definition definitions : list (nat * clause) := {definitions}.
+Lemma certified_owners : length definitions = {private_count} /\\ indexed definitions.
+Proof. split; reflexivity. Qed.
+Print Assumptions certified_owners.
+Definition hs := map snd definitions.
 Definition cs := {}.
 Definition src := {}.
 Definition dst := {}.

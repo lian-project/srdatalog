@@ -1596,7 +1596,9 @@ constants and pure `where` predicates. The proof holds for every fixed
 interpretation of the constants and predicates; it does not check the
 Rust code for purity. Rocq checks that every numbered public clause is
 accounted for exactly as often as it occurs, including unchanged positive
-rules. `certified_middle` checks the input to factoring. `certified_program`
+rules. `certified_owners` checks that each helper defines the predicate
+its callers address: the emitted heads must cover the private declarations
+once each in order. `certified_middle` checks the input to factoring. `certified_program`
 compares the unsplit original and final rule lists, checks both dependency
 orders and restricts input facts to declared inputs. A
 negative read must name a strictly earlier stratum. The result compares
