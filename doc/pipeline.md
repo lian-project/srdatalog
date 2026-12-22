@@ -1594,8 +1594,11 @@ For either command, look for `certified_program` in the checked file.
 Unchanged rules can use positive or negated reads, wildcards, closed
 constants and pure `where` predicates. The proof holds for every fixed
 interpretation of the constants and predicates; it does not check the
-Rust code for purity. Rocq checks the unchanged rules, both dependency
-orders, and the restriction to declared inputs. A
+Rust code for purity. Rocq checks that every numbered public clause is
+accounted for exactly as often as it occurs, including unchanged positive
+rules. `certified_middle` checks the input to factoring. `certified_program`
+compares the unsplit original and final rule lists, checks both dependency
+orders and restricts input facts to declared inputs. A
 negative read must name a strictly earlier stratum. The result compares
 all original predicates for every input, without assuming valid strata.
 Opaque Rust expressions in unchanged rules leave only the conditional

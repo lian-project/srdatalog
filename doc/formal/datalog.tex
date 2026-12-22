@@ -1446,7 +1446,12 @@ original result. This argument needs no correspondence between the two
 rank assignments. Both must satisfy the rank condition; only unchanged
 rules may use negative reads, and those cannot name private relations.
 For signed relational rules, \code{SignedRules.checked_program} discharges
-these premises. It compares the reified unchanged rules at each boundary.
+these premises. Each boundary supplies a list of all public rules. Stable
+filtering by absence of negative reads, parameters and guards must recover
+exactly the positive statements; its complement must reconstruct the
+same unchanged rules, including multiplicities. The intermediate operator
+agrees pointwise with the factor input. The endpoint theorem interprets
+the unsplit lists, and private definitions at the target.
 A fixed environment supplies values for closed expressions and predicates
 on the ordered argument lists of \code{where} constraints. A closed
 argument binds a fresh variable outside negation. This does not require

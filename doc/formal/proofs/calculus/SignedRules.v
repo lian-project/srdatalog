@@ -112,38 +112,151 @@ Section Semantics.
   Qed.
 End Semantics.
 
-(* Restrict arbitrary input data to the declared EDB. The intermediate
-   frame is checked too, but its ranks are irrelevant to composition. *)
-Definition program_law inputs old_rules new_rules src hs dst r t u :=
-  forall (D : Type) (data : nat * list D -> Prop) (env : environment D),
-  let input := fun a => In (fst a) inputs /\ data a in
-  let old := fun g => source_rules input (context input env old_rules g) src in
-  let new := fun g => extension (helpers hs input)
-    (target_rules input (context input env new_rules (project g)) dst) in
-  forall a, evaluate (original_rank r) old a <-> evaluate (extended_rank t u) new (inl a).
-
-Theorem checked_program inputs edges first middle last src hs dst r t u :
-    first = middle -> middle = last ->
-    excludes inputs first edges = true ->
-    check_context r first = true -> check_source r src = true ->
-    check_context t last = true -> check_target t u hs dst = true ->
-    joint_law edges src hs dst -> program_law inputs first last src hs dst r t u.
-Proof.
-  intros <- <- E F S G T J D data env input old new.
-  unfold excludes in E. rewrite forallb_forall in E.
-  apply (J D input (context input env first)).
-  - intros e I xs [X _]. specialize (E e I). rewrite andb_true_iff, !forallb_forall in E.
-    pose proof (proj1 E _ X) as B. cbn in B. now rewrite Nat.eqb_refl in B.
-  - intros g s e I xs [v [V [O _]]]. specialize (E e I).
-    rewrite andb_true_iff, !forallb_forall in E. pose proof (proj2 E v V) as B.
-    rewrite O in B. cbn in B. now rewrite Nat.eqb_refl in B.
-  - apply (reduct_positive _ _ (context_rank input env r first F)).
-  - exact (source_rank input env r first src F S).
-  - exact (target_rank input env t u first hs dst G T).
-Qed.
-
 Theorem no_reuse src hs dst : stratified_law hs src dst -> joint_law [] src hs dst.
 Proof. intros L D input ctx r t old new _ _. exact (L D input ctx r t). Qed.
+
+(* One syntax for every public clause, independent of the proof's division
+   into a positive rewrite and its signed context. The helpers still have
+   their own vocabulary. No occurrence number or rewrite flag is interpreted. *)
+Record public_rule := public { statement_of : statement; negative : list read;
+  bindings : list (nat * nat); tests : list (nat * list nat) }.
+Definition plain s := public s [] [] [].
+Definition direct (r : nat * clause) :=
+  emit (fst r) (map original_read (body (snd r))) (head (snd r)).
+Definition unchanged r := public
+  (emit (predicate r) (map original_read (present r)) (result r))
+  (absent r) (parameters r) (guards r).
+Definition relational r := match negative r, bindings r, tests r with
+  | [], [], [] => true | _, _, _ => false end.
+Definition frame rs := map (fun r =>
+  let s := statement_of r in
+  signed (lhs s) (flat_map (fun x => match x with
+    | original_read a => [a] | private_read _ _ => [] end) (rhs s))
+    (negative r) (columns s) (bindings r) (tests r))
+  (filter (fun r => negb (relational r)) rs).
+(* Rebuilding both lists rules out silently dropping e.g. a private call
+   in a negative clause. List equality accounts for duplicate occurrences. *)
+Definition split_rules rs :=
+  (filter relational rs, filter (fun r => negb (relational r)) rs).
+Definition accounts rs ctx ss :=
+  split_rules rs = (map plain ss, map unchanged ctx).
+
+Section Whole.
+  Context {D : Type}.
+  Local Notation Fact := (nat * list D)%type.
+  Local Notation DB := (Fact -> Prop).
+  Variable input : DB.
+  Variable env : environment D.
+  Definition run_rules rs (g p h : DB) (a : Fact) :=
+    exists r, In r rs /\ lhs (statement_of r) = fst a /\ exists rho,
+      Forall (reads input p h rho) (rhs (statement_of r)) /\
+      Forall (fun x => ~ hit (lookup input g) rho x) (negative r) /\
+      Forall (fun b => rho (fst b) = value D env (snd b)) (bindings r) /\
+      Forall (fun b => test D env (fst b) (map rho (snd b))) (tests r) /\
+      map rho (columns (statement_of r)) = snd a.
+
+  Lemma regroup_public rs ctx ss g p h a :
+    accounts rs ctx ss ->
+    (run_rules rs g p h a <-> target_rules input (context input env ctx g) ss p h a).
+  Proof.
+    intro E.
+    assert (I : forall r, In r rs <-> In r (map plain ss) \/ In r (map unchanged ctx)).
+    { intro r. unfold accounts, split_rules in E. injection E as P N.
+      rewrite <- P, <- N, !filter_In. destruct (relational r); cbn; intuition discriminate. }
+    split.
+    - intros [r [X [L [rho [P [N [B [T R]]]]]]]].
+      apply I in X. rewrite !in_map_iff in X. destruct X as [[s [<- X]]|[s [<- X]]].
+      + right. exists s. split; [exact X|]. split; [exact L|]. now exists rho.
+      + left. exists s. split; [exact X|]. split; [exact L|]. exists rho.
+        cbn in P. rewrite Forall_map in P. exact (conj P (conj N (conj (conj B T) R))).
+    - intros [[r [X [L [rho [P [N [[B T] R]]]]]]]|[s [X [L [rho [P R]]]]]].
+      + exists (unchanged r). split; [apply I; right; now apply in_map|].
+        split; [exact L|]. exists rho. split; [cbn; now rewrite Forall_map|].
+        exact (conj N (conj B (conj T R))).
+      + exists (plain s). split; [apply I; left; now apply in_map|].
+        split; [exact L|]. exists rho. split; [exact P|].
+        exact (conj (Forall_nil _) (conj (Forall_nil _) (conj (Forall_nil _) R))).
+  Qed.
+
+  Lemma regroup_original rs ctx src g p a :
+    accounts rs ctx (map direct src) ->
+    (run_rules rs g p (fun _ => False) a <-> source_rules input (context input env ctx g) src p a).
+  Proof.
+    intro E. rewrite (regroup_public _ _ _ _ _ _ _ E).
+    split; intros [K|[r [X [L [rho [P R]]]]]]; try (now left); right.
+    - apply in_map_iff in X as [s [<- X]]. exists s. split; [exact X|].
+      split; [exact L|]. exists rho. cbn in P. rewrite Forall_map in P. now split.
+    - exists (direct r). split; [now apply in_map|]. split; [exact L|].
+      exists rho. cbn. rewrite Forall_map. now split.
+  Qed.
+End Whole.
+
+Lemma same_evaluation {A : Type} rank (R S : (A -> Prop) -> (A -> Prop) -> A -> Prop) :
+    stratified rank S -> (forall g p a, R g p a <-> S g p a) ->
+    forall a, evaluate rank R a <-> evaluate rank S a.
+Proof.
+  intros H E. apply (transport (fun a => a) R S rank rank).
+  - intros g a. apply pointwise_lfp, E.
+  - intros a g h p q G P X. apply E. apply (H a g h p q G P). now apply E.
+  - exact H.
+Qed.
+
+Definition whole_law inputs first last hs r t u :=
+  forall (D : Type) (data : nat * list D -> Prop) (env : environment D),
+  let input := fun a => In (fst a) inputs /\ data a in
+  let old := fun g p => run_rules input env first g p (fun _ => False) in
+  let new := fun g => extension (helpers hs input) (run_rules input env last (project g)) in
+  forall a, evaluate (original_rank r) old a <-> evaluate (extended_rank t u) new (inl a).
+
+(* The intermediate list is checked against the actual input of the
+   factor certificate. It needs no choice of intermediate strata. *)
+Definition middle_law first middle mid := accounts middle (frame first) (map direct mid) /\
+  forall (D : Type) (input : nat * list D -> Prop) (env : environment D) g p a,
+    run_rules input env middle g p (fun _ => False) a <->
+    source_rules input (context input env (frame first) g) mid p a.
+
+Lemma checked_middle first middle mid :
+    accounts middle (frame first) (map direct mid) -> middle_law first middle mid.
+Proof. intro M. split; [exact M|]. intros. now apply regroup_original. Qed.
+
+Theorem checked_program inputs edges first last src hs dst r t u :
+    accounts first (frame first) (map direct src) ->
+    accounts last (frame first) dst ->
+    excludes inputs (frame first) edges = true ->
+    check_context r (frame first) = true -> check_source r src = true ->
+    check_context t (frame first) = true -> check_target t u hs dst = true ->
+    joint_law edges src hs dst -> whole_law inputs first last hs r t u.
+Proof.
+  intros F L X C P B T J D data env input old new a.
+  pose (ctx := context input env (frame first)).
+  pose (start := fun g => source_rules input (ctx g) src).
+  pose (finish := fun g : nat * list D + nat * list D -> Prop =>
+    extension (helpers hs input) (target_rules input (ctx (project g)) dst)).
+  pose proof (source_rank input env r _ _ C P) as S.
+  pose proof (target_rank input env t u _ _ _ B T) as V.
+  transitivity (evaluate (original_rank r) start a).
+  - apply same_evaluation; [exact S|].
+    intros g p b. exact (regroup_original input env _ _ _ g p b F).
+  - transitivity (evaluate (extended_rank t u) finish (inl a)).
+    + unfold excludes in X. rewrite forallb_forall in X.
+      apply (J D input ctx).
+      * intros e I xs [Y _]. specialize (X e I). rewrite andb_true_iff, !forallb_forall in X.
+        pose proof (proj1 X _ Y) as Z. cbn in Z. now rewrite Nat.eqb_refl in Z.
+      * intros g s e I xs [v [W [O _]]]. specialize (X e I).
+        rewrite andb_true_iff, !forallb_forall in X. pose proof (proj2 X v W) as Z.
+        rewrite O in Z. cbn in Z. now rewrite Nat.eqb_refl in Z.
+      * apply (reduct_positive _ _ (context_rank input env r _ C)).
+      * exact S.
+      * exact V.
+    + symmetry. apply same_evaluation; [exact V|].
+      intros g p [b|b]; [exact (regroup_public input env _ _ _ (project g) (project p)
+        (fun x => p (inr x)) b L)|reflexivity].
+Qed.
+
+Print Assumptions regroup_public.
+Print Assumptions regroup_original.
+Print Assumptions same_evaluation.
+Print Assumptions checked_middle.
 
 Example signed_checks :
   let r := signed 1 [(1,[Some 0])] [(0,[Some 0;None])] [0] [] [] in
@@ -155,6 +268,16 @@ Example signed_checks :
   excludes [1] [] [edge 2 1 [] [] []] = false /\
   excludes [] [r] [edge 2 1 [] [] []] = false.
 Proof. repeat split; reflexivity. Qed.
+
+Example public_accounting :
+  let a := emit 1 [] [0] in let b := signed 1 [] [(0,[Some 0])] [0] [] [] in
+  accounts [plain a; unchanged b; plain a] [b] [a;a] /\
+  ~ accounts [plain a; unchanged b] [b] [a;a] /\
+  ~ accounts [plain a; unchanged b; unchanged b] [b] [a] /\
+  ~ accounts [public a [] [] [(0,[0])]] [] [a] /\
+  ~ accounts [public (emit 1 [private_read 0 []] [0]) (absent b) [] []] [b] [].
+Proof. repeat split; discriminate. Qed.
+Print Assumptions public_accounting.
 
 Print Assumptions context_rank.
 Print Assumptions source_rank.

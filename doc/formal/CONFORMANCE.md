@@ -343,8 +343,13 @@ for positive and negative reads, closed parameters and pure `where`
 predicates. The same host interpretation supplies each closed value
 and interprets each predicate on its ordered arguments, including in
 the four DOOP certificates. Rust interns the syntax; Rocq neither
-evaluates Rust nor checks purity. Its
-`checked_program` compares the unchanged clauses at each boundary,
+evaluates Rust nor checks purity. `run_rules` interprets one list of all
+public rules without consulting the rewrite witness. `accounts` separates
+plain positive statements from the signed context by inspecting negative
+reads, parameter bindings and predicates. It compares both subsequences
+in order, with multiplicity. `checked_middle` identifies the intermediate
+operator with the factor input at every interpretation. `checked_program`
+uses `regroup_original` and `regroup_public` to transport both endpoints,
 checks both rank assignments (including private definitions and calls),
 restricts input to declared EDB predicates and excludes extra producer
 arms. `certified_program` compares the resulting programs on all original

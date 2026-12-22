@@ -102,15 +102,34 @@ fn intern<'a, T: PartialEq>(table: &mut Vec<&'a T>, x: &'a T) -> usize {
 }
 
 impl<'a> Host<'a> {
-    fn rule(&mut self, q: &'a Query, relations: &BTreeMap<String, usize>) -> Option<String> {
+    // Reify one public clause without consulting the rewrite witness. Share
+    // the source numbering for surviving variables, including reordered calls.
+    fn rule(
+        &mut self,
+        q: &'a Query,
+        original: &Query,
+        relations: &BTreeMap<String, usize>,
+        public: usize,
+    ) -> Option<String> {
         if q.group.is_some() || !q.captures.items.is_empty() {
             return None;
         }
         let vars = rule_variables(q);
-        let local = |x: &Ident| {
-            let name = symbol_name(x);
-            vars.iter().position(|v| *v == name)
-        };
+        let mut names = Names::default();
+        for item in &original.body {
+            if let BodyItem::Positive { atom } = item {
+                for x in &atom.args {
+                    if rust::variable(x).is_some() {
+                        names.id(x);
+                    }
+                }
+            }
+        }
+        for x in &vars {
+            let next = names.0.len();
+            names.0.entry(x.clone()).or_insert(next);
+        }
+        let local = |x: &Ident| names.0.get(&symbol_name(x)).copied();
         let mut parameters = Vec::new();
         let mut term = |x: &'a Expr, head: bool| {
             if let Some(v) = if head { direct(x) } else { rust::variable(x) } {
@@ -119,7 +138,7 @@ impl<'a> Host<'a> {
             if !closed(x, &vars) || matches!(rust::unparen(x), Expr::Infer(_)) {
                 return None;
             }
-            let slot = vars.len() + parameters.len();
+            let slot = names.0.len() + parameters.len();
             parameters.push(format!("({slot},{})", intern(&mut self.values, x)));
             Some(slot)
         };
@@ -127,9 +146,9 @@ impl<'a> Host<'a> {
         let mut absent = Vec::new();
         let mut guards = Vec::new();
         for item in &q.body {
-            let (a, reads) = match item {
-                BodyItem::Positive { atom } => (atom, &mut present),
-                BodyItem::Negation(n) => (&n.atom, &mut absent),
+            let (a, negative) = match item {
+                BodyItem::Positive { atom } => (atom, false),
+                BodyItem::Negation(n) => (&n.atom, true),
                 BodyItem::Constraint(c) if c.parameters().all(|x| closed(x, &vars)) => {
                     let args = c
                         .variables()
@@ -140,6 +159,19 @@ impl<'a> Host<'a> {
                 }
                 _ => return None,
             };
+            let id = relations[&symbol_name(&a.relation)];
+            if let Some(h) = id.checked_sub(public) {
+                if negative {
+                    return None;
+                }
+                let args = a
+                    .args
+                    .iter()
+                    .map(|x| Some(local(rust::variable(x)?)?.to_string()))
+                    .collect::<Option<Vec<_>>>()?;
+                present.push(format!("private_read {h} {}", list(args)));
+                continue;
+            }
             let args = a
                 .args
                 .iter()
@@ -151,11 +183,12 @@ impl<'a> Host<'a> {
                     }
                 })
                 .collect::<Option<Vec<_>>>()?;
-            reads.push(format!(
-                "({},{})",
-                relations[&symbol_name(&a.relation)],
-                list(args)
-            ));
+            let read = format!("({id},{})", list(args));
+            if negative {
+                absent.push(read);
+            } else {
+                present.push(format!("original_read {read}"));
+            }
         }
         let head = q
             .head
@@ -164,11 +197,11 @@ impl<'a> Host<'a> {
             .map(|x| Some(term(x, true)?.to_string()))
             .collect::<Option<Vec<_>>>()?;
         Some(format!(
-            "signed {} {} {} {} {} {}",
+            "public (emit {} {} {}) {} {} {}",
             relations[&symbol_name(&q.head.relation)],
             list(present),
-            list(absent),
             list(head),
+            list(absent),
             list(parameters),
             list(guards)
         ))
@@ -198,30 +231,26 @@ fn signed_program<'a>(
     relations: &BTreeMap<String, usize>,
 ) -> syn::Result<String> {
     let original = before.unwrap_or(source);
-    // Pair certificates already include every changed clause. Joint ones
-    // include all positive clauses, even those unchanged by both rewrites.
+    // Traverse every public rule, not the complement of the selected sites.
+    // The appended private definitions are interpreted separately as hs.
     let mut host = Host::default();
-    let mut frame = |program: &'a Program| {
-        let mut rules = Vec::new();
-        for (i, q) in program.rules.iter().enumerate() {
-            if before.is_some() {
-                if positive(q) {
-                    continue;
-                }
-            } else if i >= source.rules.len() || source.rules[i] != target.rules[i] {
-                continue;
-            }
-            rules.push(host.rule(q, relations)?);
-        }
-        rules.sort_unstable();
-        Some(list(rules))
+    let mut encode = |rules: &'a [Query], originals: &[Query]| {
+        let clauses = rules
+            .iter()
+            .enumerate()
+            .map(|(i, q)| host.rule(q, &originals[i], relations, source.declarations.len()))
+            .collect::<Option<Vec<_>>>()?;
+        Some(list(clauses))
     };
-    let (Some(first), Some(last)) = (frame(original), frame(target)) else {
+    let (Some(first), Some(last)) = (
+        encode(&original.rules, &original.rules),
+        encode(&target.rules[..source.rules.len()], &source.rules),
+    ) else {
         eprintln!("opaque unchanged rules: conditional proof only, no certified_program");
         return Ok(String::new());
     };
     let middle = if before.is_some() {
-        frame(source)
+        encode(&source.rules, &source.rules)
             .ok_or_else(|| syn::Error::new_spanned(&source.name, "opaque intermediate context"))?
     } else {
         "first_rules".to_owned()
@@ -251,13 +280,16 @@ fn signed_program<'a>(
     Ok(format!(
         "
 From Calculus Require Import SignedRules.
-Definition first_rules : list signed_rule := {first}.
-Definition middle_rules : list signed_rule := {middle}.
-Definition last_rules : list signed_rule := {last}.
-Theorem certified_program : program_law {inputs} first_rules last_rules {initial} hs dst
+Definition first_rules : list public_rule := {first}.
+Definition middle_rules : list public_rule := {middle}.
+Definition last_rules : list public_rule := {last}.
+Theorem certified_middle : middle_law first_rules middle_rules src.
+Proof. apply checked_middle. reflexivity. Qed.
+Print Assumptions certified_middle.
+Theorem certified_program : whole_law {inputs} first_rules last_rules hs
     {} {} {}.
 Proof.
-  apply (SignedRules.checked_program {inputs} {edges} first_rules middle_rules last_rules).
+  apply (SignedRules.checked_program {inputs} {edges} first_rules last_rules {initial} hs dst).
   - reflexivity.
   - reflexivity.
   - vm_compute. reflexivity.
@@ -466,9 +498,8 @@ fn certificate(
     let mut cs = Vec::new();
     for (r, (old, new)) in source.rules.iter().zip(&target.rules).enumerate() {
         let owner = relation(&old.head.relation);
-        // Joint certificates use the whole positive fragment, including
-        // the emitted projection reads. Pair checks need only changed rules.
-        if old == new && (before.is_none() || !positive(old)) {
+        // Both pair and joint proofs must cover the entire positive fragment.
+        if old == new && !positive(old) {
             continue;
         }
         let mut names = Names::default();
