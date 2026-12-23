@@ -129,19 +129,41 @@ enum Batch {}
 type Refined = cq_stage::Refinement<cq_lang_gpu::Base, cq_lang_gpu::Program>;
 type Advice = Route<Refined, Refined, Batch>;
 
-fn advice(previous: bool, tile_roots_dynamically: bool) -> Result<Advice> {
-    let mut path = Advice::id();
-    if previous {
-        path = path.then(Advice::step(syn::parse_quote!(::cq_gpu_sequence::output(
-            reserve_previous
-        )))?);
+// One wire vocabulary per emission. The checker reads the edited queue
+// independently of the producer's choice of overrides.
+struct AdvicePass {
+    path: syn::Path,
+    argument: syn::Ident,
+}
+
+impl AdvicePass {
+    fn step(&self) -> Result<Advice> {
+        let argument = &self.argument;
+        Ok(Advice::step(cq_stage::Invocation {
+            path: self.path.clone(), arguments: quote!(#argument),
+        })?)
     }
-    if tile_roots_dynamically {
-        path = path.then(Advice::step(syn::parse_quote!(::cq_gpu_sequence::roots(
-            spread
-        )))?);
+
+    fn matches(&self, pass: &cq_stage::Invocation) -> bool {
+        if pass.path != self.path { return false; }
+        let mut args = pass.arguments.clone().into_iter();
+        matches!(args.next(), Some(proc_macro2::TokenTree::Ident(i)) if i == self.argument)
+            && args.next().is_none()
     }
-    Ok(path)
+}
+
+struct DeviceAdvice {
+    reserve: AdvicePass,
+    spread: AdvicePass,
+}
+
+impl DeviceAdvice {
+    fn route(&self, previous: bool, dynamic: bool) -> Result<Advice> {
+        let mut path = Advice::id();
+        if previous { path = path.then(self.reserve.step()?); }
+        if dynamic { path = path.then(self.spread.step()?); }
+        Ok(path)
+    }
 }
 
 /// The incumbent uses the stock route before scheduling, with recorded
@@ -248,14 +270,24 @@ pub(in super::super) fn device(
     let mut assembly = common_with_roots(env, Some(&plan.expansion.factors))?;
     let sweep = selected.driver();
     device_route(assembly.program_mut(), env.recorded, Some(&selected))?;
-    assembly.program_mut().cq.as_mut().unwrap().decompose.extend(advice(true, true)?.into_passes());
+    let advice = DeviceAdvice {
+        reserve: AdvicePass {
+            path: syn::parse_quote!(::cq_gpu_sequence::output),
+            argument: syn::parse_quote!(reserve_previous),
+        },
+        spread: AdvicePass {
+            path: syn::parse_quote!(::cq_gpu_sequence::roots),
+            argument: syn::parse_quote!(spread),
+        },
+    };
+    assembly.program_mut().cq.as_mut().unwrap().decompose.extend(advice.route(true, true)?.into_passes());
     for v in plan.overrides {
         let s = &selected.scheduling[&v];
         let branch = assembly.rule_pipeline(v);
         branch.decompose.truncate(1);
         branch
             .decompose
-            .extend(advice(s.reserve_previous_output, s.distribute_roots)?.into_passes());
+            .extend(advice.route(s.reserve_previous_output, s.distribute_roots)?.into_passes());
     }
     let expansion = plan.expansion;
     let splits = expansion.splits.iter().map(|v| format!("#{v}"));
@@ -278,14 +310,14 @@ pub(in super::super) fn device(
     );
     bind_target(assembly, StockReport {
         sweep, scheduling: selected.scheduling, maintenance: selected.maintenance, ..Default::default()
-    }, check_device_queues)
+    }, move |report, output, variants| check_device_queues(&advice, report, output, variants))
 }
 
 // Opaque stock packets are not editable policy fields. Compare them only
 // if an edit actually touched the shared outer program, never per override.
 fn bind_target(
     assembly: MacroAssembly, report: StockReport,
-    check: fn(&StockReport, &MacroAssembly, usize) -> Result<()>,
+    check: impl FnOnce(&StockReport, &MacroAssembly, usize) -> Result<()> + 'static,
 ) -> Result<CodegenPlan> {
     fn packets(p: &DatalogConfiguration) -> String {
         let DatalogConfiguration {
@@ -307,14 +339,14 @@ fn bind_target(
     })
 }
 
-fn check_device_queues(report: &StockReport, output: &MacroAssembly, variants: usize) -> Result<()> {
+fn check_device_queues(
+    advice: &DeviceAdvice, report: &StockReport, output: &MacroAssembly, variants: usize,
+) -> Result<()> {
     if report.scheduling.len() != variants {
         return Err(error("device decision count differs from the emitted variants"));
     }
     let terminals = output.program.terminals.as_ref().ok_or_else(|| error("missing device terminals"))?;
     let decompose: syn::Path = syn::parse_quote!(::cq_gpu_sequence::decompose);
-    let reserve: syn::Path = syn::parse_quote!(::cq_gpu_sequence::output);
-    let spread: syn::Path = syn::parse_quote!(::cq_gpu_sequence::roots);
     let observe = |queue: &cq_pipeline::Configuration| {
         if !queue.print.as_ref().is_some_and(|print| {
             terminals.0.iter().any(|t| t.path == print.path && t.interface == round::HoleInterface::Batch)
@@ -326,8 +358,8 @@ fn check_device_queues(report: &StockReport, output: &MacroAssembly, variants: u
             return Err(error("missing device decomposition"));
         }
         let mut passes = passes.peekable();
-        let previous = passes.next_if(|p| p.path == reserve && p.arguments.to_string() == "reserve_previous").is_some();
-        let roots = passes.next_if(|p| p.path == spread && p.arguments.to_string() == "spread").is_some();
+        let previous = passes.next_if(|p| advice.reserve.matches(p)).is_some();
+        let roots = passes.next_if(|p| advice.spread.matches(p)).is_some();
         if passes.next().is_some() {
             return Err(error("unrecognized device advice"));
         }
