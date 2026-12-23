@@ -76,6 +76,9 @@
       "line": 1522
     }
   ],
+  "derived_inputs": {
+    "live_shortcut": "transparent fallthrough paths from L0367 for L1018 and L1201"
+  },
   "inputs": {
     "adjusts_stack_in_block": "adjusts_stack_in_block.facts",
     "after_end": "after_end.facts",
@@ -1418,6 +1421,18 @@
         "lookups": 0,
         "matched_stores": 0
       },
+      "head": "reg_def_use_live_var_at_block_end",
+      "label": "L1018_reg_def_use_live_var_at_block_end_shortcut",
+      "line": 1018,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
       "head": "reg_def_use_live_var_at_prior_used",
       "label": "L1024_reg_def_use_live_var_at_prior_used",
       "line": 1024,
@@ -1636,6 +1651,18 @@
       },
       "head": "stack_def_use_live_var_at_block_end",
       "label": "L1201_stack_def_use_live_var_at_block_end",
+      "line": 1201,
+      "memory_reads": 0
+    },
+    {
+      "codec": {
+        "decoded_compares": 0,
+        "interns": 0,
+        "lookups": 0,
+        "matched_stores": 0
+      },
+      "head": "stack_def_use_live_var_at_block_end",
+      "label": "L1201_stack_def_use_live_var_at_block_end_shortcut",
       "line": 1201,
       "memory_reads": 0
     },

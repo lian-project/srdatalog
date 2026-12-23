@@ -536,16 +536,16 @@ kernels per round).
 
 #### Full extraction (`ddisasm-full-gpu`)
 
-`applications/ddisasm-full/translate.py` mechanically translates the
-pinned 1,523-line Soufflé `ddisasm.dl` (156 ordinary clauses, 99 inputs,
-37 outputs) into one `datalog!` program; the generated
-`src/generated.rs` is checked in. Logical types are interned `u32`
+`applications/ddisasm-full/src/generated.rs` is the pinned 1,523-line
+Soufflé `ddisasm.dl` (156 ordinary clauses, 99 inputs, 37 outputs) as one
+`datalog!` program. It began as a mechanical translation and is now
+maintained by hand, rules and atom order included. Logical types are interned `u32`
 symbols, `u64` unsigned/address, `i64` number, and each `stack_var`
 record as two columns; stored columns hold PatchedWindow32 word codes (`cq-word`,
 `u32`/`i32`): low 32 bits inside the window, ranked or interned dictionary
 codes in two bands next to 2³¹. To the engine these are identity columns;
-generated Rust decodes (`words.dec_*`), matches computed keys by
-`words.lookup_*` (absent words match nothing) and stores computed values by
+the rules decode (`words.dec_*`), match computed keys by
+`words.lookup_*` (absent words match nothing) and store computed values by
 `words.intern_*` through the captured `gpu_relational_runtime::word::DeviceWords`
 handle. Byte-reading functors are joins on a host memory
 image `mem(ea,width,unsigned,signed)` (`full/mem/<dataset>/mem.facts`),

@@ -1,21 +1,37 @@
 //! The full pinned Souffle ddisasm extraction (`ddisasm.dl`, 156 ordinary
 //! clauses, 99 inputs, 37 outputs) as one mini_linq `datalog!` program.
 //!
-//! `src/generated.rs` is produced by `translate.py` from the pinned source;
-//! do not edit it by hand. Logical values: symbols are interned `u32`
+//! `src/generated.rs` holds the program and `src/generated.schema.json` its
+//! relation, rule and output record. Both began as a mechanical translation of
+//! the pinned source and are now maintained by hand: edit rules, atom order
+//! and the record together. Logical values: symbols are interned `u32`
 //! identities, `unsigned`/`address` are `u64`, `number` is `i64`, and the
 //! `stack_var` record is two columns. Stored columns hold PatchedWindow32 word codes
 //! (`cq_word`, `u32`/`i32`): [`encode_inputs`] ranks every out-of-window input
 //! word into the static dictionary, rules decode/lookup/intern explicitly, and
 //! [`Results::write`] decodes. Byte-reading functors are joins on the
 //! host memory image `mem(ea,width,unsigned,signed)`; `range` (DL:697) is an
-//! equality-only recursive walk (`translate.py` `expand_ranges`). `value_reg` subsumption is dropped, so
+//! equality-only recursive walk (`range689_src`, `range689_elem`). `value_reg` subsumption is dropped, so
 //! that relation keeps every Steps value (user decision; compare keys and
 //! per-key minimum Steps against Souffle).
+//!
+//! Writing a rule. Every clause keeps its label `L<source line>_<head>`.
+//! Positive atoms that read no computed binding come first, as one contiguous
+//! prefix: `driver(delta_first)` reorders only that prefix. Computed bindings
+//! and the atoms keyed by them follow in dependency order, then guards and
+//! negations. A computed value that keys a positive atom is encoded with
+//! `words.lookup_*` (an absent word matches nothing); a stored computed value
+//! with `words.intern_*`, unless the body already matched the same expression.
+//! Arithmetic decodes its operands (`words.dec_*`) and wraps in Souffle's
+//! 64-bit domain. Ordered `where` predicates compare codes only when neither
+//! column can hold a dynamic code; otherwise write `if` over decoded words.
+//! Literals must lie in the code window. A byte-reading functor is one join
+//! per distinct `(ea, width)` on `r_mem`.
 #![recursion_limit = "4096"]
 #![allow(non_snake_case)]
 
 mod generated;
+mod liveness;
 pub use generated::*;
 
 pub use cq_word;
@@ -221,7 +237,7 @@ pub fn code_n(words: &cq_word::Dictionary, word: i64) -> i32 {
 }
 
 // `driver(delta_first)`: each semi-naive version leads with its delta inside
-// the contiguous positive prefix (translate.py keeps atoms first).
+// the contiguous positive prefix (rules keep positive atoms first).
 // `phase-timing` prints per-round candidates/fresh rows to stderr.
 pub mod engine {
     #[cfg(all(feature = "par", not(feature = "phase-timing")))]
