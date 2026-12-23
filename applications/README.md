@@ -8,7 +8,7 @@ Choose a program to see its inputs, outputs, rules and runners in the [Query Cat
 | [DOOP points-to analysis](doop/) | [Micro rules](doop/shared/src/mini_engine.rs) consume Java facts. |
 | [Full DOOP translation](doop-full/) | [Translate](doop-full/translate.py) an external DOOP program, then [run the comparison](doop-full/bench.py). |
 | [ddisasm slice](ddisasm/) | Read the [Datalog rules](ddisasm/src/mini_engine.rs) and [comparison driver](ddisasm/src/main.rs). |
-| [Full ddisasm translation](ddisasm-full/) | [Generated rules](ddisasm-full/src/generated.rs) come from the [translator](ddisasm-full/translate.py). |
+| [Full ddisasm translation](ddisasm-full/) | Hand-maintained [rules](ddisasm-full/src/generated.rs), first translated from Soufflé `ddisasm.dl`. |
 | [Polonius borrow checking](polonius/) | The [Naive rules](polonius/shared/src/mini_engine.rs) consume [Rust facts](polonius/shared/src/loader.rs). |
 | [Correctness programs](oracle/) | Start with [named programs](oracle/shared/src/programs.rs) and the [comparison harness](oracle/src/harness.rs). |
 
