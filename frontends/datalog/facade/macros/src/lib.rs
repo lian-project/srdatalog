@@ -236,7 +236,7 @@ pub fn surface_if_let(input: TokenStream) -> TokenStream {
     surface_if_let_tokens(input.into()).into()
 }
 
-/// Source → Source: unfold recursive consumers and retain the final definition.
+/// Source → Source: replace calls by definitions, to eliminate, unroll or inline a relation.
 #[proc_macro]
 pub fn unfold(input: TokenStream) -> TokenStream {
     cq_stage::rewrite::<cq_lang_datalog_source::Program>(input.into(), passes::unfold).into()

@@ -1367,9 +1367,18 @@ Neither branch labels nor declaration order specify a price.
 ### Choosing which predicates stay recursive
 
 `unfold` is a registered **Source → Source** operation, not a new schedule
-keyword. It substitutes a predicate's definitions into callers **inside
-the same recursive component**. Its original rules still compute the final
-relation for outputs and downstream rules. This changes the sequence of
+keyword. It replaces calls to a relation by **all** of its definitions. The
+final sets never depend on which calls are replaced. The dependency graph
+therefore selects the useful ones:
+
+| The relation is | Calls replaced | Effect |
+|---|---|---|
+| recursive only through other relations | all in its component | it leaves the recursion |
+| directly self-dependent | those in its own rules, once | a round takes two steps |
+| not recursive | all in the program | it is inlined |
+
+Its own rules still compute the relation for outputs and for the remaining
+readers. They are dropped when there are none. This changes the sequence of
 rounds, so a query with `observe` is rejected. Nothing runs by default.
 
 In CodeQL SSA, `LiveEntry` needs `LiveExit` except at blocks with a first
@@ -1405,17 +1414,181 @@ another pass or a choice belongs between them.
 The default-only `compile_round` interpreter does not load
 extension macros. Use the typed graph for offline compilation.
 
-Each invocation requires a recursive predicate with no direct self-call.
+Each invocation requires a derived relation that some rule still calls.
 The [checked fragment](formal/CONFORMANCE.md#views-observations-and-recursive-state)
 supports multiple definitions and repeated calls; independent choices can
 multiply the number of rules. Use distinct variables or `_` at each call.
-Definitions project distinct variables or closed values; a closed output
-cannot be a join key. Affected rules may use relational comparisons,
-including `where x == y`, and safe negation. They cannot use aggregates,
-opaque macros, Rust body clauses or explicit captures. A labelled consumer
-cannot split. Apply before view
+Definitions project variables or closed values; a closed output
+cannot be a join key. If a definition repeats a variable, as in `A(x,x)`,
+the caller reads both arguments of its call as one variable.
+Affected rules may use relational comparisons,
+including `where x == y`, safe negation and `let y = e` for one plain
+variable. The expression `e` may not contain macros or introduce names of its
+own, as a closure or an inner `let` does. Other Rust clauses, aggregates and
+explicit captures are not supported. A labelled consumer cannot split. Apply before view
 specialization and hoisting. This is an explicit alternative, not a claim
 that fewer recursive relations cost less.
+
+#### Taking several steps per round
+
+A self-dependent relation follows its chains one step per round. In CodeQL
+SSA a definition walks down the dominator tree, one level at a time:
+
+```datalog
+ReachesEnd(bb,d,v) :- SdMax(bb,v,r), SDRR(bb,d,r,v), LiveExit(bb,v);
+ReachesEnd(bb,d,v) :- ReachesEnd(x,d,v), SdLT(x,bb,v);
+```
+
+`unfold[ReachesEnd]` unrolls the second rule once. The first rule stays,
+a copy of it takes the first step, and the recursion takes two:
+
+```datalog
+ReachesEnd(bb,d,v) :- SdMax(x,v,r), SDRR(x,d,r,v), LiveExit(x,v), SdLT(x,bb,v);
+ReachesEnd(bb,d,v) :- ReachesEnd(y,d,v), SdLT(y,x,v), SdLT(x,bb,v);
+```
+
+Name the relation again to double the stride: `unfold[ReachesEnd, ReachesEnd]`
+takes four steps and has the four shortest walks as seeds. On a tree each fact
+still has one derivation. Where paths meet, the steps inside a round do not
+remove duplicates.
+
+A step may also compute its next value. A definition reaches a run of reads,
+one rank at a time:
+
+```datalog
+SDRR(bb,d,r1,v) :- SDRR(bb,d,r,v), let r1: u32 = *r + 1, SdReadR(bb,v,r1);
+```
+
+After `unfold[SDRR]` the recursive rule computes both ranks in turn:
+
+```datalog
+SDRR(bb,d,r1,v) :- SDRR(bb,d,q,v), let r: u32 = *q + 1, SdReadR(bb,v,r),
+                   let r1: u32 = *r + 1, SdReadR(bb,v,r1);
+```
+
+Every Rust clause sees a computed value as a reference, like any other
+variable, so `*r` stays valid. If the caller has bound the variable already,
+the value is computed under a fresh name and compared. Rust clauses have no
+fixed order: the second `let` may run on a rank that `SdReadR` does not
+contain. Its expression must be total there too. Prefer `r.wrapping_sub(1)`
+to `*r - 1` if a debug build could reach zero.
+
+Unrolling alone repeats the join of two steps. `views::factor` finds it, and
+its helper reads only finished relations, so it is computed once, before
+the loop. Apply it again to square the helper:
+
+```text
+fn(tokens) {
+    src <- surface_if_let(tokens);
+    eight <- unfold[ReachesEnd, ReachesEnd, ReachesEnd](src);
+    two <- views::factor[two](eight);
+    four <- views::factor[four](two);
+    return four;
+}
+```
+
+Bind the site that joins two steps to `materialize` in each operation. The
+recursive rule then reads two four-step helpers. A helper can be larger than
+the step relation; measure before choosing the stride. The factored rules must
+be positive, so unrolled rules with negation, predicates or computed values
+keep their steps.
+
+With $d$ definitions of which $r$ are recursive with one self-call each,
+one unrolling gives $d-r+rd$ rules. Merge several step relations into one
+first if there are many.
+
+#### Letting a run choose
+
+`views::strides` decides which recursive relations to eliminate and how many
+steps the others take, from one measured run. Save this graph as `auto.graph`:
+
+```text
+fn(tokens) {
+    src <- surface_if_let(tokens);
+    fast <- views::strides[s](src);
+    return fast;
+}
+```
+
+Run the **unchanged** program once on the GPU and keep what it prints to
+stderr. Then let the compiler choose:
+
+```sh
+GPU_DATALOG_PROFILE=1 ./program data 2> run.txt
+cq-compile --source query.dl --graph auto.graph --run run.txt --choose \
+  --emit source --out fast.dl > choice.json
+```
+
+For CodeQL SSA on one input it reports, among others:
+
+```text
+s.LiveEntry.unfold = eliminate  (eliminate 48.2 ms, keep 89.2 ms)
+s.LiveExit.steps = 2  (2 29.2 ms, 4 31.1 ms, 1 46.4 ms, 8 91.3 ms, 16 1161.2 ms)
+s.SDRR.steps = 8  (8 21.1 ms, 16 23.9 ms, 4 28.7 ms, 2 50.5 ms, 1 97.4 ms)
+s.LAR.steps = 1  (1 4.7 ms, 2 7.2 ms, 4 19.7 ms, 8 147.2 ms, 16 9392.3 ms)
+```
+
+`choice.json` holds the bindings. Pin any of them with `--bind`, for example
+`--bind s.SDRR.steps=16`. Supply all of them without `--run` and `--choose` to
+replay the choice. `views::strides[s, 32]` allows 32 steps; the default is 16.
+The sites and their options depend on the rules only, never on the run.
+
+**The price of a round.** A GPU round has a fixed cost, however few rows it
+derives. In the profiles of CodeQL SSA and Stage 1 it is close to three
+launches per relation (admission, merge, publication) and one per recursive
+rule. A launch costs as much as 284,000 rows of work, `partition.phase` times
+`partition.workers` for an RTX 6000 Ada. With $n$ measured rounds, $N$ final
+rows, $\delta$ derivations per row, $W$ rows read by the recursive joins, $b$
+base rules costing $B$ rows, $r$ recursive rules and $L$ rows per launch, $k$
+steps cost
+
+$$
+\left\lceil\frac{n}{k}\right\rceil(3+r^k)L
+ + W\sum_{j<k}\delta^j + N\delta^k + (B+bL)\sum_{i<k}r^i .
+$$
+
+The first term falls with $k$ and the others grow, the middle ones like a power
+of $k$ if rows are derived repeatedly. Eliminating a relation removes its share
+of every round. Its callers derive its rows again and lose its deduplication.
+
+A profile does not count $W$. It is the number of derived rows, unless the
+joins took much longer than writing those rows: then they read rows that a test
+dropped, and every further step would read them again.
+
+An option has a price only if every rule it changes reads **one** growing
+relation, and reads it first. The new rule then runs the old joins in turn, so
+their measured rows estimate its cost. The estimate uses averages: it is too low
+where the rows derived most often also join with the most rows. Consider Stage 1's
+`F(n,g,cc) :- FCCS(cs,g,_), FRS(cs,g,n,cc)`, where both helpers read `F`.
+Without them two copies of `F` meet on the configuration `g` alone. The answers
+stay the same, but on a large input the fixpoint took about 90 times as long.
+Such an option has no estimate and is never chosen for you. Pin it only
+together with a join order you have measured.
+
+The run must be of the same source. A run of another program with the same
+relation names cannot be told apart. The milliseconds use the profiled run's
+own launches, and only compare the options of one site. The price is neither a
+certificate nor part of the bound that ranks whole plans. All options have the
+same answers, so a wrong price costs time only. Time the chosen program before
+you keep it. `unfold` limits what is offered: a labelled recursive rule cannot
+become several rules, for example. Strides need a relation that is recursive by
+itself, with one recursive call per rule. On a CPU a round costs little, and
+this pass has nothing to save.
+
+#### Inlining a relation
+
+A relation that is not recursive is replaced everywhere. For example, one
+copy of a graph per key,
+
+```datalog
+KStep(k,y,x) :- Step(y,x), Key(k), !Block(k,x);
+X(k,x) :- X(k,y), KStep(k,y,x);
+```
+
+becomes `X(k,x) :- X(k,y), Step(y,x), Key(k), !Block(k,x);`, and `KStep` is no
+longer computed unless it is an output. This is the inverse of `views::factor`:
+it saves the copies and repeats their tests at each use. All calls must be
+in the supported form, since every one of them is replaced.
 
 ### Reusing a recursive projection
 

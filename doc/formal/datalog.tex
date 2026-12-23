@@ -1253,29 +1253,52 @@ syntax. This is an expansion check, not a Source parser side effect.
 \end{mathpar}
 Refinement is conditional on the ordinary opaque-Rust premises.
 
-\subsection{Recursive unfolding: Source to Source}
-Fix a positive component with lower inputs frozen. Write its equations as
-$X\supseteq B(X,Y)$ and $Y\supseteq A(X)$, including seeds, where $Y$
-is one predicate without a direct self-edge and $X$ contains all other
-component predicates. Both operators are monotone in changing facts.
-Let $U_Y$ independently replace each positive call to $Y$ in $B$ by
-the disjunction of its definitions with arguments substituted and all
-other variables fresh. Distribute conjunction over disjunction. Keep
-$A$ and all other components unchanged. Only final sets may be observed.
+\subsection{Unfolding: Source to Source}
+Choose a derived predicate $Y$ and a set $C$ of positive calls to $Y$.
+Write one round of all rules as $B(p,q)$: the calls in $C$ read $q$, all
+other positive calls read $p$, and negative literals read a fixed
+interpretation. $B$ is monotone in $p$ and in $q$, and includes seeds.
+Let $U_C$ independently replace each call in $C$ by the disjunction of
+\emph{all} definitions of $Y$, with arguments substituted and all other
+variables fresh. Distribute conjunction over disjunction. A definition may
+itself call $Y$. Only final sets may be observed.
 \begin{mathpar}
 \Rule{DL-Unfold}{\mathrm{WF}_{\mathrm{Source}}(s)\quad
- Y\notin\mathrm{deps}(A)\quad t=U_Y(s)\quad
+ C\subseteq\mathrm{calls}(s,Y)\quad t=U_C(s)\quad
  \mathrm{WF}_{\mathrm{Source}}(t)}
- { (X^*,Y^*)=(\mu X.\,B(X,A(X)), A(X^*)) }
+ { \mu p.\,B(p,p)=\mu p.\,B(p,B(p,p)) }
 \end{mathpar}
-An original closed pair projects to a reduced closed state by monotonicity
-of $B$; each reduced closed state extends by $A$. Leastness in both
-directions gives the equation, not equality of iteration traces.
+A state closed under the source is closed under the target. The converse
+fails: a state may hold facts of $Y$ that no rule derives. Inside a state
+closed under the target take the largest one in which every fact has a source
+rule. It is closed under the source, so it contains the least source state.
+See \code{Unrolling.unfold\_anywhere}. Its stratified form keeps the ranks of
+the source, since a new dependency only shortcuts a path through $Y$. This is
+not equality of iteration traces, nor of the closures of an arbitrary state:
+facts of $Y$ must come from its rules alone, and all of these are substituted.
+
+The dependency graph selects $C$. If $Y$ is recursive without a direct
+self-edge, $C$ contains the calls in its component. Write the component as
+$X\supseteq B(X,Y)$ and $Y\supseteq A(X)$; then $Y\notin\mathrm{deps}(A)$ and
+$(X^*,Y^*)=(\mu X.\,B(X,A(X)),A(X^*))$, so $Y$ leaves the recursion. If $Y$
+has a direct self-edge, $C$ contains the calls in its own rules. This is loop
+unrolling: $Y\supseteq S\cup Y\cdot E$ becomes
+$Y\supseteq S\cup S\cdot E\cup Y\cdot E\cdot E$, and one round of the target is
+two of the source (\code{half\_the\_rounds}). If $Y$ is not recursive, $C$
+contains all calls. The rules of $Y$ are dropped if $Y$ is not an output and no
+rule reads it any more (\code{unread\_definition}).
+
 The implementation rejects observed rounds, prior views and invariant
-decisions. It uses relational clauses, distinct projected variables or
+decisions. It uses relational clauses, projected variables or
 closed outputs, distinct variable or wildcard arguments and capture-free
 substitution. A closed output may be discarded or passed directly to
-the head, not used to bind a join. A labelled rule may not split.
+the head, not used to bind a join. A repeated output variable equates the
+actual arguments: the caller reads all of them as the first one
+(\code{Substitution.repeated\_output}). A computed value \code{let y = e} is the
+graph of a pure total function. It is renamed with its rule if $e$ introduces
+no names. If the caller has bound the actual for $y$ before the call, compute a
+fresh value and compare it with the actual (\code{Substitution.apart\_output}).
+Other Rust clauses are rejected. A labelled rule may not split.
 For one call, pair producer head terms with actual arguments. A projected
 variable maps to the corresponding named actual, if any. Every other
 producer variable, including a projection paired with a wildcard, maps

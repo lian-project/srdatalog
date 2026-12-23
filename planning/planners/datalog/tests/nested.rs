@@ -1137,6 +1137,62 @@ fn factor_within_rule_pins_a_proper_subset_of_calls() {
     factor_pair("WithinSubset", &original, &target);
 }
 
+/// The graph of doc/pipeline.md: unrolling repeats the join of two steps,
+/// factoring shares it, and factoring again squares the shared relation. The
+/// helpers read finished relations only, so no round recomputes them.
+#[test]
+fn documented_strides_square_a_step_relation_before_the_loop() {
+    use round::seminaive::source::{self, Program};
+    let graph = include_str!("../../../../doc/pipeline.md")
+        .split_once("#### Taking several steps per round").unwrap().1
+        .split_once("```text\n").unwrap().1.split_once("```").unwrap().0
+        .replacen("src <- surface_if_let(tokens);", "", 1)
+        .replacen("fn(tokens)", "fn(src)", 1);
+    let original: Program = syn::parse_quote! {
+        struct Walks;
+        relation Start(x:u32,d:u32) = (start);
+        relation Step(x:u32,y:u32,v:u32) = (step);
+        relation ReachesEnd(y:u32,d:u32,v:u32);
+        output ReachesEnd;
+        ReachesEnd(y,d,v) :- Start(x,d), Step(x,y,v);
+        ReachesEnd(y,d,v) :- ReachesEnd(x,d,v), Step(x,y,v);
+    };
+    // The base rule takes one step, so rules 1 and 3 are the first with two and four.
+    let library = library().unwrap();
+    let pair = |rule: usize| format!("{rule}@1..3");
+    let mut pins = Bindings::new();
+    let target: Program = loop {
+        let search = library.search::<_, Program, _>((), &graph, || Ok(original.clone())).unwrap();
+        match search.replay(&pins) {
+            Ok(target) => break target,
+            Err(error) => {
+                let text = error.to_string();
+                let key = text.split('`').nth(1).unwrap_or_else(|| panic!("{text}")).to_owned();
+                let share = key == format!("two.{}", pair(1)) || key == format!("four.{}", pair(3));
+                let choice = if share { "materialize" } else { "inline" };
+                assert!(pins.insert(key, choice.into()).is_none(), "{text}");
+            }
+        }
+    };
+    let graph = source::contract::check(&target).unwrap().graph;
+    let helpers = target.declarations[original.declarations.len()..].iter().map(|d| &d.name).collect::<Vec<_>>();
+    assert_eq!(helpers.len(), 2);
+    for helper in &helpers {
+        let i = graph.index(helper).unwrap();
+        assert!(!graph.reach[i][i], "a helper is computed once");
+        let rules = target.rules.iter().filter(|q| q.head.relation == **helper).collect::<Vec<_>>();
+        assert_eq!(rules.len(), 1);
+        let reads = rules[0].body.iter().filter_map(|item| item.atom()).map(|a| a.relation.to_string()).collect::<Vec<_>>();
+        assert!(reads.len() == 2 && reads[0] == reads[1], "a square: {reads:?}");
+    }
+    let recursive = target.rules.iter()
+        .filter(|q| q.body.iter().any(|item| item.atom().is_some_and(|a| a.relation == "ReachesEnd")))
+        .collect::<Vec<_>>();
+    assert_eq!(recursive.len(), 1);
+    let reads = recursive[0].body.iter().filter_map(|item| item.atom()).map(|a| a.relation.to_string()).collect::<Vec<_>>();
+    assert_eq!(reads, ["ReachesEnd".to_owned(), helpers[1].to_string(), helpers[1].to_string()]);
+}
+
 #[test]
 fn factor_after_reuse_below_negation() {
     use round::seminaive::source::{self, Program};

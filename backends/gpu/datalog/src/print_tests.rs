@@ -827,12 +827,26 @@ fn private_replay_proof_follows_staged_scalars_and_relational_lookups() {
     }
 }
 
+fn printed(program: cq_lang_datalog_round::seminaive::Program) -> String {
+    let host = cq_datalog_storage::compile(&program).unwrap();
+    let device = storage::compile(&host).unwrap();
+    let mut pipeline = cq_datalog_fork::default_pipeline();
+    pipeline.passes.last_mut().unwrap().path = syn::parse_quote!(::consumer::output);
+    let binding = pipeline.passes.len() - 1;
+    pipeline.passes.insert(binding, syn::parse_quote!(::consumer::inputs));
+    let round = cq_datalog_fork::compile_with(&device, quote! {
+        cq = #pipeline; lower = 2; terminals = [::consumer::output => batch];
+    }).unwrap();
+    let bound = crate::bindings::compile_with(&round, quote!(binding = #binding)).unwrap();
+    print::compile_with(&bound, &print::HoleHooks::default()).unwrap().to_token_stream().to_string()
+}
+
 /// GPU-WriterLanes: only grouped-head and syntactically replay-safe writers
 /// fork a head's lane. A ReplayProof-only writer joins the cut only as a
 /// recursive step, and not on a head whose lane holds only private writers.
 #[test]
 fn replay_proof_writers_join_the_cut_without_adding_lane_members() {
-    let host = cq_datalog_storage::compile(&syn::parse_quote! {
+    let source = printed(syn::parse_quote! {
         struct Lanes;
         relation E(x:i32,y:i32) = (edges);
         relation A(x:i32,y:i32);
@@ -853,17 +867,7 @@ fn replay_proof_writers_join_the_cut_without_adding_lane_members() {
             variant 3 delta 0 { A(*x,*z) :- RecentA(x,y), E(y,z), where x != z; }
             variant 4 delta 0 { B(*x,*z) :- RecentB(x,y), E(y,z), where x != z; }
         }
-    }).unwrap();
-    let device = storage::compile(&host).unwrap();
-    let mut pipeline = cq_datalog_fork::default_pipeline();
-    pipeline.passes.last_mut().unwrap().path = syn::parse_quote!(::consumer::output);
-    let binding = pipeline.passes.len() - 1;
-    pipeline.passes.insert(binding, syn::parse_quote!(::consumer::inputs));
-    let round = cq_datalog_fork::compile_with(&device, quote! {
-        cq = #pipeline; lower = 2; terminals = [::consumer::output => batch];
-    }).unwrap();
-    let bound = crate::bindings::compile_with(&round, quote!(binding = #binding)).unwrap();
-    let source = print::compile_with(&bound, &print::HoleHooks::default()).unwrap().to_token_stream().to_string();
+    });
     // A's pure writers lane A; B (constraint writers only) gets no lane.
     assert!(source.contains(&quote!(::gpu_relational_runtime::Lanes::new(&__cq_gpu_pool, 1usize)).to_string()), "{source}");
     // A's seed and both steps and B's step are private; B's constraint seed
@@ -872,6 +876,34 @@ fn replay_proof_writers_join_the_cut_without_adding_lane_members() {
     assert_eq!(source.matches(&quote!(private; &mut *__cq_gpu_arena).to_string()).count(), 4, "{source}");
     assert_eq!(source.matches(&quote!(__cq_gpu_arena_owner_1.begin_private).to_string()).count(), 1, "{source}");
     assert_eq!(source.matches(&quote!(__cq_gpu_arena_owner_1.finish_private).to_string()).count(), 1, "{source}");
+}
+
+/// The small-round shortcut admits directly from the lease of a head's only
+/// writer. It must look on the arena that writer runs on, lane or owner.
+#[test]
+fn small_admission_reads_the_arena_that_holds_the_lease() {
+    let arena = |step: proc_macro2::TokenStream| {
+        let source = printed(syn::parse_quote! {
+            struct Small;
+            relation E(x:i32,y:i32) = (edges);
+            relation A(x:i32,y:i32);
+            output A;
+            A(*x,*y) :- E(x,y);
+            A(*x,*z) :- A(x,y), E(y,z) #step;
+            strata { component [A]; }
+            seminaive { scheme seminaive_covering;
+                delta A = RecentA;
+                variant 0 seed { A(*x,*y) :- E(x,y); }
+                variant 1 delta 0 { A(*x,*z) :- RecentA(x,y), E(y,z) #step; }
+            }
+        });
+        // The seed's call comes first, then the recursive step's.
+        let step = source.split("try_admit_writer (").nth(2).unwrap();
+        step.split(',').nth(1).unwrap().trim().to_owned()
+    };
+    assert_eq!(arena(quote!()), "& __cq_gpu_arena_1");
+    // A step with a predicate stays on the owner arena beside the seed's lane.
+    assert_eq!(arena(quote!(, where x != z)), "& __cq_gpu_arena_owner_1");
 }
 
 #[test]

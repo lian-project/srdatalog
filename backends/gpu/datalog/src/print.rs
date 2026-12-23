@@ -2504,7 +2504,9 @@ fn phase(
                 groups.extend(quote!(let #group = ::gpu_relational_runtime::EpochCut::new(__cq_gpu_pool.clone(), &[#(#slots),*])?;));
             }
             let small = cut_relation.map(|rel| {
-                let arena = local("arena", rel);
+                // The sole private writer may have stayed on the owner arena.
+                let owner = members.keys().any(|m| matches!(m, Member::Private { owner: true, .. }));
+                let arena = local(if owner { "arena_owner" } else { "arena" }, rel);
                 let candidates = local("candidates", rel);
                 let packing = local("packing", rel);
                 let canonical = local("layout", context.relations[rel].providers.canonical.expect("WF-DL-Storage: a non-view relation has a canonical layout"));

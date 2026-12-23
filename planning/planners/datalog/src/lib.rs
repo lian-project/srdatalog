@@ -24,6 +24,7 @@ pub mod execution;
 mod focus;
 pub mod host;
 pub mod relational;
+pub mod strides;
 pub mod views;
 pub mod waves;
 
@@ -50,10 +51,19 @@ pub fn library() -> Result<Library> {
 /// Share the same registry with `host::export` when the graph's Round
 /// becomes the input to a later optimization.
 pub fn with_compiler(compiler: impl Into<std::rc::Rc<compiler::Compiler>>) -> Result<Library> {
+    with_run(compiler, None)
+}
+
+/// As [`with_compiler`], pricing `views::strides` from a run of the program.
+pub fn with_run(
+    compiler: impl Into<std::rc::Rc<compiler::Compiler>>,
+    run: Option<std::rc::Rc<strides::Run>>,
+) -> Result<Library> {
     let compiler = compiler.into();
     let mut lib = datalog::with_compiler(compiler.clone())?;
     lib.install("", execution::library()?)?;
     lib.install("views", views::library()?)?;
+    lib.install("views", strides::library(run)?)?;
     lib.install("waves", waves::library()?)?;
     lib.install("cq", relational::library()?)?;
     lib.install("rule", compiler.library()?)?;

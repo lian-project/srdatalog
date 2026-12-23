@@ -731,6 +731,21 @@ CodeQL SSA, one variable at a time. Read seeds survive a failed destination
 guard. The initial dominance frontier of writes, in contrast, must already
 pass the liveness guard. The reconstructed frontier itself is unfiltered.
 
+[Unrolling](proofs/calculus/Unrolling.v) drops the premise that the
+equation has no self-dependency, and that it belongs to a component at all.
+`B p q` is one round of the rules in which the calls to be replaced read `q`.
+`unfold_anywhere` gives `lfp (B p p) = lfp (B p (B p p))` for **any** choice
+of positive calls. It covers eliminating a relation, unrolling a rule into
+itself and inlining a lower relation. `unfold_stratified` adds negation, also
+inside a substituted definition, and keeps the source ranks. `rules_unchanged`
+states the law for lists of ground clauses that may call themselves, with
+an independent choice per occurrence. `half_the_rounds` compares rounds when
+all changing calls are replaced; the other results say nothing about them.
+`unread_definition` justifies dropping a definition nobody reads.
+`doubled_step_alone` shows that the unrolled step without the copies of the
+seeds loses facts. `closed_states_differ` shows that the rules agree on
+their least model only: facts must not be added to the relation from outside.
+
 [Unfolding](proofs/calculus/Unfolding.v) proves `unfolding_iff` for finite
 families of ground conjunctive witnesses after evaluating frozen literals.
 Empty conjunctions are seeds; each occurrence independently chooses a
@@ -738,15 +753,32 @@ definition. [Substitution](proofs/calculus/Substitution.v) proves the
 non-ground step. `unfold_occurrence` extends and restricts valuations
 for an arbitrary scoped continuation. `unfold_rule` distributes one call
 over its definitions; `ground_occurrence` connects the two models **given**
-a correct grounding. `wildcard_capture` and `dropped_join` refute removing
+a correct grounding. `repeated_output` reduces a head such as `A(x,x)`,
+called as `A(u,v)`, to one with distinct projections in a caller that
+reads `v` as `u`; `repeated_splice` adds the substitution of its body.
+A clause `let y = e(x)` is a constraint, the graph of the pure function `e`
+on `y` and `x`, so the same laws move it between rules. It cannot define a
+variable the caller has bound before the call: `apart_splice` receives the
+value under a fresh name and compares the two.
+`wildcard_capture` and `dropped_join` refute removing
 freshness and closed-output restrictions, respectively.
 
 The [Rust rewrite](../../frontends/datalog/passes/stratify/src/unfold.rs)
-checks distinct projections and named actuals, freshens unbound locals per
+checks distinct named actuals, freshens unbound locals per
 occurrence, renames both sides of equalities and all predicate variables,
 and checks both the caller and producer scopes for closed operands.
-`forward` excludes other uses of a forwarded actual. The original
-definitions remain for reconstruction. The standalone entry checks both
+A repeated output renames the caller too, with the same function.
+`computed` admits a `let` of one plain variable whose expression has no
+binder, macro or attribute. Every plain path in it is then a free use, and
+`Renaming` replaces the variables among them. Host names of a definition
+must not meet a variable of the caller. That renaming preserves types is
+left to rustc: the printers bind every variable of a Rust clause by reference.
+`forward` excludes other uses of a forwarded actual. `Calls::select` reads
+the calls to replace off the dependency graph. `Calls::replaced` checks that
+an eliminated relation left the recursion and that an inlined one has no
+positive call; an unrolled one calls itself again. The original definitions
+remain while an output or a rule, including a negation, reads them. The
+standalone entry checks both
 contracts; stage runners check the boundaries and the callback checks each
 new intermediate rule against the unchanged schema and recomputes the
 signed graph in list order. Unaffected rules and labels are moved unchanged;
@@ -757,11 +789,25 @@ correct grounding, stratification and termination. It does not verify the
 Rust parser, free-variable analysis, fresh-name generator or expansion
 loop. `make unfolding` reifies a Rust splice with a wildcard, a closed
 output, a join and frozen negation, and checks it against `splice_iff` for
-all interpretations of those tables. It also compares the executed
+all interpretations of those tables. Three more callers, translated from the
+source rules and the Rust result, are checked against `repeated_splice`,
+`apart_splice` and `splice_iff`: a repeated output, a computed output bound
+before the call, and a chain of computed values. It also compares the executed
 [SSA fragment](../../frontends/datalog/tests/unfold.rs) with Rocq on
 three blocks, fixed predecessor and frontier graphs, and all 512 subsets
 of first references, reads and writes. The Stage 1 reverse-flow fragment
 tests the distinction between filtered recursion and unfiltered output.
+Unrolled walks (twice, four times, and after eliminating a second recursion)
+and inlined per-key graphs are executed against the original rules on all
+512 graphs with three nodes, and chains of computed ranks on 8192 inputs.
+This is testing, not a proof of the Rust code.
+
+[`views::strides`](../../planning/planners/datalog/src/strides.rs) adds no
+rule. Every option it lists is this rewrite applied to named relations, zero
+or more times, so the answers rest on the argument above. Its price is an
+estimate from one run of the source and no premise of any rule. `in_turn`
+withholds the price where a rule joins two growing relations: the law covers
+those rules, but nothing measured estimates them.
 
 [ProjectionFold](proofs/calculus/ProjectionFold.v) treats the reverse
 direction: when can a consumer use an existing recursive relation instead
