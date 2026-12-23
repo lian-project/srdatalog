@@ -2467,7 +2467,14 @@ produced and merges the rest, so the transient is one portion plus the
 distinct rows so far; a bag of at most one portion is one such step. An
 arena keeps a slot for the next round only up to a fixed size; a larger slot
 belongs to its batch and is freed when admission has consumed it, while the
-hole's count hint is kept. Publication then follows the recorded operations:
+hole's count hint is kept. A writer that has never run has no count. Its arena
+first receives an idle slot sized from the rows of its inputs: their number for
+a body with one input, a product for body parts that share no variable, and
+twice the largest input, a guess, for a join. The slot is advice. A launch that
+needs more is counted and replayed against the unchanged inputs, as is one that
+got no slot for lack of memory. Writers that launch together share a quarter of
+the free memory, and an arena returns a large idle slot after its first round.
+Publication then follows the recorded operations:
 \code{full\_layouts} appends fresh to every full layout's state, the canonical
 one included, sharing the \code{SortedBatch} when the layout's order equals
 the canonical order and otherwise permuting and sorting it (unique and

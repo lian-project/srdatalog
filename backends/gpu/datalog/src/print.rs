@@ -374,6 +374,8 @@ fn filtered_view(
             }
         } else {
             let mut arena: #arena_ty = #arena_init;
+            // A view keeps at most the rows it scans.
+            ::gpu_datalog_runtime::first_room(&mut arena, &#packing, #host.len(), 1)?;
             let __cq_gpu_arena = &mut arena;
             let #binding = &#host;
             let batch = #invocation;
@@ -989,8 +991,8 @@ fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<
     let cursor_heads = lane_reasons(true);
     // A writer certified only by GPU-ReplayProof (staged scalars, codec calls,
     // constraints) joins the cut only as a recursive step. A seed runs once
-    // per stratum entry with no count hint, so a nonempty seed falls short on
-    // its only call and saves no read. A cut shortfall resumes the hole at its
+    // per stratum entry and has only a guess (`first_rows`) for its room, no
+    // count of its own. A cut shortfall resumes the hole at its
     // final dispatch (retained counted stores and compacted roots), as the
     // immediate retry would.
     // On a head whose lane holds only private writers it stays on the owner
@@ -1022,6 +1024,7 @@ fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<
     let required = required_inputs(program);
     let old_reads = disjoint_reads(program, &set_writers, |hole| shared_sinks.contains_key(&hole));
     let mut gates = vec![None; program.holes.len()];
+    let mut rooms = vec![None; program.holes.len()];
     for rule in context.strata.iter().flat_map(|s| s.seeds.iter().chain(&s.steps)) {
         // DL-ViewGuard (GPU print): a guard is the load-time flag of a
         // zero-column view of an input; device storage rejects any other.
@@ -1053,6 +1056,13 @@ fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<
             host.clone()
         });
         gates[rule.hole] = Some(quote!(true #(&& #guards)* #(&& !#hosts.is_empty())*));
+        // A first step grows from the rows that just arrived, not from the
+        // finished relations it joins them with.
+        let arrived = required[rule.variant].iter().find(|&(&(full, _), _)| !full).map(|(_, host)| host);
+        rooms[rule.hole] = Some(match arrived {
+            Some(host) => quote!(::gpu_datalog_runtime::first_rows(&[&[#host.len(), #host.len()][..]])),
+            None => first_rows(context, &program.holes[rule.hole].cq, rule.scan.as_ref()),
+        });
     }
     // Each hole is a separate function item: rustc type-checks a closure with
     // its enclosing body, so closures would keep the whole program one query.
@@ -1526,8 +1536,10 @@ fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<
             let relation = &device.relations[key.relation];
             let (arena_ty, arena_init) = (&relation.arena, &relation.arena_init);
             let invocation = &holes[key.hole];
+            let room = first_rows(context, &program.holes[key.hole].cq, None);
             keys.push(quote!(let #name: #ty = {
                 let mut arena: #arena_ty = #arena_init;
+                ::gpu_datalog_runtime::first_room(&mut arena, &#packing, #room, 1)?;
                 let __cq_gpu_arena = &mut arena;
                 let batch = #invocation;
                 let packing = #packing;
@@ -1634,9 +1646,9 @@ fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<
                  walks.insert(relation, walk_publication(context, relation, &shape, &policy));
              }
          }
-         let (seed_groups, seed) = phase(program, &full_states, index, round::schedule::SEED, &holes, &shared_epochs, heads, &private, &owner_private, &gates, &old_reads, &lanes, None, &BTreeMap::new())?;
+         let (seed_groups, seed) = phase(program, &full_states, index, round::schedule::SEED, &holes, &shared_epochs, heads, &private, &owner_private, &gates, &rooms, &old_reads, &lanes, None, &BTreeMap::new())?;
         let seed = quote!(#initial #seed_runner(#[inline] || -> ::gpu_relational_runtime::Result<()> { #seed Ok(()) })?;);
-         let (step_groups, step) = phase(program, &full_states, index, round::schedule::STEP, &holes, &shared_epochs, heads, &private, &owner_private, &gates, &old_reads, &lanes, hooks.single_profile.then_some(&required), &walks)?;
+         let (step_groups, step) = phase(program, &full_states, index, round::schedule::STEP, &holes, &shared_epochs, heads, &private, &owner_private, &gates, &rooms, &old_reads, &lanes, hooks.single_profile.then_some(&required), &walks)?;
         let step = quote!(#step_runner(#[inline] || -> ::gpu_relational_runtime::Result<()> { #advance #step Ok(()) })?;);
         let lengths = stratum
             .termination
@@ -1971,12 +1983,71 @@ fn required_inputs(program: &Program) -> Vec<BTreeMap<(bool, usize), &Ident>> {
     inputs
 }
 
+/// The room a writer gets before it has ever run: the rows of its positive
+/// inputs, split where the body splits into parts that share no variable. A
+/// computed value joins the parts it reads. Conditions and negated atoms only
+/// remove rows, so they join nothing.
+fn first_rows(context: &RoundContext, cq: &round::cq::Program, scan: Option<&round::ScanBinding>) -> TokenStream {
+    use cq_syntax::{rust, symbol_name};
+    use round::cq::BodyItem;
+    let hosts: BTreeMap<_, _> = context.layouts.iter().chain(&context.delta_layouts).map(|layout| &layout.host)
+        .chain(context.relations.iter().filter_map(|relation| relation.delta_host.as_ref()))
+        .map(|host| (host.to_string(), host)).collect();
+    // The query reads a provider under its own name, declared as `(&host)`.
+    let host = |relation: &Ident| match scan.filter(|scan| scan.binding == *relation).map(|scan| &scan.source) {
+        Some(InputSource::Delta(i)) => context.relations[*i].delta_host.as_ref(),
+        Some(InputSource::Layout(i)) => Some(&context.layouts[*i].host),
+        Some(InputSource::DeltaLayout(i)) => Some(&context.delta_layouts[*i].host),
+        None => {
+            let declared = cq.declarations.iter().find(|declaration| declaration.name == *relation)?.value.as_ref()?;
+            rust::free_variables(&declared.expression).names.iter().find_map(|name| hosts.get(name).copied())
+        }
+    };
+    let mut bound = BTreeSet::new();
+    let mut parts: Vec<(BTreeSet<String>, Vec<TokenStream>)> = Vec::new();
+    for item in &cq.query.body {
+        let (binds, reads, rows): (Vec<_>, Vec<_>, _) = match item {
+            BodyItem::Positive { atom } => (
+                atom.args.iter().filter_map(rust::variable).map(symbol_name).collect(),
+                atom.args.iter().collect(),
+                // An input of unknown size still makes its part a join.
+                Some(host(&atom.relation).map_or_else(|| quote!(0usize), |host| quote!(#host.len()))),
+            ),
+            BodyItem::Let(binding) =>
+                (rust::bindings(&binding.pattern).iter().map(symbol_name).collect(), vec![&binding.expression], None),
+            BodyItem::For(binding) =>
+                (rust::bindings(&binding.pattern).iter().map(symbol_name).collect(), vec![&binding.expression], None),
+            _ => continue,
+        };
+        let mut names: BTreeSet<String> = reads.into_iter()
+            .flat_map(|expression| rust::free_variables(expression).dependencies(&bound)).collect();
+        names.extend(binds.iter().cloned());
+        bound.extend(binds);
+        let mut joined = (names, rows.into_iter().collect::<Vec<_>>());
+        parts.retain_mut(|part| {
+            if part.0.is_disjoint(&joined.0) { return true; }
+            joined.0.append(&mut part.0);
+            joined.1.append(&mut part.1);
+            false
+        });
+        parts.push(joined);
+    }
+    let parts = parts.iter().map(|(_, rows)| rows).filter(|rows| !rows.is_empty())
+        .map(|rows| quote!(&[#(#rows),*][..]));
+    quote!(::gpu_datalog_runtime::first_rows(&[#(#parts),*]))
+}
+
+/// Seeds run once. A step keeps its own counts from its first round on.
+fn first_round(phase: &str) -> TokenStream {
+    if phase == round::schedule::STEP { quote!(__cq_gpu_round == 1) } else { quote!(true) }
+}
+
 /// One cut and one replay loop. Head appends replay in the original wave
 /// order; a private shortfall re-enters its ordinary checked terminal.
 fn head_attempts(
-    group: &Ident, members: &BTreeMap<Member, usize>, head_live: &BTreeMap<usize, Vec<Ident>>, phase: &str,
+    group: &Ident, members: &BTreeMap<Member, usize>, head_live: &BTreeMap<usize, Vec<(Ident, TokenStream)>>, phase: &str,
     functions: &[TokenStream], launches: &[TokenStream], replays: &[TokenStream],
-    publish: &[TokenStream], lanes_used: bool,
+    publish: &[TokenStream], writers: usize, lanes_used: bool,
     shared: Option<&SharedEpoch>, shared_heads: &[TokenStream], shared_owner_arenas: &TokenStream,
     small_cut: Option<&TokenStream>, profiles: &BTreeMap<usize, TokenStream>,
 ) -> TokenStream {
@@ -2005,7 +2076,8 @@ fn head_attempts(
                 let candidates = local("candidates", head);
                 let packing = local("packing", head);
                 let previous = local("previous", head);
-                let live = &head_live[&head];
+                let (live, rows): (Vec<_>, Vec<_>) = head_live[&head].iter().map(|(live, rows)| (live, rows)).unzip();
+                let first = first_round(phase);
                 let profile = profiles.get(&head);
                 let attempt = local("attempt", head);
                 // A short recursive group replays every writer. Bootstrap
@@ -2018,6 +2090,11 @@ fn head_attempts(
                 // reads it (an all-inactive cut performs no download).
                 begin.extend(quote! {
                     if false #(|| #live)* {
+                        // All writers of a head append to one cursor.
+                        if #first {
+                            ::gpu_datalog_runtime::first_room(&mut #arena, &#packing,
+                                0usize #(.saturating_add(if #live { #rows } else { 0 }))*, #writers)?;
+                        }
                         #arena.begin_head(&#group, #slot, #packing.clone(), #phase_index)?;
                     } else {
                         #arena.skip_empty_head(#phase_index);
@@ -2168,6 +2245,7 @@ fn phase(
     private: &BTreeSet<usize>,
     owner_private: &BTreeSet<usize>,
     gates: &[Option<TokenStream>],
+    rooms: &[Option<TokenStream>],
     old_reads: &BTreeMap<usize, usize>,
     lanes: &BTreeMap<usize, usize>,
     profile_inputs: Option<&[BTreeMap<(bool, usize), &Ident>]>,
@@ -2218,7 +2296,7 @@ fn phase(
         let mut publish = Vec::new();
         // Formal rule GPU-EmptyInputSkip: evaluated on this epoch's host views.
         let mut checks = Vec::new();
-        let mut head_live: BTreeMap<usize, Vec<Ident>> = BTreeMap::new();
+        let mut head_live: BTreeMap<usize, Vec<(Ident, TokenStream)>> = BTreeMap::new();
         let mut profiles = BTreeMap::<usize, TokenStream>::new();
         // The bridge can consume a single published relation's one shared
         // cursor (possibly multiple head writers), or one private writer. An
@@ -2231,6 +2309,7 @@ fn phase(
                     || epoch.rules.len() == 1 && private.contains(&rule.hole))
             })
         );
+        let writers = epoch.rules.len();
         for rule_index in epoch.rules {
             let rule = &rules[rule_index];
             let candidates = local("candidates", rule.head);
@@ -2420,10 +2499,18 @@ fn phase(
                     #skipped
                 }
             });
+            // A private or immediate writer finds the slot it is given here idle
+            // when it asks for its first lease. A shared sink reserves its own.
+            let room = rooms[hole].as_ref().filter(|_| !head && output.is_none()).map(|rows| {
+                let packing = local("packing", rule.head);
+                let first = first_round(phase);
+                quote!(if #first && #live { ::gpu_datalog_runtime::first_room(&mut #arena, &#packing, #rows, #writers)?; })
+            });
             if head {
                 let next = members.len();
                 let slot = *members.entry(Member::Head(rule.head)).or_insert(next);
-                head_live.entry(rule.head).or_default().push(live.clone());
+                let rows = rooms[hole].clone().unwrap_or_else(|| quote!(0usize));
+                head_live.entry(rule.head).or_default().push((live.clone(), rows));
                 // Share one body (and one expansion of its kernels) across
                 // the original and retry call sites.
                 let function = local("launch", hole);
@@ -2469,6 +2556,7 @@ fn phase(
                     };
                 });
                 launches.push((lane, quote! {
+                    #room
                     #arena.begin_private(&#group, #slot)?;
                     let mut #batch = #function(&mut #arena)?;
                     #arena.end_private(&#group, #slot);
@@ -2482,7 +2570,7 @@ fn phase(
                 } else if let Some(batch) = #batch { #candidates.push(batch); }));
             } else {
                 let batch = local("result", hole);
-                launches.push((lane, quote!(let #batch = #launch;)));
+                launches.push((lane, quote!(#room let #batch = #launch;)));
                 publish.push(quote!(if let Some(batch) = #batch { #candidates.push(batch); }));
             }
         }
@@ -2525,7 +2613,7 @@ fn phase(
                 } else { None })
             });
             let attempts = head_attempts(&group, &members, &head_live, phase, &functions, &launches,
-                &replays, &publish, lanes_used, shared_join_prefix, &shared_heads, &shared_owner_arenas, small.as_ref(), &profiles);
+                &replays, &publish, writers, lanes_used, shared_join_prefix, &shared_heads, &shared_owner_arenas, small.as_ref(), &profiles);
             steps.push(quote!({ #shared_prepare #attempts }));
         }
         // Publications in one cut admit disjoint canonical relations from
@@ -2558,6 +2646,10 @@ fn phase(
             }));
         }
     }
+    let first = first_round(phase);
+    let arenas = stratum.members.iter().flat_map(|&i| {
+        std::iter::once(local("arena", i)).chain(lanes.contains_key(&i).then(|| local("arena_owner", i)))
+    });
     let before = memory_snapshot(
         context,
         full_states,
@@ -2579,6 +2671,7 @@ fn phase(
         } else { 0 };
         let mut __cq_gpu_head_replays = 0usize;
         #(#batches)* #(#steps)*
+        if #first { #(::gpu_datalog_runtime::return_room(&mut #arenas);)* }
         #after
         if __cq_gpu_trace_rounds {
             ::std::eprintln!(

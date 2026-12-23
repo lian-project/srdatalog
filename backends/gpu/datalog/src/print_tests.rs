@@ -878,6 +878,60 @@ fn replay_proof_writers_join_the_cut_without_adding_lane_members() {
     assert_eq!(source.matches(&quote!(__cq_gpu_arena_owner_1.finish_private).to_string()).count(), 1, "{source}");
 }
 
+/// GPU-ReservePrevious has no count before the first launch: a writer then
+/// gets room from its inputs. Parts that share no variable multiply; a computed
+/// value joins parts, a negated atom or a constant does not. A step asks only in
+/// its first round.
+#[test]
+fn first_launches_get_room_from_their_inputs() {
+    let source = printed(syn::parse_quote! {
+        struct Room;
+        relation E(x:i32,y:i32) = (edges);
+        relation G(x:i32,y:i32) = (graphs);
+        relation N(x:i32) = (nodes);
+        relation Copy(x:i32);
+        relation Join(x:i32,z:i32);
+        relation Product(x:i32,g:i32);
+        relation Linked(x:i32,g:i32);
+        relation Path(x:i32,y:i32);
+        output Copy, Join, Product, Linked, Path;
+        Copy(*x) :- N(x);
+        Join(*x,*z) :- E(x,y), G(y,z);
+        Product(*x,*g) :- N(x), G(g,7), !E(x,g);
+        Linked(*x,*g) :- N(x), let y: i32 = *x + 1, G(g,y);
+        Path(*x,*y) :- E(x,y);
+        Path(*x,*z) :- Path(x,y), E(y,z);
+        strata { component [Copy]; component [Join]; component [Product]; component [Linked]; component [Path]; }
+        seminaive { scheme seminaive_covering;
+            delta Copy = RecentCopy; delta Join = RecentJoin; delta Product = RecentProduct;
+            delta Linked = RecentLinked; delta Path = RecentPath;
+            variant 0 seed { Copy(*x) :- N(x); }
+            variant 1 seed { Join(*x,*z) :- E(x,y), G(y,z); }
+            variant 2 seed { Product(*x,*g) :- N(x), G(g,7), !E(x,g); }
+            variant 3 seed { Linked(*x,*g) :- N(x), let y: i32 = *x + 1, G(g,y); }
+            variant 4 seed { Path(*x,*y) :- E(x,y); }
+            variant 5 delta 0 { Path(*x,*z) :- RecentPath(x,y), E(y,z); }
+        }
+    });
+    let rooms: Vec<_> = source.match_indices(":: gpu_datalog_runtime :: first_rows (&").map(|(at, call)| {
+        let rest = &source[at + call.len()..];
+        // How many inputs each part reads.
+        let mut depth = 0i32;
+        let end = rest.find(|c| { depth += i32::from(c == '(') - i32::from(c == ')'); depth < 0 }).unwrap();
+        rest[..end].split("[..]").map(|part| part.matches(". len ()").count()).filter(|&n| n != 0).collect::<Vec<_>>()
+    }).collect();
+    let count = |shape: &[usize]| rooms.iter().filter(|room| room[..] == *shape).count();
+    assert_eq!(count(&[1, 1]), 1, "Product: {rooms:?}");
+    assert_eq!(count(&[1]), 3, "Copy, Path's seed and the keys of !E, which add no row: {rooms:?}");
+    assert_eq!(count(&[2]), 3, "Join, Linked and Path's step: {rooms:?}");
+    let asks = |guard: &str| source.matches(guard).count();
+    assert_eq!(asks("if __cq_gpu_round == 1 { :: gpu_datalog_runtime :: first_room")
+        + asks("if __cq_gpu_round == 1 && "), 1, "{source}");
+    // Every relation gives a large guess back after its seed and its first step.
+    assert_eq!(asks("if __cq_gpu_round == 1 { :: gpu_datalog_runtime :: return_room"), 5, "{source}");
+    assert_eq!(asks("if true { :: gpu_datalog_runtime :: return_room"), 5, "{source}");
+}
+
 /// The small-round shortcut admits directly from the lease of a head's only
 /// writer. It must look on the arena that writer runs on, lane or owner.
 #[test]

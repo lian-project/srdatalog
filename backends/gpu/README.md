@@ -23,13 +23,16 @@ and CUDA toolkit requirements. Run from `backends/gpu` with that environment
 active. Replace `sm_89` with the architecture of the target GPU.
 
 ```sh
-cargo oxide test --arch sm_89 -- --release -p gpu-datalog-runtime --test union_project
+cargo oxide test --arch sm_89 -- --release -p gpu-datalog-runtime --test union_project --test first_room
 cargo oxide test --arch sm_89 -- --release -p cq-gpu-datalog --test propagation
 ```
 
 The [propagation fixture](datalog/facade/tests/propagation.rs) exercises the
 round printer. The [union projection fixture](datalog-runtime/tests/union_project.rs)
-compares the output against exact signed tuple sets. Run GPU tests serially.
+compares the output against exact signed tuple sets. The
+[first-room fixture](datalog-runtime/tests/first_room.rs) checks the space a
+writer gets before it has a count, and that a partial attempt is never
+admitted. Run GPU tests serially.
 
 [Pipeline](#whole-program-gpu-datalog) · [Counters](#lookupexpand-child-counters) ·
 [ddisasm](#ddisasm-dataflow-benchmark) · [DOOP](#doop-points-to-benchmark) ·
