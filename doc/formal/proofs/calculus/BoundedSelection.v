@@ -140,6 +140,91 @@ Section Streaming.
     intros ->. unfold preflight. destruct (length rows <=? limit) eqn:L; [|reflexivity].
     apply within_budget. now apply Nat.leb_le.
   Qed.
+
+  (* Unlike strict search, stop before forcing the next terminal. At the
+     exact boundary even an empty tail is unobserved. true means that the
+     traversal returned normally, not that the cost model is exact. *)
+  Fixpoint prefix limit (rows : list Row) (best : option Candidate)
+      : (bool * option Candidate) + E :=
+    match limit with
+    | 0 => inl (false,best)
+    | S n => match rows with
+      | [] => inl (true,best)
+      | (b,r)::tail => match assess eligible price b r with
+        | inr e => inr e
+        | inl next => prefix n tail (prefer best next)
+        end
+      end
+    end.
+
+  Lemma prefix_spec limit rows best : prefix limit rows best =
+    match collect eligible price (firstn limit rows) with
+    | inr e => inr e
+    | inl cs => inl (length rows <? limit,
+        fold_left (fun acc a => prefer acc (Some a)) cs best)
+    end.
+  Proof.
+    revert rows best. induction limit as [|n IH]; intros [|[b r] tail] best; try reflexivity.
+    cbn [prefix firstn collect length Nat.ltb Nat.leb].
+    destruct (assess eligible price b r) as [[a|]|e]; [|destruct best; apply IH|reflexivity].
+    rewrite IH. now destruct (collect eligible price (firstn n tail)).
+  Qed.
+
+  Theorem anytime_spec limit rows : prefix limit rows None =
+    match Outcomes.select eligible price before (firstn limit rows) with
+    | inr e => inr e
+    | inl answer => inl (length rows <? limit, answer)
+    end.
+  Proof.
+    unfold Outcomes.select. rewrite prefix_spec.
+    destruct (collect eligible price (firstn limit rows)); [|reflexivity].
+    now rewrite fold_minimum.
+  Qed.
+
+  Lemma incumbent limit rows done answer :
+    prefix limit rows None = inl (done,answer) ->
+    (length rows <? limit) = done /\
+    Outcomes.select eligible price before (firstn limit rows) = inl answer.
+  Proof.
+    rewrite anytime_spec. destruct (Outcomes.select _ _ _ _) as [a|] eqn:S;
+      [now injection 1 as -> ->|discriminate].
+  Qed.
+
+  Theorem completed limit rows answer :
+    prefix limit rows None = inl (true,answer) ->
+    Outcomes.select eligible price before rows = inl answer.
+  Proof.
+    intro H. apply incumbent in H as [L W]. apply Nat.ltb_lt in L.
+    now rewrite firstn_all2 in W by (apply Nat.lt_le_incl; exact L).
+  Qed.
+
+  Theorem no_incumbent limit rows done :
+    prefix limit rows None = inl (done,None) ->
+    forall b x, In (b,inl x) (firstn limit rows) -> eligible x <> inl true.
+  Proof.
+    intro H. apply incumbent in H as [_ W]. unfold Outcomes.select in W.
+    destruct (collect eligible price (firstn limit rows)) as [cs|] eqn:L; [|discriminate].
+    injection W as W. pose proof (minimum_spec before total trans cs) as M.
+    rewrite W in M. subst cs. intros b x I A.
+    destruct (collected eligible price _ _ L b _ I) as [o [O D]].
+    cbn [assess] in O. rewrite A in O. destruct (price x); [|discriminate].
+    injection O as <-. exact (D _ eq_refl).
+  Qed.
+
+  (* More budget cannot worsen the incumbent, provided the longer prefix
+     also succeeds. A newly reached error is not a successful selection. *)
+  Theorem improves n m rows done done' c b x c' b' x' :
+    n <= m -> prefix n rows None = inl (done,Some (c,b,x)) ->
+    prefix m rows None = inl (done',Some (c',b',x')) ->
+    before (c',b') (c,b) = true.
+  Proof.
+    intros L A B. apply incumbent in A as [_ A]. apply incumbent in B as [_ B].
+    apply Optimization.selected_row in A as [I [E1 P]].
+    apply (Outcomes.selected_minimal eligible price before total trans _ _ _ _ B b x c);
+      try assumption.
+    rewrite <- (Nat.min_l n m L), <- firstn_firstn in I.
+    rewrite <- (firstn_skipn n (firstn m rows)). apply in_or_app. now left.
+  Qed.
 End Streaming.
 
 Section Dependent.
@@ -182,6 +267,39 @@ Section Dependent.
     apply (Outcomes.selected_minimal eligible price before total trans _ _ _ _ W k y d).
     now apply Outcomes.restricted_path.
   Qed.
+
+  Definition anytime pins limit :=
+    prefix eligible price before limit (Outcomes.restrict ke ve pins t) None.
+
+  Theorem anytime_agreement pins limit done c b x :
+      anytime pins limit = inl (done,Some (c,b,x)) -> NoDup (map fst b) ->
+      incl pins b /\ eligible x = inl true /\ price x = inl c /\
+      Symbolic.exact (interpret ke ve t) b (inl x) /\
+      Symbolic.exact (Eligibility.validated ke ve t eligible) b (inl (Some x)).
+  Proof.
+    unfold anytime. intros H N.
+    apply (incumbent eligible price before total trans) in H as [_ W].
+    apply Optimization.selected_row in W as [I [A P]].
+    set (rows := Outcomes.restrict ke ve pins t) in *.
+    assert (J : In (b,inl x) rows).
+    { rewrite <- (firstn_skipn limit rows). apply in_or_app. now left. }
+    unfold rows in J. apply Outcomes.restricted_path in J as [J B].
+    assert (R : Symbolic.exact (interpret ke ve t) b (inl x)).
+    { apply enumeration_exact. split; [exact N|]. exists b. now split. }
+    split; [exact B|]. split; [exact A|]. split; [exact P|]. split; [exact R|].
+    apply (Eligibility.validated_exact ke ve t eligible b _ R). cbn [Eligibility.validate].
+    now rewrite A.
+  Qed.
+
+  Theorem anytime_minimal pins limit done c b x :
+      anytime pins limit = inl (done,Some (c,b,x)) ->
+      forall k y d, In (k,inl y) (firstn limit (Outcomes.restrict ke ve pins t)) ->
+        eligible y = inl true -> price y = inl d -> before (c,b) (d,k) = true.
+  Proof.
+    unfold anytime. intro H.
+    apply (incumbent eligible price before total trans) in H as [_ W].
+    exact (Outcomes.selected_minimal eligible price before total trans _ _ _ _ W).
+  Qed.
 End Dependent.
 
 Print Assumptions scan_spec.
@@ -195,3 +313,11 @@ Print Assumptions preflight_spec.
 Print Assumptions search_success.
 Print Assumptions selected_agreement.
 Print Assumptions selected_minimal.
+Print Assumptions prefix_spec.
+Print Assumptions anytime_spec.
+Print Assumptions incumbent.
+Print Assumptions completed.
+Print Assumptions no_incumbent.
+Print Assumptions improves.
+Print Assumptions anytime_agreement.
+Print Assumptions anytime_minimal.

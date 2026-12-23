@@ -656,7 +656,14 @@ on the final holes, not equality of the initial and final plans.
 For a column set $K$, let $S_K(c)$ be the stable subsequence of $c$ in $K$.
 The common partition is $S_K(c)\mathbin{+\!\!+}S_{\bar K}(c)$.
 An ordinary read starts with the available columns as $K$. Nested demands
-refine only the remaining suffix at each split. In contrast, a factored
+refine only the remaining suffix at each split. For a fixed schema $C$,
+layout acceptance on every permutation determines and is determined by
+the set of proper demands $\{K_m\mid K_m\ne C\}$. Indeed the full
+key imposes no restriction, and swapping adjacent columns across a missing
+proper boundary changes only that prefix set. Omitting the full key from
+stable refinement also leaves the order unchanged. This projection applies
+only to layout selection; the recording retains all demands for
+\textsc{CK-DL-LookupDemand}. In contrast, a factored
 delta root requires $K=J$, the columns needed before restoring the payload:
 its physical lookup length is zero. The scan must already have this order
 when direct, and otherwise requires the unkeyed delta layout in that order.
@@ -1386,6 +1393,11 @@ the premise above (\code{ViewExtension.checked_program}). This union is
 least for the syntactic liveness condition, not for arbitrary database
 dependencies. For fixed templates and expanded contexts, deleting callers
 can only shrink the required set (\code{ViewExtension.fewer_callers}).
+Count all named argument positions, including repetitions. For a template
+variable $x$, injectivity implies that the count of $f_i(x)$ in the whole
+clause exceeds the template count of $x$ exactly when $f_i(x)\in O_i$
+(\code{LiveColumns.caller_read}). The template count is independent of
+the selected caller. The private relation projects a set, not a candidate bag.
 The compiler chooses disjoint sets of original read positions, contiguous
 by default, and computes liveness for the chosen family. A call replaces
 the first selected read; intervening reads remain in the context. If $B_i$
@@ -2324,7 +2336,15 @@ replay use the same unpublished snapshot. No bag equivalence is claimed.
 \end{mathpar}
 The physical record checks the changing occurrence, resolved layout and codec,
 variable bijection and branch cut. One immutable tuple of live columns per
-prefix witness (not per distinct key) feeds each suffix independently. A
+prefix witness (not per distinct key) feeds each suffix independently.
+Number bindings from zero in first-use order. For a cut of width $n$ and
+suffixes reading head fields and probe keys $U_i$, the live ordinals are
+$[0,n)\cap\bigcup_i U_i$. Each probe binds only fresh payload positions,
+so agreement on these ordinals suffices through the entire suffix
+(\code{LiveColumns.shared_bag}). This is a least coordinate projection
+for arbitrary reads of the indicated fields, not necessarily a least
+representation of a collection: independent sinks can observe their own
+projected bags without observing the correlation between them. A
 short witness buffer is replayed before use; a short branch lease replays
 only that branch. No publication lies inside the epoch, and every branch
 retains its original admission owner. The native realization covers

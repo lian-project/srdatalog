@@ -265,6 +265,45 @@ fn direct_order_search_shares_the_model_and_prices_only_checked_cursors() {
 }
 
 #[test]
+fn identical_directives_do_not_merge_backend_decisions_or_budget_entries() {
+    use cq_cost::selection::{Pins, Planner};
+    let files = Fixture::new();
+    let facts = evidence(&files);
+    let input = program(&facts);
+    let library = Library::standard().unwrap();
+    let strategy = library.strategy("delivery <- {a, b}; match delivery {
+        a => { require execution_model == pull; }
+        b => { require execution_model == push; }
+    }").unwrap().reusable();
+    let isolated = |text| library.compile(&input, text).unwrap()
+        .plan(&input, &facts, None, Default::default()).unwrap();
+    let pull = isolated("require execution_model == pull;");
+    let push = isolated("require execution_model == push;");
+    assert_eq!(pull.report.advice, push.report.advice);
+    assert_ne!(pull.pipeline, push.pipeline);
+    let planner = Planner { input: &input, evidence: &facts, profile: None, space: Default::default() };
+    let run = |mode| {
+        let mut priced = Vec::new();
+        let (plan, receipt) = planner.select(&library, strategy(), Pins::default(), mode,
+            |env| env.standard(), |_| Ok(true), |plan| {
+                priced.push(serde_json::to_vec(plan).unwrap());
+                Ok(plan.pipeline != push.pipeline)
+            }).unwrap();
+        (plan, receipt, priced)
+    };
+    let (early, cutoff, priced) = run(Mode::Anytime { limit: 1 });
+    assert_eq!(early.pipeline, pull.pipeline);
+    assert_eq!(cutoff.cutoff_after, Some(1));
+    assert_eq!(priced, [serde_json::to_vec(&pull).unwrap()]);
+    let (best, saved, priced) = run(Mode::Search { limit: 2 });
+    assert_eq!(priced, [serde_json::to_vec(&pull).unwrap(), serde_json::to_vec(&push).unwrap()]);
+    assert_eq!(best.pipeline, push.pipeline);
+    let (again, _, priced) = run(Mode::Replay(saved));
+    assert!(priced.is_empty());
+    assert_eq!(again.pipeline, best.pipeline);
+}
+
+#[test]
 fn a_revaluation_cannot_change_the_next_schedule_or_validate_a_sibling_export() {
     use cq_cost::selection::{MacroPlanner, Pins};
     let files = Fixture::new();

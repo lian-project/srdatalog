@@ -547,9 +547,9 @@ fn certificate(
         cs.push(format!("use {owner} {} {}", list(pieces), names.head(old)));
     }
     Ok(format!(
-        "From Stdlib Require Import List.
+        "From Stdlib Require Import List PeanoNat.
 From Calculus Require Import ProjectionFold ProjectionRules ViewExtension Stratified SignedRules.
-From Calculus Require FactoredRound.
+From Calculus Require FactoredRound LiveColumns.
 Import ListNotations ViewExtension.Certificate.
 Definition definitions : list (nat * clause) := {definitions}.
 Lemma certified_owners : length definitions = {private_count} /\\ indexed definitions.
@@ -569,8 +569,9 @@ Proof. exact (FactoredRound.Source.checked definitions cs src dst
 Print Assumptions certified_round.
 Theorem certified_stratified : stratified_law hs src dst.
 Proof. apply lift_certificate, certified. Qed.
-Example no_unused_column : forallb (fun i => classes_in (head (template hs i)) (required hs cs i))
-  (seq 0 (length hs)) = true.
+Example exact_columns : map head hs = map (fun i =>
+  LiveColumns.columns (length (nodup Nat.eq_dec (vars (template hs i)))) (required hs cs i))
+  (seq 0 (length hs)).
 Proof. vm_compute. reflexivity. Qed.
 Print Assumptions certified.
 Print Assumptions certified_stratified.{reuse}{signed}",

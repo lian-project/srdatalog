@@ -80,6 +80,61 @@ impl<T, I: Iterator<Item = T>> Alternatives<T, I> {
         }
     }
 
+    /// Exhaustive local selection with first-use charges (`Pruning.winner`).
+    /// Observe each prefix, but skip its suffixes if an earlier prefix with
+    /// equal properties costs strictly less in every shared-build context.
+    /// As with `select`, ties keep the earlier witness and an unpriced
+    /// incumbent cannot be displaced.
+    ///
+    /// Apply pins and feasibility checks first. The suffix generator sees
+    /// only the observed properties; it and the fee function must be pure.
+    /// Not for fallible suffixes, named domains, replay or traversal budgets.
+    pub fn select_with_shared_work<P: Eq, K: Ord, U, J, E>(
+        self,
+        mut observe: impl FnMut(&T) -> Result<(P, Work<K>), E>,
+        expand: impl Fn(&P) -> Alternatives<(U, Work<K>), J>,
+        price: impl Fn(&K) -> Option<u64>,
+    ) -> Result<Ranked<(T, U), u64>, E>
+    where
+        J: Iterator<Item = (U, Work<K>)>,
+    {
+        let mut seen = Vec::<(P, Work<K>)>::new();
+        let mut winner = None;
+        let mut incumbent_cost = None;
+        let mut best = None;
+        for prefix in self {
+            let (properties, work) = observe(&prefix)?;
+            if seen.iter().any(|(prior, cost)| {
+                *prior == properties && cost.strictly_dominates(&work, &price) == Some(true)
+            }) {
+                continue;
+            }
+
+            // One left fold across all completions. Ranking each suffix
+            // family separately can hide a cheap plan behind an unknown.
+            let mut chosen = None;
+            for (suffix, extra) in expand(&properties) {
+                let cost = work.quote_with(&extra, &price);
+                if winner.is_none() && chosen.is_none() {
+                    incumbent_cost = cost;
+                } else if !matches!((cost, best), (Some(new), Some(old)) if new < old) {
+                    continue;
+                }
+                chosen = Some(suffix);
+                best = cost;
+            }
+            if let Some(suffix) = chosen {
+                winner = Some((prefix, suffix));
+            }
+            seen.push((properties, work));
+        }
+        Ok(Ranked {
+            value: winner.expect("nonempty prefix and suffix families"),
+            cost: best,
+            incumbent_cost,
+        })
+    }
+
     /// Present this local family to the enclosing search, without pricing
     /// it first. Equal offers have one stable label; different values must
     /// have different labels. A forced coordinate adds no receipt entry.
@@ -186,6 +241,37 @@ impl<K: Ord> Work<K> {
             .iter()
             .try_fold(self.local?, |total, key| total.checked_add(price(key)?))
     }
+
+    // Quote the union without copying either set or allocating a third.
+    fn quote_with(&self, other: &Self, price: impl Fn(&K) -> Option<u64>) -> Option<u64> {
+        let local = self.local?.checked_add(other.local?)?;
+        self.shared
+            .union(&other.shared)
+            .try_fold(local, |total, key| total.checked_add(price(key)?))
+    }
+
+    /// `WorkDominance.strictly_dominates_exact`: the worst sibling for
+    /// `self` pays for exactly the other offer's keys. Common fees cancel.
+    /// No claim about feasibility: the caller must check substitutability.
+    /// Missing required fees or overflow cannot certify a strict improvement.
+    pub fn strictly_dominates(
+        &self,
+        other: &Self,
+        price: impl Fn(&K) -> Option<u64>,
+    ) -> Option<bool> {
+        let limit = other.local?;
+        let mut total = self.local?;
+        if total >= limit {
+            return Some(false);
+        }
+        for key in self.shared.difference(&other.shared) {
+            total = total.checked_add(price(key)?)?;
+            if total >= limit {
+                return Some(false);
+            }
+        }
+        Some(true)
+    }
 }
 
 /// Replay takes exact bindings for [`plan`] or a full [`Receipt`] for
@@ -239,8 +325,17 @@ impl<E: fmt::Display> fmt::Display for PlanError<E> {
 
 impl<E: std::error::Error> std::error::Error for PlanError<E> {}
 
+/// `complete` records observed end of traversal, not cost-model accuracy.
+/// No incumbent at cutoff is not proof that no eligible plan exists.
+#[derive(Debug, PartialEq, Eq)]
+#[must_use]
+pub struct Progress<T> {
+    pub complete: bool,
+    pub incumbent: Option<T>,
+}
+
 pub(crate) mod sealed {
-    use super::{Bindings, Error, PlanError};
+    use super::{Bindings, Error, PlanError, Progress};
 
     pub trait Interpret<T, E>: Sized {
         fn replay_eligible(
@@ -248,6 +343,13 @@ pub(crate) mod sealed {
             receipt: &Bindings,
             eligible: impl Fn(&T) -> Result<bool, E>,
         ) -> Result<Option<T>, Error<E>>;
+
+        fn prefix_eligible<C: Ord>(
+            self,
+            limit: usize,
+            eligible: impl Fn(&T) -> Result<bool, E>,
+            price: impl FnMut(&T) -> Result<C, E>,
+        ) -> Result<Progress<(Bindings, T)>, Error<E>>;
 
         fn search_eligible<C: Ord>(
             self,
@@ -272,6 +374,18 @@ impl<T, E> sealed::Interpret<T, E> for Space<'_, T, E> {
         self.validate(receipt, eligible)
     }
 
+    fn prefix_eligible<C: Ord>(
+        self,
+        limit: usize,
+        eligible: impl Fn(&T) -> Result<bool, E>,
+        price: impl FnMut(&T) -> Result<C, E>,
+    ) -> Result<Progress<(Bindings, T)>, Error<E>> {
+        let mut remaining = limit;
+        let prefix = self.candidates().take(limit).inspect(|_| remaining -= 1);
+        let incumbent = self.select_where(prefix, eligible, price)?;
+        Ok(Progress { complete: remaining != 0, incumbent })
+    }
+
     fn search_eligible<C: Ord>(
         self,
         limit: usize,
@@ -285,6 +399,27 @@ impl<T, E> sealed::Interpret<T, E> for Space<'_, T, E> {
         self.select_where(self.candidates(), eligible, price)
             .map_err(PlanError::Search)
     }
+}
+
+/// BoundedSelection.anytime_spec: assess at most `limit` matching terminals,
+/// including rejections. Stop immediately after the last charge. Even when
+/// there are exactly `limit` terminals, completion was not observed.
+/// Any reached error, including failure to emit the winner, aborts the call.
+pub fn anytime<T, C: Ord, R, E>(
+    plans: impl PlanSpace<T, E>,
+    limit: usize,
+    eligible: impl Fn(&T) -> Result<bool, E>,
+    price: impl FnMut(&T) -> Result<C, E>,
+    residualize: impl FnOnce(T) -> Result<R, E>,
+) -> Result<Progress<(Bindings, R)>, PlanError<E>> {
+    let Progress { complete, incumbent } = plans
+        .prefix_eligible(limit, eligible, price)
+        .map_err(PlanError::Search)?;
+    let incumbent = match incumbent {
+        Some((b, value)) => Some((b, residualize(value).map_err(PlanError::Residual)?)),
+        None => None,
+    };
+    Ok(Progress { complete, incumbent })
 }
 
 /// Interpret a linked, constrained space. Both modes check eligibility;

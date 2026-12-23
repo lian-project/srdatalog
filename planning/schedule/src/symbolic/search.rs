@@ -1,5 +1,5 @@
 use super::{Bindings, Error, Expression, check_pins, covers, rank};
-use crate::policy::{PlanError, PlanSpace, sealed};
+use crate::policy::{PlanError, PlanSpace, Progress, sealed};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::marker::PhantomData;
@@ -45,6 +45,12 @@ impl<'s, T, E> Scope<'s, T, E> {
     pub fn run(self, search: Search<'_, T, E>) -> Completed<'s, E> {
         Completed((search.0)(self.request, self.path, self.emit), PhantomData)
     }
+}
+
+enum Budget {
+    Unlimited,
+    Strict(usize),
+    Prefix(usize),
 }
 
 struct Constrained<'a, T, E> {
@@ -310,18 +316,20 @@ impl<'a, T: 'a, E: 'a> Search<'a, T, E> {
         price: impl FnMut(&T) -> Result<C, E>,
     ) -> Result<Option<(Bindings, T)>, Error<E>> {
         Ok(self
-            .rank_matching(pins, None, eligible, price)?
-            .continue_value()
-            .expect("unbounded search cannot exhaust a budget"))
+            .rank_matching(pins, Budget::Unlimited, eligible, price)?
+            .incumbent)
     }
 
     fn rank_matching<C: Ord>(
         self,
         pins: &Bindings,
-        mut remaining: Option<usize>,
+        mut budget: Budget,
         eligible: impl Fn(&T) -> Result<bool, E>,
         mut price: impl FnMut(&T) -> Result<C, E>,
-    ) -> Result<ControlFlow<(), Option<(Bindings, T)>>, Error<E>> {
+    ) -> Result<Progress<(Bindings, T)>, Error<E>> {
+        if matches!(budget, Budget::Prefix(0)) {
+            return Ok(Progress { complete: false, incumbent: None });
+        }
         let mut best = None;
         let flow = (self.0)(
             Request::Explore(pins),
@@ -332,17 +340,20 @@ impl<'a, T: 'a, E: 'a> Search<'a, T, E> {
                 }
                 // BoundedSelection.v: charge after Outcomes.restrict, before
                 // Outcomes.assess, including rejected and failed terminals.
-                if let Some(left) = &mut remaining {
-                    if *left == 0 {
-                        return Ok(Break(()));
-                    }
-                    *left -= 1;
+                match &mut budget {
+                    Budget::Unlimited => {}
+                    Budget::Strict(0) => return Ok(Break(())),
+                    Budget::Strict(left) | Budget::Prefix(left) => *left -= 1,
                 }
                 rank(&mut best, Cow::Borrowed(path), value, &eligible, &mut price)?;
-                Ok(Continue(()))
+                // prefix stops now; scan needs an overflow witness.
+                Ok(if matches!(budget, Budget::Prefix(0)) { Break(()) } else { Continue(()) })
             },
         )?;
-        Ok(flow.map_continue(|()| best.map(|(_, path, value)| (path, value))))
+        Ok(Progress {
+            complete: flow.is_continue(),
+            incumbent: best.map(|(_, path, value)| (path, value)),
+        })
     }
 }
 
@@ -356,17 +367,25 @@ impl<'a, T: 'a, E: 'a> sealed::Interpret<T, E> for Constrained<'a, T, E> {
         self.search.validate(receipt, eligible)
     }
 
+    fn prefix_eligible<C: Ord>(
+        self,
+        limit: usize,
+        eligible: impl Fn(&T) -> Result<bool, E>,
+        price: impl FnMut(&T) -> Result<C, E>,
+    ) -> Result<Progress<(Bindings, T)>, Error<E>> {
+        self.search.rank_matching(&self.pins, Budget::Prefix(limit), eligible, price)
+    }
+
     fn search_eligible<C: Ord>(
         self,
         limit: usize,
         eligible: impl Fn(&T) -> Result<bool, E>,
         price: impl FnMut(&T) -> Result<C, E>,
     ) -> Result<Option<(Bindings, T)>, PlanError<E>> {
-        self.search
-            .rank_matching(&self.pins, Some(limit), eligible, price)
-            .map_err(PlanError::Search)?
-            .continue_value()
-            .ok_or(PlanError::Limit(limit))
+        let result = self.search
+            .rank_matching(&self.pins, Budget::Strict(limit), eligible, price)
+            .map_err(PlanError::Search)?;
+        result.complete.then_some(result.incumbent).ok_or(PlanError::Limit(limit))
     }
 }
 

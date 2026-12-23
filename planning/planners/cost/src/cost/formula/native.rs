@@ -1,7 +1,7 @@
 //! Compiler input is a solved plan, never a partially filled macro configuration.
 //! The stock operations are ordinary library entries, not syntax. A compiler
 //! can add intermediate representations without changing the interpreter.
-use crate::export::Recording as Export;
+use crate::cost::{Recording as Export, advice::Production};
 
 use super::{
     CodegenPlan, ExecutionModel, ExpansionPolicy, LoweringContext, MergePolicy,
@@ -27,7 +27,7 @@ pub use super::device::GpuPlan;
 
 /// Validated graph export. Reconstructing the authored Round is one
 /// implementation of the replay obligation, not a law of all providers.
-pub struct Incumbent<'a>(&'a PlannerInput, Option<&'a round::Program>);
+pub struct Incumbent<'a>(&'a PlannerInput, Option<&'a Production>);
 
 impl<'a> Incumbent<'a> {
     pub fn input(&self) -> &'a PlannerInput { self.0 }
@@ -823,7 +823,7 @@ impl<O> Registration<O> {
     fn check_record(&self, record: &Export<'_>) -> Result<()> {
         let program = record.validate()?;
         (self.check_input)(record.input())?;
-        (self.check_incumbent)(Incumbent(record.input(), program.map(Rc::as_ref)))
+        (self.check_incumbent)(Incumbent(record.input(), program))
     }
 }
 
@@ -947,8 +947,8 @@ impl<I: Borrow<PlannerInput>, T> Frame<I, T> {
             source: &input.source,
             target: input.configuration.target,
             recorded: &self.solution.recorded,
-            planned: &self.solution.compiled.1,
-            orders: &self.solution.compiled.0,
+            planned: &self.solution.compiled.planned,
+            orders: &self.solution.compiled.orders,
             solution: &self.solution.identity,
         }
     }
@@ -974,7 +974,7 @@ impl<I: Borrow<PlannerInput>> MacroCandidate<I> {
     pub(crate) fn finish(self) -> Result<super::MacroProgram> {
         let frame = Frame::take(self.frame)?;
         let assembly = (self.emit)(&frame.lowering())?;
-        let variants = frame.solution.compiled.1.storage.seminaive.variants.len();
+        let variants = frame.solution.compiled.planned.storage.seminaive.variants.len();
         frame.checks.finish_macro(frame.input.borrow(), frame.solution.report, variants, assembly)
     }
 }
@@ -1108,7 +1108,7 @@ impl<P: Provider<Output = CodegenPlan>> Candidate<P> {
     /// search already applied its edits before validating the physical plan.
     pub fn emit_macro(self) -> Result<PhysicalPlan> {
         use cq_schedule::policy::Residualize;
-        let variants = self.frame.solution.compiled.1.storage.seminaive.variants.len();
+        let variants = self.frame.solution.compiled.planned.storage.seminaive.variants.len();
         let checks = Rc::clone(&self.frame.checks);
         self.emit_with(|record, report, code| {
             super::macro_plan(report, code, variants, checks.request(), Some(&record.input_hash))?

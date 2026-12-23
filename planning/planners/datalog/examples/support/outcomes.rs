@@ -81,6 +81,8 @@ pub fn compare() {
     println!("From Calculus Require ScheduleExample Eligibility BoundedSelection.");
     println!("Definition limited := BoundedSelection.search Nat.eq_dec Nat.eq_dec \
         ScheduleExample.program ScheduleExample.eligible ScheduleExample.price ScheduleExample.before.");
+    println!("Definition anytime := BoundedSelection.anytime Nat.eq_dec Nat.eq_dec \
+        ScheduleExample.program ScheduleExample.eligible ScheduleExample.price ScheduleExample.before.");
     for (i, mode) in ["", "broken", "strict", "wide", "unknown"]
         .iter()
         .enumerate()
@@ -169,8 +171,37 @@ pub fn compare() {
                 println!(
                     "Example cut_{i}_{j}_{limit} : limited {p} {limit} = {bounded}. Proof. reflexivity. Qed."
                 );
+                let progress = policy::anytime(
+                    search().constrain(pins.clone()),
+                    limit,
+                    eligible,
+                    |plan| Ok(3 - width(plan)),
+                    Ok,
+                );
+                let observed = match progress {
+                    Ok(progress) => {
+                        let best = match progress.incumbent {
+                            None => "None".into(),
+                            Some((b, plan)) => {
+                                let n = width(&plan);
+                                assert_eq!(plan, direct[n - 1]);
+                                assert_eq!(search().validate(&b, eligible).unwrap().unwrap(), plan);
+                                format!("Some ({},{},{n})", 3 - n, receipt(&b))
+                            }
+                        };
+                        format!("inl ({},{best})", progress.complete)
+                    }
+                    Err(PlanError::Search(Error::Evaluation(e))) => {
+                        assert!(e.to_string().contains("exceeds width"), "{e}");
+                        "inr tt".into()
+                    }
+                    Err(e) => panic!("{e}"),
+                };
+                println!(
+                    "Example prefix_{i}_{j}_{limit} : anytime {p} {limit} = {observed}. Proof. reflexivity. Qed."
+                );
             }
         }
     }
-    eprintln!("Compared 25 whole-program receipts and 200 bounded selections.");
+    eprintln!("Compared 25 whole-program receipts, 200 strict and 200 anytime selections.");
 }

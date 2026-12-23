@@ -4,9 +4,9 @@
 //! extends uniquely, even when the new equation belongs to a recursive SCC.
 use crate::projection;
 use crate::source::{self, BodyItem, Program, Query};
-use cq_datalog_support::{Fresh, ensure};
+use cq_datalog_support::{Fresh, ensure, live_columns};
 use cq_syntax::{Atom, RelationDecl, rust, symbol_name};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use syn::{Expr, Ident};
 
@@ -118,6 +118,14 @@ impl Occurrence {
         self.positions(self.order.as_deref().or(self.sparse.as_deref()))
     }
 
+    // Random access in the same helper order as expansion().
+    fn at(&self, atom: usize) -> usize {
+        match self.order.as_ref().or(self.sparse.as_ref()) {
+            Some(order) => order[atom],
+            None => self.start + atom,
+        }
+    }
+
     fn overlaps(&self, other: &Self) -> bool {
         if self.rule != other.rule || self.end <= other.start || other.end <= self.start {
             return false;
@@ -128,6 +136,37 @@ impl Occurrence {
             (_, Some(_)) => other.overlaps(self),
         }
     }
+}
+
+// All callers have the same alpha-normalized template. Its first binding
+// positions and occurrence counts are shared, not its rule-local IDs.
+struct Slot {
+    atom: usize,
+    column: usize,
+    uses: usize,
+}
+
+impl Slot {
+    fn binding<'a>(&self, rule: &'a Rule, site: &Occurrence) -> &'a Variable {
+        let id = rule.body[site.at(self.atom)].args[self.column].unwrap();
+        &rule.vars[id]
+    }
+}
+
+fn template(rule: &Rule, site: &Occurrence) -> Vec<Slot> {
+    let mut slots = Vec::new();
+    let mut indices = vec![usize::MAX; rule.vars.len()];
+    for (atom, i) in site.expansion().enumerate() {
+        for (column, &arg) in rule.body[i].args.iter().enumerate() {
+            let Some(id) = arg else { continue };
+            if indices[id] == usize::MAX {
+                indices[id] = slots.len();
+                slots.push(Slot { atom, column, uses: 0 });
+            }
+            slots[indices[id]].uses += 1;
+        }
+    }
+    slots
 }
 
 /// Scope of join discovery, independent of the limit on complete plans.
@@ -296,6 +335,8 @@ fn index(
         let mut inside = vec![0; q.vars.len()];
         let mut path = Vec::with_capacity(width);
         let mut nodes = vec![0];
+        // LiveCounts.push_many/pop_many: first and last use are separate
+        // events even when they coincide. Head uses are never pushed.
         let (mut next, mut live) = (0usize, 0usize);
         let mut i = 0;
         loop {
@@ -588,45 +629,38 @@ impl Factors {
         let mut calls: BTreeMap<usize, Vec<(Occurrence, Atom)>> = BTreeMap::new();
         for sites in groups.into_values() {
             let name = fresh.id("factor");
-            let mut live = BTreeSet::new();
-            let mut bindings = Vec::with_capacity(sites.len());
-            for s in &sites {
-                let q = self.catalog.rules[s.rule].as_ref().unwrap();
-                let mut inside = vec![0; q.vars.len()];
-                let mut slots = Vec::new();
-                for i in s.expansion() {
-                    let atom = &q.body[i];
-                    for (column, arg) in atom.args.iter().enumerate() {
-                        let Some(id) = *arg else { continue };
-                        inside[id] += 1;
-                        if inside[id] == 1 {
-                            // The column contract comes from the first binding
-                            // *inside* the factor, not from an earlier caller atom.
-                            slots.push((id, (atom.relation, column)));
-                        }
-                    }
-                }
-                for (slot, &(id, _)) in slots.iter().enumerate() {
-                    if inside[id] < q.vars[id].uses {
-                        live.insert(slot);
-                    }
-                }
-                bindings.push(slots);
-            }
             let first = &sites[0];
+            let rule = |site: &Occurrence| self.catalog.rules[site.rule].as_ref().unwrap();
+            let slots = template(rule(first), first);
+            // LiveColumns.caller_read: under injective renaming the extra
+            // uses are exactly the head and the unselected argument positions.
+            let reads = sites.iter().flat_map(|site| {
+                let q = rule(site);
+                slots.iter().enumerate().filter_map(move |(i, slot)| {
+                    (slot.uses < slot.binding(q, site).uses).then_some(i)
+                })
+            });
+            let live = live_columns(slots.len(), reads);
+            let call = |site: &Occurrence| {
+                let q = rule(site);
+                read(&name, live.iter().map(|&i| &slots[i].binding(q, site).name))
+            };
             let body = first.expansion().map(|i| &source.rules[first.rule].body[i]);
-            let vars = &self.catalog.rules[first.rule].as_ref().unwrap().vars;
-            let head = read(&name, live.iter().map(|&i| &vars[bindings[0][i].0].name));
-            let columns = live.iter().map(|&i| bindings[0][i].1);
+            let head = call(first);
+            // Take the column contract from inside the template, not a
+            // variable's possibly earlier occurrence in the enclosing rule.
+            let columns = live.iter().map(|&i| {
+                let slot = &slots[i];
+                (rule(first).body[first.at(slot.atom)].relation, slot.column)
+            });
             target.declarations.push(schema(source, &name, columns));
             target.rules.push(syn::parse_quote!(#head :- #(#body),*;));
             target.labels.push(None);
             target
                 .models
                 .insert(symbol_name(&name), syn::parse_quote!(set));
-            for (site, slots) in sites.into_iter().zip(bindings) {
-                let vars = &self.catalog.rules[site.rule].as_ref().unwrap().vars;
-                let atom = read(&name, live.iter().map(|&i| &vars[slots[i].0].name));
+            for site in sites {
+                let atom = call(&site);
                 calls.entry(site.rule).or_default().push((site, atom));
             }
         }

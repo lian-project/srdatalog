@@ -127,17 +127,23 @@ fn same_prefix(a: &Body, b: &Body, depth: usize) -> bool {
 fn checked_group<'a>(representative: &Body, depth: usize, branches: impl IntoIterator<Item = &'a Body>) -> Option<SharedJoinPrefix> {
     let prefix = representative.atoms.get(..depth)?;
     if depth < 2 { return None; }
-    let bound = prefix.iter().flat_map(|a| &a.vars).copied().collect::<BTreeSet<_>>();
-    let mut live = BTreeSet::new();
+    // body() assigns consecutive IDs and checks that only leading keys
+    // are already bound. Each payload therefore extends the prefix once.
+    let width = prefix.iter().map(|a| a.vars.len() - a.keys).sum();
     let mut sinks = Vec::new();
     for b in branches {
         if !same_prefix(representative, b, depth) { return None; }
         let suffix = &b.atoms[depth..];
-        live.extend(b.head.iter().chain(suffix.iter().flat_map(|a| &a.vars)).filter(|v| bound.contains(v)).copied());
         sinks.push(Sink { hole:b.hole,owner:b.owner,suffix:suffix.to_vec(),head:b.head.clone() });
     }
     if sinks.len() < 2 { return None; }
-    Some(SharedJoinPrefix {prefix:prefix.to_vec(),live:live.into_iter().collect(),sinks})
+    // LiveColumns.cut: only probe inputs and head fields read a binding.
+    // Suffix-local keys never cross the cut. Keep one row per witness.
+    let reads = sinks.iter().flat_map(|sink| {
+        sink.head.iter().chain(sink.suffix.iter().flat_map(|a| &a.vars[..a.keys])).copied()
+    });
+    let live = cq_datalog_support::live_columns(width, reads);
+    Some(SharedJoinPrefix {prefix:prefix.to_vec(),live,sinks})
 }
 
 // Selection needs only the group identities. Replay below reconstructs
@@ -224,6 +230,58 @@ mod tests {
         assert_eq!(a.head,b.head);
         assert_eq!(a.delta,b.delta);
     }
+    #[test]
+    fn a_late_probe_can_need_a_prefix_column_absent_from_every_head() {
+        let a = Body { hole:0,owner:2,delta:None,serial_growing_range:false,
+            atoms:vec![atom("root",0,&[0,1,2]),atom("extend",1,&[0,3])],head:vec![3,3] };
+        let mut b = a.clone();
+        b.hole = 1;
+        b.atoms.extend([atom("step",1,&[3,4]),atom("late",2,&[4,1,5])]);
+        b.head = vec![5];
+        let g = checked_group(&a,2,[&a,&b]).unwrap();
+        assert_eq!(g.live,[1,3]);
+        assert_eq!(g.sinks[0].head,[3,3]);
+        assert_eq!(g.sinks[1].suffix[1].vars,[4,1,5]);
+    }
+
+    #[test]
+    fn projection_matches_full_suffix_reads_at_every_cut() {
+        use std::fmt::Write;
+        let path = std::env::var_os("CQ_ROCQ_WITNESSES");
+        let mut proof = String::new();
+        if path.is_some() {
+            proof.push_str("From Stdlib Require Import List.\nFrom Calculus Require LiveColumns.\nImport ListNotations.\n");
+        }
+        let mut a = Body { hole:0,owner:2,delta:None,serial_growing_range:false,
+            atoms:vec![atom("r",0,&[0,1]),atom("s",1,&[1,2]),atom("t",2,&[0,2,3]),
+                       atom("u",1,&[3]),atom("v",2,&[1,3,4])],head:vec![0] };
+        let mut b = a.clone();
+        b.hole = 1;
+        b.owner = 3;
+        let mut n = 0;
+        for depth in 2..=a.atoms.len() {
+            let bound: BTreeSet<_> = a.atoms[..depth].iter().flat_map(|p| p.vars.iter().copied()).collect();
+            for x in 0..5 {
+                for y in 0..5 {
+                    a.head[0] = x;
+                    b.head[0] = y;
+                    let g = checked_group(&a, depth, [&a,&b]).unwrap();
+                    let reads: Vec<_> = [x,y].into_iter()
+                        .chain(a.atoms[depth..].iter().flat_map(|p| p.vars.iter().copied())).collect();
+                    let expected: Vec<_> = bound.iter().filter(|v| reads.contains(v)).copied().collect();
+                    assert_eq!(g.live, expected);
+                    if path.is_some() {
+                        let list = |xs: &[usize]| format!("{xs:?}").replace(',', ";");
+                        writeln!(proof, "Example cut_{n} : LiveColumns.columns {} {} = {}. Proof. reflexivity. Qed.",
+                            bound.len(), list(&reads), list(&g.live)).unwrap();
+                        n += 1;
+                    }
+                }
+            }
+        }
+        if let Some(path) = path { std::fs::write(path, proof).unwrap(); }
+    }
+
     #[test]
     fn differing_suffixes_keep_independent_bags_and_owners() {
         let a = Body { hole:7,owner:4,delta:Some((2,syn::parse_quote!(d))), serial_growing_range:false,

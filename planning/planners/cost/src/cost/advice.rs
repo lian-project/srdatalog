@@ -8,7 +8,7 @@ use cq_lang_datalog_round as round;
 use round::seminaive::strata;
 use cq_syntax::symbol_name;
 use quote::{ToTokens, quote};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{cell::{OnceCell, RefCell}, collections::{BTreeMap, BTreeSet}, rc::Rc};
 use syn::{Token, parse::{Parse, ParseStream}};
 
 fn error(message: impl Into<String>) -> record::ExportError { record::ExportError(message.into()) }
@@ -349,9 +349,9 @@ pub fn compile_datalog_advice(input: &PlannerInput, plans: &[RulePlan]) -> Resul
 
 /// Reconstruct the common logical program, then ask the linked provider
 /// to check its physical realization before changing any orders.
-pub(crate) fn check_incumbent(
+pub(super) fn check_incumbent(
     input: &PlannerInput,
-    original: Option<&round::Program>,
+    production: Option<&Production>,
     check: impl FnOnce(&round::Program, &round::Program) -> Result<()>,
 ) -> Result<()> {
     const REJECT: &str = "cannot replay the compiler graph incumbent exactly; use direct graph emission";
@@ -359,11 +359,12 @@ pub(crate) fn check_incumbent(
     if !matches!(input.checked_ir, CheckedIr::Datalog { source_form: record::SourceForm::Authored, .. }) {
         return Err(error(format!("{REJECT} (missing authored source)")));
     }
-    let original = original.ok_or_else(|| error("Datalog advice needs a recorded Round"))?;
-    let planned = plans_with(input, original, |_| Ok(None))
-        .and_then(|plans| compile_datalog_advice_checked(original, &plans))
+    let production = production.ok_or_else(|| error("Datalog advice needs a recorded Round"))?;
+    let original = &production.original;
+    let compiled = plans_with(input, original, |_| Ok(None))
+        .and_then(|plans| production.compile(plans))
         .map_err(|reason| error(format!("{REJECT} ({reason})")))?;
-    check(original, &planned).map_err(|reason| error(format!("{REJECT} ({reason})")))
+    check(original, &compiled.planned).map_err(|reason| error(format!("{REJECT} ({reason})")))
 }
 
 /// The default `datalog!` pipeline with `plans` as the seminaive `plan(..)`
@@ -409,8 +410,7 @@ fn demanded(program: &round::Program) -> BTreeSet<IndexDemand> {
     result
 }
 
-fn check_compiled(report: &AdviceReport, planned: &round::Program) -> Result<()> {
-    let actual = demanded(planned);
+fn check_compiled(report: &AdviceReport, planned: &round::Program, actual: &BTreeSet<IndexDemand>) -> Result<()> {
     for hole in &report.holes {
         if let Some(constraint) = &hole.admission {
             let actual_owner = planned.context.strata.iter().flat_map(|s| s.seeds.iter().chain(&s.steps))
@@ -445,29 +445,94 @@ pub fn check_datalog_advice(input: &PlannerInput, report: &AdviceReport, plans: 
         return Err(error("adopted advice differs from the recorded orders or fixed admission constraints"));
     }
     let planned = compile_datalog_advice_checked(&program, plans)?;
-    check_compiled(report, &planned)?;
+    check_compiled(report, &planned, &demanded(&planned))?;
     Ok(planned)
 }
 
-/// The emitted advice, parsed back through the compiler-owned RulePlan
-/// parser and compiled through the actual pre-Storage entry: `Err` for
-/// production's rejection. One compilation both checks what Storage
-/// provisions and validates what is printed.
-pub(crate) type Compiled = (Vec<RulePlan>, round::Program);
-pub(crate) fn compile_report(input: &PlannerInput, program: &round::Program, report: &AdviceReport) -> Result<std::result::Result<Compiled, String>> {
-    let plans = datalog_plans_checked(input, program, report)?;
-    let reparsed: AdviceList = syn::parse2(AdviceList(plans).to_token_stream())?;
-    Ok(match compile_datalog_advice_checked(program, &reparsed.0) {
-        Ok(planned) => Ok((reparsed.0, planned)),
-        Err(rejection) => Err(format!("production rejects its reads: {}", rejection.0)),
-    })
+/// ProductionMemo.factorization: the compiler below a validated recording
+/// takes exactly the ordered RulePlans. No policy, prices or paid indexes.
+pub(super) struct Production {
+    pub(super) original: Rc<round::Program>,
+    last: RefCell<Option<Rc<Compiled>>>,
 }
 
-/// The indexes a compiled program's Storage provisions.
-pub(crate) fn provisions(planned: &round::Program) -> BTreeSet<IndexDemand> { demanded(planned) }
+pub(super) struct Compiled {
+    pub(super) orders: Vec<RulePlan>,
+    pub(super) planned: round::Program,
+    provisions: OnceCell<BTreeSet<IndexDemand>>,
+}
+
+impl Compiled {
+    pub(super) fn provisions(&self) -> &BTreeSet<IndexDemand> {
+        self.provisions.get_or_init(|| demanded(&self.planned))
+    }
+}
+
+impl Production {
+    pub(super) fn new(original: round::Program) -> Self {
+        Self { original: Rc::new(original), last: RefCell::new(None) }
+    }
+
+    fn compile(&self, orders: Vec<RulePlan>) -> Result<Rc<Compiled>> {
+        // ProductionMemo.lookup/replace: release the old Round on a miss
+        // before constructing its successor. A rejected build leaves no hit.
+        let mut slot = self.last.borrow_mut();
+        if let Some(hit) = slot.as_ref().filter(|hit| hit.orders == orders) {
+            return Ok(Rc::clone(hit));
+        }
+        *slot = None;
+        let planned = compile_datalog_advice_checked(&self.original, &orders)?;
+        let compiled = Rc::new(Compiled { orders, planned, provisions: OnceCell::new() });
+        *slot = Some(Rc::clone(&compiled));
+        Ok(compiled)
+    }
+
+    pub(super) fn compile_report(&self, input: &PlannerInput, report: &AdviceReport)
+        -> Result<std::result::Result<Rc<Compiled>, String>>
+    {
+        // Each report must independently pass the admission and transport
+        // checks. A hit is not evidence that this report can use the layouts.
+        let plans = datalog_plans_checked(input, &self.original, report)?;
+        let reparsed: AdviceList = syn::parse2(AdviceList(plans).to_token_stream())?;
+        Ok(self.compile(reparsed.0)
+            .map_err(|rejection| format!("production rejects its reads: {}", rejection.0)))
+    }
+}
+
+#[test]
+fn compilation_distinguishes_read_phases_and_preserves_live_winners() {
+    let input = crate::export::compile_datalog(
+        "struct Join;
+         relation R(x:i64,y:i64) = (r);
+         relation S(y:i64,z:i64) = (s);
+         relation Out(x:i64,z:i64);
+         output Out;
+         Seed: Out(*x,*z) :- R(x,y), S(y,z);",
+        record::Configuration {
+            compiler_hash: record::sha256("production memo"),
+            target: record::Target::Cpu,
+            invocation: "join".into(),
+        },
+    ).unwrap();
+    let record = super::Recording::new(&input);
+    let production = record.validate().unwrap().unwrap();
+    let build = |text: &str| production.compile(vec![syn::parse_str(text).unwrap()]);
+    let forward = "Seed, order(R@0,S@1)";
+    let winner = build(forward).unwrap();
+    assert!(Rc::ptr_eq(&winner, &build(forward).unwrap()));
+    // Same first reads, but the partial lookup names no real column.
+    assert!(build("Seed, order(R@0,S@1(absent),S@1)").is_err());
+    let restored = build(forward).unwrap();
+    assert!(!Rc::ptr_eq(&winner, &restored));
+    assert_eq!(winner.planned, restored.planned);
+    let reverse = build("Seed, order(S@1,R@0)").unwrap();
+    assert_eq!(reverse.planned.storage.seminaive.variants[0].order, [1, 0]);
+    assert_eq!(winner.planned.storage.seminaive.variants[0].order, [0, 1]);
+    assert_ne!(reverse.provisions(), winner.provisions());
+}
 
 /// The advice text of a report, with the compilation of its Datalog advice.
-pub(crate) fn render(input: &PlannerInput, report: &AdviceReport, compiled: Option<&Compiled>) -> Result<(String, String)> {
+pub(super) fn render(input: &PlannerInput, report: &AdviceReport, compiled: Option<&Compiled>) -> Result<(String, String)> {
     check_report(input, report)?;
     let mut text = format!("// static advice; dataset {}\n// input {}; evidence {}; target {}\n", report.dataset_hash, report.input_hash, report.evidence_hash, report.target);
     for fact in [&report.target_constants.build_per_row_h, &report.target_constants.merge_per_row_m].into_iter()
@@ -505,10 +570,10 @@ pub(crate) fn render(input: &PlannerInput, report: &AdviceReport, compiled: Opti
             Ok((text, "shared production CQ planning and VO-Order; target realization required on adoption".into()))
         }
         CheckedIr::Datalog { .. } => {
-            let (plans, planned) = compiled.ok_or_else(|| error("Datalog advice is rendered from its compilation"))?;
-            check_compiled(report, planned)?;
+            let compiled = compiled.ok_or_else(|| error("Datalog advice is rendered from its compilation"))?;
+            check_compiled(report, &compiled.planned, compiled.provisions())?;
             text.push_str("// Complete replacement for existing authored directives; never append duplicate rule/variant advice.\n");
-            for plan in plans { text.push_str(&quote!(plan(#plan);).to_string()); text.push('\n'); }
+            for plan in &compiled.orders { text.push_str(&quote!(plan(#plan);).to_string()); text.push('\n'); }
             Ok((text, "production Source/Seminaive/Storage/Fork/CQ/VO-Order with recorded driver; target-specific realization required on adoption".into()))
         }
     }

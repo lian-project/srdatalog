@@ -1,8 +1,7 @@
 //! Offline residualization. The model supplies facts and checked winners;
 //! only a trusted Rust composition supplies invocations. No extension registry,
 //! file access or cost calculation is needed during expansion.
-use super::{Analysis, Session, Solver, error, round};
-use crate::export::Recording;
+use super::{Analysis, Recording, Session, Solver, error, round};
 use cq_cost_model::{
     AdviceReport, Proposals, Space,
     estimate::Profile,
@@ -311,7 +310,7 @@ pub fn with_solution<A>(
 struct Solution {
     report: AdviceReport,
     recorded: Rc<round::Program>,
-    compiled: super::advice::Compiled,
+    compiled: Rc<super::advice::Compiled>,
     identity: Rc<()>,
 }
 
@@ -358,8 +357,8 @@ impl Solution {
             input, inputs, proposals,
             report: &self.report,
             recorded: &self.recorded,
-            planned: &self.compiled.1,
-            orders: &self.compiled.0,
+            planned: &self.compiled.planned,
+            orders: &self.compiled.orders,
             solution: Rc::clone(&self.identity),
         }
     }

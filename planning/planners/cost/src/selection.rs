@@ -1,7 +1,7 @@
 //! Offline selection. A receipt records only decisions and the identities of
 //! the selected input and residual. Neither is a trusted intermediate value.
 use crate::cost::formula::{CodegenPlan, MacroProgram, PhysicalPlan, PlanningContext, native, schedule};
-use crate::{cost::{Analysis, Session}, export::Recording};
+use crate::cost::{Analysis, Recording, Session};
 use cq_cost_model::{
     Space, bounds,
     estimate::Profile,
@@ -21,6 +21,8 @@ pub const DEFAULT_MAX_PLANS: usize = 64;
 
 pub enum Mode {
     Search { limit: usize },
+    /// Stop at the limit without constructing an overflow witness.
+    Anytime { limit: usize },
     Replay(Selection),
 }
 
@@ -52,6 +54,9 @@ pub struct Selection {
     pipeline_hash: String,
     // A list keeps duplicate keys visible to validation on import.
     bindings: Vec<(String, String)>,
+    /// Set only when this invocation stopped at the budget. Not a replay input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cutoff_after: Option<usize>,
 }
 
 fn bind(pins: &mut Bindings, key: String, arm: String) -> Result<()> {
@@ -76,6 +81,23 @@ impl Mode {
         identify: impl FnOnce(&R) -> (&str, &str),
     ) -> Result<(R, Selection)> {
         let mode = match self {
+            Self::Anytime { limit } => {
+                let progress = policy::anytime(plans, limit, eligible, price, emit)?;
+                let Some((bindings, result)) = progress.incumbent else {
+                    if progress.complete {
+                        return Err(policy::PlanError::<E>::Empty.into());
+                    }
+                    return Err(format!("search stopped after {limit} plans without an eligible incumbent").into());
+                };
+                let (input, residual) = identify(&result);
+                let selection = Selection {
+                    input_hash: input.to_owned(),
+                    pipeline_hash: residual.to_owned(),
+                    bindings: bindings.into_iter().collect(),
+                    cutoff_after: (!progress.complete).then_some(limit),
+                };
+                return Ok((result, selection));
+            }
             Self::Replay(saved) => {
                 let mut bindings = Bindings::new();
                 for (key, arm) in saved.bindings {
@@ -103,6 +125,7 @@ impl Mode {
             input_hash: receipt.input,
             pipeline_hash: receipt.residual,
             bindings: receipt.bindings.into_iter().collect(),
+            cutoff_after: None,
         };
         Ok((result, selection))
     }

@@ -21,7 +21,7 @@ fn run() -> Result<()> {
         println!("cq-cost profile --plans plans.json --evidence evidence.json [--observed observed.json] [--calibrated facts.json] --out profile.json [--into profile0.json]\n  Add one example to a profile: what a completed run produced, beside the structural bounds of the same dataset.\n  --calibrated: the degree facts that run measured (the facts a calibrated run writes); advise --profile carries\n  them to a dataset it holds none of and plans its variable orders from them.\ncq-cost advise ... --profile profile.json\n  Read derived relations the evidence does not bind through estimates: this dataset's structural bound times the\n  profile's median observed/bound ratio. Decisions that rest on an estimate are marked predicted.");
         println!("cq-cost orders --plans plans.json --evidence facts.json [--advice orders.dl] [--requests requests.json]\n  Plan every rule as a variable order from the evidence's degree facts and print the directives production accepts;\n  --requests lists the degree facts planning this program asks for (a calibrated run collects them).");
         println!("cq-cost plan --plans plans.json --evidence evidence.json [--profile history.json] [--schedule strategy.dl] [--save-schedule selected.dl] --out decisions.json --pipeline pipeline.rs\n  --save-schedule writes editable rule execution plans for --schedule.\n  Replay pipeline.rs with the authored Source.\n  Example schedule: rule(Transitive) {{ delta(Reach@1) {{ require execution_model == push; }} }}");
-        println!("  With --schedule or --explore SITE: [--bind SITE=ARM ...] [--max-plans N] [--save-selection FILE] [--replay-selection FILE]\n  Repeat --explore for provider families, e.g. --explore delivery:0 --bind delivery:0=push.\n  Exhaustive search is limited to 64 plans by default. Exact replay checks input and pipeline identities.");
+        println!("  With --schedule or --explore SITE: [--bind SITE=ARM ...] [--max-plans N | --anytime N | --replay-selection FILE] [--save-selection FILE]\n  Repeat --explore for provider families, e.g. --explore delivery:0 --bind delivery:0=push.\n  Exhaustive search is limited to 64 plans by default. --anytime stops after N matching plans and reports a cutoff even at an exact fit. Exact replay checks input and pipeline identities.");
         return Ok(());
     }
     if command == "check" {
@@ -181,7 +181,7 @@ fn advise(mut args: impl Iterator<Item = String>, emit_plan: bool) -> Result<()>
             continue;
         }
         if !matches!(flag.as_str(), "--plans" | "--evidence" | "--out" | "--expected-input-hash" | "--partial-reads" | "--phased" | "--profile")
-            && !(if emit_plan { matches!(flag.as_str(), "--pipeline" | "--schedule" | "--save-schedule" | "--save-selection" | "--replay-selection" | "--max-plans") } else { matches!(flag.as_str(), "--advice" | "--target") }) {
+            && !(if emit_plan { matches!(flag.as_str(), "--pipeline" | "--schedule" | "--save-schedule" | "--save-selection" | "--replay-selection" | "--max-plans" | "--anytime") } else { matches!(flag.as_str(), "--advice" | "--target") }) {
             return Err(format!("unknown planning option {flag}").into());
         }
         let value = args.next().ok_or_else(|| format!("missing value for {flag}"))?;
@@ -193,11 +193,11 @@ fn advise(mut args: impl Iterator<Item = String>, emit_plan: bool) -> Result<()>
     let searching = flags.contains_key("--schedule") || !sites.is_empty();
     pins.validate(searching)?;
     if !searching
-        && ["--save-selection", "--replay-selection", "--max-plans"].iter().any(|k| flags.contains_key(*k)) {
+        && ["--save-selection", "--replay-selection", "--max-plans", "--anytime"].iter().any(|k| flags.contains_key(*k)) {
         return Err("selection options require --schedule".into());
     }
-    if flags.contains_key("--replay-selection") && flags.contains_key("--max-plans") {
-        return Err("exact replay does not search; remove --max-plans".into());
+    if ["--replay-selection", "--max-plans", "--anytime"].into_iter().filter(|k| flags.contains_key(*k)).count() > 1 {
+        return Err("--max-plans, --anytime and --replay-selection are mutually exclusive".into());
     }
     // analyze establishes the complete compiler-record contract once.
     let input = record::from_stored(&std::fs::read_to_string(required("--plans")?)?)?;
@@ -238,6 +238,7 @@ fn advise(mut args: impl Iterator<Item = String>, emit_plan: bool) -> Result<()>
             .transpose()?.unwrap_or_default();
         let mode = match flags.get("--replay-selection") {
             Some(path) => Mode::Replay(serde_json::from_slice(&std::fs::read(path)?)?),
+            None if flags.contains_key("--anytime") => Mode::Anytime { limit: required("--anytime")?.parse()? },
             None => Mode::Search {
                 limit: flags.get("--max-plans").map_or(Ok(DEFAULT_MAX_PLANS), |n| n.parse())?,
             },
@@ -246,6 +247,9 @@ fn advise(mut args: impl Iterator<Item = String>, emit_plan: bool) -> Result<()>
             input.configuration.target, &evidence, profile.as_ref(), space, &source, sites,
         )?;
         let (result, receipt) = planner.plan(&input, manual, pins, mode)?;
+        if let Some(n) = receipt.cutoff_after {
+            eprintln!("cq-cost: search stopped after {n} matching plans; returning the best checked so far");
+        }
         if let Some(path) = flags.get("--save-selection") {
             publish(Path::new(path), &serde_json::to_vec_pretty(&receipt)?)?;
         }

@@ -77,6 +77,13 @@ column-order:
 	CQ_ROCQ_COLUMNS="$$dir/CompareColumns.v" cargo test --quiet --locked -p cq-datalog-storage --lib nested_column_orders; \
 	test -s "$$dir/CompareColumns.v"; \
 	$${COQC:-coqc} -Q proofs/calculus Calculus "$$dir/CompareColumns.v"
+.PHONY: witnesses
+witnesses:
+	@set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
+	CQ_ROCQ_WITNESSES="$$dir/CompareWitnesses.v" cargo test --quiet --locked \
+	    --manifest-path ../../backends/gpu/Cargo.toml -p cq-gpu-datalog-core --lib shared::tests; \
+	test -s "$$dir/CompareWitnesses.v"; \
+	$${COQC:-coqc} -Q proofs/routes Routes -Q proofs/calculus Calculus "$$dir/CompareWitnesses.v"
 .PHONY: layout-replay
 layout-replay:
 	@set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
@@ -95,6 +102,12 @@ prefix:
 	CQ_ROCQ_PREFIX="$$dir/ComparePrefix.v" cargo test --quiet --locked -p cq-stage-schedule --test packages; \
 	test -s "$$dir/ComparePrefix.v"; \
 	$${COQC:-coqc} -Q proofs/routes Routes -Q proofs/calculus Calculus "$$dir/ComparePrefix.v"
+.PHONY: pruning
+pruning:
+	@set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
+	CQ_ROCQ_PRUNING="$$dir/ComparePruning.v" cargo test --quiet --locked -p cq-schedule --test pruning; \
+	test -s "$$dir/ComparePruning.v"; \
+	$${COQC:-coqc} -Q proofs/routes Routes -Q proofs/calculus Calculus "$$dir/ComparePruning.v"
 .PHONY: neighbors
 neighbors:
 	@set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
@@ -118,7 +131,7 @@ new-provider:
 	cargo test --quiet --test representation; \
 	cargo run --quiet -- 7; cargo run --quiet -- 7 single; \
 	$(MAKE) proofs
-linker: orders optimization propagation unfolding projection-fold column-order layout-replay selective-views prefix provider new-provider neighbors
+linker: orders optimization propagation unfolding projection-fold column-order layout-replay selective-views prefix provider new-provider neighbors pruning
 	@set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
 	cargo run --quiet --locked -p cq-datalog-schedules --example linker_correspondence > "$$dir/Compare.v"; \
 	$${COQC:-coqc} -Q proofs/routes Routes -Q proofs/calculus Calculus "$$dir/Compare.v"; \

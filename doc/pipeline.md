@@ -239,9 +239,19 @@ are errors, not candidate outcomes. A provider reports those with
 
 With `cq-cost plan --schedule`:
 
-- Unpinned choices are searched exhaustively. The default limit is 64
+- By default, unpinned choices are searched exhaustively. The limit is 64
   complete active assignments after pinning. `--max-plans N` changes the
   limit; exceeding it is an error, not a truncated result.
+- Instead of `--max-plans`, use `--anytime N` to stop immediately after
+  assessing N matching complete plans in traversal order. For example,
+  `--anytime 1 --save-selection first.json` tries just the first match.
+  A rejected match counts. No match is assessed at zero. Reaching the
+  limit writes `cutoff_after: N` in the selection and warns on stderr,
+  even at an exact fit: no next plan was built to prove completion.
+  The winner is best only among eligible plans in that prefix. With no
+  winner, cutoff and completed search give different errors. A reached
+  error still aborts; unvisited branches have not been checked.
+  This does not cap time, domain discovery or inner solver work.
 - The CLI ranks whole formulas by the exact rational upper bound of
   `report.whole_run` against the evidence. Available bounds precede
   missing bounds. Ties, including two missing bounds, use lexicographic
@@ -255,6 +265,8 @@ With `cq-cost plan --schedule`:
   the inner planner. Use the same profile and planning options; use the
   emitted pipeline itself for planner-free execution. A hash detects drift,
   not forgery.
+  Replay accepts a cutoff receipt but does not trust or copy its cutoff
+  annotation. Replay verifies one plan, not the quality of the search.
 
 Unlike positional paths, names survive arm reordering. They do not make
 reordering sequential edits legal or identify a renamed site automatically.
@@ -455,7 +467,14 @@ The generator runs once per reached rule schedule, before selection.
 For one export, the built-in planners share the checked Round and initial
 model across rule schedules, discovery solves and policies. They do not
 share winners, exclusions or index charges. Within **one** branch a second
-rule can reuse the first rule's index. A manual order that changes the checked valuation
+rule can reuse the first rule's index.
+
+Consecutive requests with identical rule directives can reuse the last
+successful Round compilation, including one built to check the incumbent.
+The entire directive must match, not just the first read of each relation.
+For example, `push` and `pull` can share that compilation but still count
+as two plans, with separate checks, prices and replay bindings.
+A manual order that changes the checked valuation
 rebuilds the affected branch's model and calls that policy again. It does
 not run the generator again. Supplying a second policy via
 `Statement::order_policy` is an error.
@@ -468,6 +487,36 @@ its discovery solve.
 Each export and each replay starts fresh. The planner does not use the
 recorded hash as a cache key or skip a provider's replay guard. Calling
 `Schedule::realize` or `Schedule::plan` yourself starts a separate solve.
+
+### When two plans can share the remaining search
+
+For **local, unnamed** alternatives, a provider can avoid expanding an
+inferior prefix. Give `Alternatives::select_with_shared_work` three things:
+
+- A checked observation returning `(properties, Work)`. Compose borrowing
+  queries with `Observation::then` (read the checked result) and `pair`
+  (read the same input, left first). An observation error stops planning.
+- A pure function from those properties to a nonempty family of
+  `(continuation, Work)` pairs. Equal properties must allow exactly the
+  same continuations. Include anything that affects feasibility, such as
+  available memory or required output order. Apply manual pins first.
+- A fixed price per shared build, with `None` for a missing price. Use a
+  different key for a different version, lifetime or physical build.
+
+A scan costing 6 does **not** eliminate a probe costing 1 with a build
+costing 8. The next probe might need that same build. But a probe costing
+1 eliminates a later probe costing 3 using the same build, provided their
+consumer properties agree. The comparison charges an earlier offer for
+every build it needs that the later one does not. Only a strict saving
+against the later offer's local work skips its continuations.
+
+The [executable example](../planning/schedule/tests/pruning.rs) compares
+the result with expanding all pairs. Ties keep the earlier pair; an
+unpriced first pair stays the incumbent. The comparison can take quadratic
+time in the number of prefixes, so use it for small families with expensive
+continuations. This is **not** a filter on named choices or bounded search:
+removing a path there could change replay, error reporting or cutoff. The
+stock planner does not enable it.
 
 ### Comparing physical plans after one solve
 
@@ -578,8 +627,8 @@ unknown), then the provider's ordinal preference, then the receipt. Stock
 providers prefer fewer rule or storage-owner changes from their local
 selection. This keeps the incumbent when physical prices are absent;
 it is not a conversion from scan work or GPU traffic to seconds. Use
-`PlanSearch` to supply a different complete-program price. An over-budget
-search fails rather than silently returning a partial winner.
+`PlanSearch` to supply a different complete-program price. Only explicit
+`--anytime N` permits returning a winner at cutoff.
 
 Run `python3 tools/check_ddisasm_planning.py target/debug/cq-cost` for the
 generated DDisasm analysis. It binds one empty input and declared prices,
@@ -1432,8 +1481,8 @@ compatible columns bound to the same variable in every producer rule.
 Both names remain available to select and price. Replay follows the
 requested label without enumerating its siblings' completions. The plan
 limit counts complete alternatives, **not** homomorphism attempts
-or time spent proving that a pair has no mapping. Exceeding it fails
-rather than publishing a partial minimum. Use `fold_projection` for a
+or time spent proving that a pair has no mapping. Exceeding the strict
+limit fails rather than publishing a partial minimum. Use `fold_projection` for a
 known map. Each decision refers to the original rules of that operation.
 
 ### Sharing a join across rules
@@ -1456,6 +1505,13 @@ of variables each caller uses in its head or outside the sequence. In
 DOOP the four reads starting at `VirtualDispatch_MultiHead_0` feed three
 rules. The helper needs the invocation, heap, target method and `this`
 parameter, but not the intermediate base, name or descriptor.
+
+A repeated variable used only inside the shared join still enforces
+equality there, but needs no output column. A variable used by a later
+probe must survive even if it appears in no head. The private relation
+is a set; the same [column analysis](formal/CONFORMANCE.md#sharing-work-by-key)
+on a GPU join prefix keeps a row for **each** witness. Equal columns
+alone do not permit dropping duplicates.
 
 Choose `inline`, `materialize`, or a list of occurrences per sequence.
 For example, to share only the call-graph and reachability rules:
@@ -1987,6 +2043,14 @@ from another implementation. Occurrences count non-guard positive reads
 from zero, and columns are source names, not physical positions. Two
 incomparable keys on the **same** occurrence cannot use one prefix layout.
 
+Layout selection and replay need different information. For a read of
+`Pair(a,b)`, the lookup `{b}` requires `b` first. Adding `{a,b}` rules out
+no further column order, but **still report it**: Fork rejects a final
+lookup on `{a,b}` if only `{b}` was recorded. More generally, for nested
+keys and freely permutable columns, [the proper subsets are exactly what
+layout acceptance needs](formal/CONFORMANCE.md#32-lookup-requirements-across-layout-selection).
+This does not make a full-key probe free or optional.
+
 The example stops at Round. A custom path needs its own macro for Rust
 emission. Standalone macros do not load an application's Rust registry;
 the default `compile_with` adapter understands the Plan-Prefix argument
@@ -2232,7 +2296,12 @@ No search, receipt lookup or ranking runs in the query.
 - There is one namespace of active choices, one limit (default 64), and one
   [ranking of whole plans](#named-choices-and-replay). A new view may affect
   relative costs or leave them unknown. A tie is not a speed measurement.
-- A static product exceeding the limit is rejected before compiler work.
+- `cq-compile --emit pipeline` and `--emit program` also accept `--anytime N`
+  instead of `--max-plans N`. The selection on stdout has the same cutoff
+  field. In Rust use `selection::Mode::Anytime { limit: n }`; for a custom
+  plan space `cq_schedule::policy::anytime` returns `complete` and an
+  optional `(bindings, residual)` incumbent separately.
+- In strict mode a static product exceeding the limit is rejected before compiler work.
   With a dependent graph, the domain is discovered online. Each matching
   terminal counts, even an ineligible one. Reaching one more fails without
   publishing a partial winner. Earlier errors still abort. This is not a
