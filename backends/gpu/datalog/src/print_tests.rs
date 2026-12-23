@@ -897,6 +897,11 @@ fn small_admission_reads_the_arena_that_holds_the_lease() {
                 variant 1 delta 0 { A(*x,*z) :- RecentA(x,y), E(y,z) #step; }
             }
         });
+        // A private writer that must run again takes back what its first
+        // attempt admitted: a missed intermediate store looks like few rows.
+        let relaunched = source.matches(". is_none () { __cq_cut_output = None ;").count();
+        assert_eq!(relaunched, source.matches("finish_private").count(), "{source}");
+        assert!(relaunched != 0, "{source}");
         // The seed's call comes first, then the recursive step's.
         let step = source.split("try_admit_writer (").nth(2).unwrap();
         step.split(',').nth(1).unwrap().trim().to_owned()

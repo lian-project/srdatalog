@@ -1988,11 +1988,15 @@ fn head_attempts(
                 let arena = local(if owner { "arena_owner" } else { "arena" }, relation);
                 let batch = local("result", hole);
                 let launch = local("launch", hole);
+                // The cut admitted the rows of the attempt it now rejects. A
+                // missed intermediate store reports few rows and no failure,
+                // so its counts alone do not show that they are partial.
+                let forget = small_cut.map(|_| quote!(__cq_cut_output = None;));
                 quote! {
                     // SAFETY: the arena parks only this writer's lease, and
                     // private records are consumed in launch order.
                     #batch = unsafe { #arena.finish_private(#group.private_record(&__cq_gpu_words, #slot))? };
-                    if #batch.is_none() { #batch = #launch(&mut #arena)?; }
+                    if #batch.is_none() { #forget #batch = #launch(&mut #arena)?; }
                     #group.complete(#slot);
                 }
             }
@@ -2065,7 +2069,8 @@ fn head_attempts(
         }
     } else if let Some(submit) = small_cut {
         quote! {
-            let (__cq_cut_output, __cq_gpu_words) = match #submit {
+            #[allow(unused_mut)]
+            let (mut __cq_cut_output, __cq_gpu_words) = match #submit {
                 Some((output, words)) => (Some(output), words),
                 None => (None, #group.read()?),
             };
