@@ -7,6 +7,8 @@ pub mod bitvector_closure;
 pub mod output;
 pub mod pointer_jumping;
 pub mod union_project;
+pub mod walk;
+pub mod walk_policy;
 #[cfg(feature = "single-profile")]
 pub mod single;
 

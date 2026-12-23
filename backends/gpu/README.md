@@ -107,6 +107,17 @@ whole-graph closure where legal. In a binary with closure candidates,
 and `partition` requests immediate partitioned bit-vector closure. Leave it unset to
 measure the compiled policy. Keep the expansion sharing settings identical.
 
+For linear propagation with tests at the **departing** point, the adaptive
+driver can also walk several edges from newly admitted rows before publishing
+them. It needs an existing full index starting with the edge source. It checks
+the projected guards at each hop, stops at duplicate work and publishes every
+intermediate. Ordinary delta rules still cover branches, later edges and new
+seeds. Observed rounds and explicit ordinary schedules keep their original
+execution. The hop budget adapts to frontier width and previous gains. Set
+`GPU_DATALOG_WALK=0` to compare against ordinary propagation without disabling
+other closure strategies. `GPU_DATALOG_TRACE_ROUNDS=1` reports the attempted
+budget, input rows and additional admissions under `gpu_datalog_walk`.
+
 `print_rounds(resume_passes("rule@delta", ...))` selects bounded, two-launch
 expansion for those generated rule versions (`GPU-ResumePasses`), instead
 of asking idle blocks to poll for work. The first launch saves unfinished
@@ -533,16 +544,16 @@ kernels per round).
 
 #### Full extraction (`ddisasm-full-gpu`)
 
-`applications/ddisasm-full/translate.py` mechanically translates the
-pinned 1,523-line Soufflé `ddisasm.dl` (156 ordinary clauses, 99 inputs,
-37 outputs) into one `datalog!` program; the generated
-`src/generated.rs` is checked in. Logical types are interned `u32`
+`applications/ddisasm-full/src/generated.rs` is the pinned 1,523-line
+Soufflé `ddisasm.dl` (156 ordinary clauses, 99 inputs, 37 outputs) as one
+`datalog!` program. It began as a mechanical translation and is now
+maintained by hand, rules and atom order included. Logical types are interned `u32`
 symbols, `u64` unsigned/address, `i64` number, and each `stack_var`
 record as two columns; stored columns hold PatchedWindow32 word codes (`cq-word`,
 `u32`/`i32`): low 32 bits inside the window, ranked or interned dictionary
 codes in two bands next to 2³¹. To the engine these are identity columns;
-generated Rust decodes (`words.dec_*`), matches computed keys by
-`words.lookup_*` (absent words match nothing) and stores computed values by
+the rules decode (`words.dec_*`), match computed keys by
+`words.lookup_*` (absent words match nothing) and store computed values by
 `words.intern_*` through the captured `gpu_relational_runtime::word::DeviceWords`
 handle. Byte-reading functors are joins on a host memory
 image `mem(ea,width,unsigned,signed)` (`full/mem/<dataset>/mem.facts`),

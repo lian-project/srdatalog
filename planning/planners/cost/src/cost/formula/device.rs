@@ -11,6 +11,11 @@ use cq_schedule::{policy::Alternatives, symbolic::{Expression, Search}};
 use cq_syntax::{declared_evidence::EvidenceView, symbol_name};
 use serde::Serialize;
 
+// Use the runtime's allocation-free policy without linking the CUDA backend
+// into the offline planner.
+#[path = "../../../../../../backends/gpu/datalog-runtime/src/walk_policy.rs"]
+pub mod walk_policy;
+
 /// Reproduce the unscheduled device route from independently reconstructed
 /// host storage. No recorded Fork queues or input bindings are carried over.
 #[cfg(feature = "device-replay")]
@@ -35,8 +40,9 @@ pub fn check_incumbent(original: &round::Program, serial: &round::Program) -> Re
 /// Requested execution of a steady variant. Adaptive lets the runtime
 /// replace rounds by a closure whose conditions it observes: a guarded sweep
 /// after probing with ordinary rounds, or pointer jumping straight after the
-/// seeds when key evidence makes the step functional. CycleMembers requires a
-/// separate diagonal-use proof at replay.
+/// seeds when key evidence makes the step functional. A local walk instead
+/// augments ordinary publication. CycleMembers requires a separate diagonal-use
+/// proof at replay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Recursion { Rounds, Adaptive, #[serde(rename = "sweep")] BitvectorClosure, CycleMembers }
@@ -45,6 +51,8 @@ pub enum Recursion { Rounds, Adaptive, #[serde(rename = "sweep")] BitvectorClosu
 #[derive(Clone, Serialize)]
 pub struct GpuRulePlan {
     pub recursion: Option<Recursion>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub walk: Option<Box<WalkAdvice>>,
     #[serde(rename = "factor")]
     pub factor_root: bool,
     #[serde(rename = "split")]
@@ -93,7 +101,7 @@ pub fn factor_roots(eligible: bool) -> Alternatives<bool, impl Iterator<Item = b
 /// A shape proof applies only to the unexpanded step. Replay checks the
 /// same logical proof against the actual layouts.
 #[derive(Clone, Copy)]
-pub enum Propagation { Ordinary, Linear, Guarded, Functional }
+pub enum Propagation { Ordinary, Linear, Guarded, Functional, Walk }
 
 fn propagation(planned: &round::Program, i: usize, sweep: Option<bool>) -> Option<(usize, Propagation)> {
     let candidate = cq_datalog_optimizations::sweep(planned, i)?;
@@ -116,6 +124,13 @@ pub fn propagations(planned: &round::Program, sweep: Option<bool>) -> Vec<Propag
         for i in 0..planned.context.strata.len() {
             if let Some((variant, shape)) = propagation(planned, i, sweep) {
                 shapes[variant] = shape;
+            } else if sweep.is_none() && planned.context.observer.is_none()
+                && round::cycle::recognize(planned, i).is_none() {
+                for &relation in &planned.context.strata[i].members {
+                    if let Some((variant, _)) = round::walk::eligible(planned, i, relation) {
+                        shapes[variant] = Propagation::Walk;
+                    }
+                }
             }
         }
     }
@@ -193,7 +208,7 @@ impl Expansion {
     fn driver(self, seed: bool, shape: Propagation, sweep: Option<bool>) -> Option<Recursion> {
         if seed { return None; }
         Some(match (self.scheduled(), shape, sweep) {
-            (false, Propagation::Guarded | Propagation::Functional, None) => Recursion::Adaptive,
+            (false, Propagation::Guarded | Propagation::Functional | Propagation::Walk, None) => Recursion::Adaptive,
             (false, Propagation::Guarded | Propagation::Linear, Some(true)) => Recursion::BitvectorClosure,
             _ => Recursion::Rounds,
         })
@@ -372,9 +387,10 @@ impl RuleOptions<'_> {
         })
     }
 
-    fn plan(&self, chosen: RuleCandidate, prices: RootPrices) -> GpuRulePlan {
+    fn plan(&self, chosen: RuleCandidate, prices: RootPrices, walk: Option<Box<WalkAdvice>>) -> GpuRulePlan {
         GpuRulePlan {
             recursion: chosen.recursion,
+            walk: walk.filter(|_| !chosen.expansion.scheduled()),
             factor_root: chosen.expansion.factor_root,
             split_levels: chosen.expansion.split_levels,
             expansion_pool: chosen.expansion.pool,
@@ -471,6 +487,7 @@ impl GpuPlan {
     // claims. Global bit-vector closure covers every eligible step; adaptive is opt-in.
     pub(super) fn check_recursion(&self, planned: &round::Program) -> Result<()> {
         let sweep = self.sweep.then_some(true);
+        let shapes = propagations(planned, sweep);
         for (i, stratum) in planned.context.strata.iter().enumerate() {
             for step in &stratum.steps {
                 let v = step.variant;
@@ -478,12 +495,7 @@ impl GpuPlan {
                 let valid = match rule.recursion {
                     Some(Recursion::CycleMembers) => cycle_writers(planned, i, &self.scheduling) == Some((v, true)),
                     Some(Recursion::Rounds) if !self.sweep || rule.expansion().scheduled() => true,
-                    _ => {
-                        let shape = propagation(planned, i, sweep)
-                            .filter(|&(variant, _)| variant == v)
-                            .map_or(Propagation::Ordinary, |(_, shape)| shape);
-                        rule.recursion == rule.expansion().driver(false, shape, sweep)
-                    }
+                    _ => rule.recursion == rule.expansion().driver(false, shapes[v], sweep),
                 };
                 if !valid {
                     return Err(error(format!("recursive driver cannot implement variant {v}")));
@@ -540,10 +552,15 @@ impl<'s> PartialPlan<'s> {
         self.fixed.sweep = sweep == Some(true);
         let shapes = propagations(env.planned, sweep);
         for h in &env.report.holes {
-            let Origin::Rule { variant, seed, .. } = h.origin else { continue };
+            let Origin::Rule { variant, seed, head_relation, .. } = h.origin else { continue };
             let name = site(DeviceChoice::Rule(variant));
             let (first, other) = realizations(env, h, variant, seed, name.is_some())?;
-            let shape = shapes[variant];
+            let mut shape = shapes[variant];
+            let walk = matches!(shape, Propagation::Walk).then(|| {
+                let advice = walk_advice(env, head_relation);
+                if !advice.probe { shape = Propagation::Ordinary; }
+                Box::new(advice)
+            });
             self.fixed.order.push(variant);
             let candidates = first.offered(env, other.as_ref(), shape)?;
             if let Some(name) = name {
@@ -552,14 +569,14 @@ impl<'s> PartialPlan<'s> {
                     let root = other.as_ref().filter(|r| r.factor == chosen.expansion.factor_root).unwrap_or(&first);
                     let prices = root.checked_prices(h, shape, &chosen)?;
                     prices.quote(variant, &chosen)?;
-                    Ok(Decision::Rule(variant, root.plan(chosen, prices)))
+                    Ok(Decision::Rule(variant, root.plan(chosen, prices, walk.clone())))
                 }));
             } else {
                 let chosen = candidates.try_select(|candidate| {
                     first.checked_prices(h, shape, candidate)?.quote(variant, candidate)
                 })?;
                 let prices = if chosen.cost.is_some() { first.prices } else { RootPrices::default() };
-                self.fixed.scheduling.insert(variant, first.plan(chosen.value, prices));
+                self.fixed.scheduling.insert(variant, first.plan(chosen.value, prices, walk));
             }
         }
         Ok(())
@@ -743,6 +760,111 @@ impl MaintenancePrices<'_> {
     }
 }
 
+// Round series belong to a particular program *and* configuration. In
+// particular a rewritten program with the same relation names is not a match.
+fn measured_history<'a>(
+    env: &'a PlanningContext<'_, '_>, relation: &str,
+) -> Option<&'a RoundObservations> {
+    let id = &env.input.identity;
+    env.proposals.statistics().observations.rounds.iter().find(|r| {
+        r.relation == relation
+            && r.complete
+            && r.run.completed
+            && r.run.program_hash == id.program_hash
+            && r.run.configuration_hash == id.configuration_hash
+            && r.run.admission == Admission::InsertOnlySet
+            && r.entries.iter().all(|e| e.delta_rows.claim == Claim::Equal && e.delta_rows.value.is_some())
+    })
+}
+
+/// Permission to probe, not a promise that a path exists or a change to
+/// normal rule evaluation. Only the live engine sees fan-out and admission.
+#[derive(Clone, Serialize)]
+pub struct WalkAdvice {
+    pub probe: bool,
+    pub reason: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window: Option<WalkWindow>,
+}
+
+/// Potential work saved in one sustained window, not a whole-run price.
+#[derive(Clone, Serialize)]
+pub struct WalkWindow {
+    pub after_round: usize,
+    pub possible_hops: usize,
+    pub scratch_rows: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved_work: Option<f64>,
+}
+
+// Replay the measured stream once. Each trial can cover at most its
+// original budget of subsequent narrow publications. Compare the potential
+// one-phase-per-hop saving to two additional phases (walk and admission)
+// and the full scratch reservation, even when the narrow tail ends early.
+// Without declared rates compare only the length of the opportunity.
+fn walk_window(
+    frontiers: impl Iterator<Item = usize>, rates: Option<(f64, f64)>,
+) -> Option<WalkWindow> {
+    let mut policy = walk_policy::Policy::default();
+    let mut trial = None;
+    let mut best = None;
+    let mut best_gain = f64::NEG_INFINITY;
+    for (i, fresh) in frontiers.enumerate() {
+        let round = i + 1;
+        let budget = policy.frontier(round, fresh);
+        if budget == 0 {
+            trial = None;
+            continue;
+        }
+        if let Some((after_round, limit, scratch_rows)) = trial {
+            let possible_hops = round - after_round;
+            if possible_hops >= walk_policy::MIN_HOPS {
+                let saved_work = rates.map(|(phase, row)| {
+                    (possible_hops - 2) as f64 * phase - scratch_rows as f64 * row
+                });
+                let gain = saved_work.unwrap_or(possible_hops as f64);
+                if gain > best_gain {
+                    best_gain = gain;
+                    best = Some(WalkWindow { after_round, possible_hops, scratch_rows, saved_work });
+                }
+            }
+            if possible_hops < limit { continue; }
+        }
+        trial = Some((round, budget, fresh * (1 + budget)));
+    }
+    best
+}
+
+fn walk_advice(env: &PlanningContext<'_, '_>, head: usize) -> WalkAdvice {
+    let name = symbol_name(&env.planned.context.relations[head].declaration.name);
+    let source = &env.recorded.storage.seminaive.strata.source;
+    let binding = source.declared_evidence.as_ref().and_then(|e| e.bindings.iter()
+        .find(|b| b.view == EvidenceView::Full && symbol_name(&b.relation) == name));
+    let relation = binding.map_or(name.as_str(), |b| b.source.as_str());
+    let Some(history) = measured_history(env, relation) else {
+        return WalkAdvice {
+            probe: true, reason: "no matching measured frontier; probe live deltas",
+            run_id: None, window: None,
+        };
+    };
+    let rates = env.report.target_constants.partition.as_ref().and_then(|p| {
+        Some((value(&p.phase)?, value(&p.frontier_row)?))
+    });
+    let window = walk_window(history.entries.iter().map(|e| {
+        usize::try_from(e.delta_rows.value.unwrap()).unwrap_or(usize::MAX)
+    }), rates);
+    let (probe, reason) = match &window {
+        None => (false, "no sustained narrow frontier"),
+        Some(w) if w.saved_work.is_some_and(|work| work <= 0.0) =>
+            (false, "potential phase savings do not cover walk and admission"),
+        Some(w) if w.saved_work.is_none() => (true, "sustained narrow frontier; no declared phase price"),
+        Some(_) => (true, "potential phase savings cover walk and admission"),
+    };
+    WalkAdvice { probe, reason, run_id: Some(history.run.run_id.clone()), window }
+}
+
 /// Use only complete, matching history, or exact paired estimates for a
 /// recorded stock ratio. No evidence means no authority to switch ratios.
 pub fn maintenance_prices<'a>(
@@ -757,18 +879,7 @@ pub fn maintenance_prices<'a>(
         .iter()
         .find(|b| b.view == EvidenceView::Full && symbol_name(&b.relation) == name);
     let relation = mapped.map_or(name, |b| b.source.as_str());
-    let id = &env.input.identity;
-    let measured = stats.observations.rounds.iter().find(|r| {
-        r.relation == relation
-            && r.complete
-            && r.run.completed
-            && r.run.program_hash == id.program_hash
-            && r.run.configuration_hash == id.configuration_hash
-            && r.run.admission == Admission::InsertOnlySet
-            && r.entries
-                .iter()
-                .all(|e| e.delta_rows.claim == Claim::Equal && e.delta_rows.value.is_some())
-    });
+    let measured = measured_history(env, relation);
     let target = &env.report.target_constants;
     let build = value(&target.build_per_row_h)?;
     let merge = value(&target.merge_per_row_m)?;
@@ -876,6 +987,17 @@ impl<'s> PartialPlan<'s> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_sustained_measured_tail_can_amortize_a_walk() {
+        let rates = Some((100.0, 1.0));
+        let narrow = walk_window([2; 12].into_iter(), rates).unwrap();
+        assert!(narrow.saved_work.unwrap() > 0.0);
+        assert!(walk_window([4; 6].into_iter(), rates).is_none());
+        assert!(walk_window([2, 2, 2, 2, 0, 2, 2, 2, 2].into_iter(), rates).is_none());
+        assert!(walk_window([512; 12].into_iter(), rates).unwrap().saved_work.unwrap() < 0.0);
+        assert!(walk_window([2; 12].into_iter(), None).unwrap().saved_work.is_none());
+    }
+
     #[test]
     fn unbounded_ratio_offers_do_not_expand_a_predicted_history() {
         let rounds = u64::MAX;
