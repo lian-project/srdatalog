@@ -10,6 +10,7 @@ use syn::{
     parse::{Parse, ParseStream},
 };
 
+mod demand;
 mod synthesis;
 use synthesis::{Clause, Equations};
 pub use synthesis::{Representation, Representations};
@@ -19,9 +20,10 @@ mod tests;
 
 /// Each block lists independent clauses, except `query`, whose arms form
 /// one union. Relation names in bodies refer to the original program.
+/// Omit `stored` to derive projections. An explicit empty block proposes none.
 pub struct Request {
     limit: usize,
-    stored: Vec<Query>,
+    stored: Option<Vec<Query>>,
     incoming: Vec<Query>,
     temporary: Vec<Query>,
     query: Vec<Query>,
@@ -42,7 +44,11 @@ impl Parse for Request {
             }
             Ok(clauses)
         };
-        let stored = block("stored")?;
+        let stored = if input.fork().parse::<Ident>()? == "incoming" {
+            None
+        } else {
+            Some(block("stored")?)
+        };
         let incoming = block("incoming")?;
         let temporary = block("temporary")?;
         let query = block("query")?;
@@ -128,9 +134,14 @@ impl Request {
             Ok(p)
         };
         let views = |qs: &[Query]| qs.iter().enumerate().map(view).collect::<Result<Vec<_>>>();
+        let query = views(&self.query)?;
+        let stored = match &self.stored {
+            Some(clauses) => views(clauses)?,
+            None => demand::projections(source, &rules, &query),
+        };
         Ok(Problem {
             rules,
-            stored: views(&self.stored)?,
+            stored,
             incoming: views(&self.incoming)?,
             temporary: extra
                 .iter()
@@ -138,7 +149,7 @@ impl Request {
                 .enumerate()
                 .map(view)
                 .collect::<Result<_>>()?,
-            query: views(&self.query)?,
+            query,
         })
     }
 }

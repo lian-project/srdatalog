@@ -156,6 +156,52 @@ Section Sharing.
   Qed.
 End Sharing.
 
+(* A checked projection forgets a wrapper. On every successfully exported
+   view the actual replayer must produce another admitted representative
+   of that same view. It need not reproduce the wrapper byte for byte. *)
+Section Reconstruction.
+  Context {X V Y E : Type} (project : X -> V + E) (rebuild : V -> X)
+          (read : X -> Y + E).
+  Definition admitted x := exists v, project x = inl v.
+  Hypothesis section : forall x v, project x = inl v -> project (rebuild v) = inl v.
+
+  Theorem reconstruction :
+    determines admitted project eq read eq <->
+    forall x v, project x = inl v -> read x = read (rebuild v).
+  Proof.
+    split.
+    - intros D x v P. pose proof (section x v P) as B.
+      apply D; [now exists v|now exists v|congruence].
+    - intros H x y [v P] _ S. rewrite (H x v P). symmetry.
+      apply H. congruence.
+  Qed.
+
+  (* An invalid wrapper is an error, not a missing or more expensive
+     alternative. Only a successful projection permits the consumer to run. *)
+  Theorem projection_replay {A : Type} (produce : A -> X + E) a :
+    determines admitted project eq read eq ->
+    obs_then (obs_then produce project) (fun v => read (rebuild v)) a =
+    obs_then produce (fun x => match project x with
+      | inl _ => read x | inr e => inr e end) a.
+  Proof.
+    intro D. unfold obs_then. destruct (produce a) as [x|e]; [|reflexivity].
+    cbn. destruct (project x) as [v|e] eqn:P; [|reflexivity].
+    symmetry. exact (proj1 reconstruction D x v P).
+  Qed.
+End Reconstruction.
+
+(* Two independently legal threshold choices for the very same Round.
+   A reader observing the threshold cannot replay both from Round alone. *)
+Example validity_insufficient :
+  let project := fun p : unit * bool => @inl unit unit (fst p) in
+  let read := fun p : unit * bool => @inl bool unit (snd p) in
+  ~ determines (admitted project) project eq read eq.
+Proof.
+  cbv zeta. intro D.
+  specialize (D (tt,true) (tt,false) (ex_intro _ tt eq_refl) (ex_intro _ tt eq_refl) eq_refl).
+  discriminate.
+Qed.
+
 (* A constant view suffices when either stage can report the same error.
    A second consumer exposing success makes that reuse unsound. *)
 Example strict_refinement :
@@ -182,4 +228,7 @@ Print Assumptions then_sufficient.
 Print Assumptions then_implements.
 Print Assumptions joint_equivalence.
 Print Assumptions shared_rewriting_iff.
+Print Assumptions reconstruction.
+Print Assumptions projection_replay.
+Print Assumptions validity_insufficient.
 Print Assumptions strict_refinement.

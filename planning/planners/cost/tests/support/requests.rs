@@ -3,7 +3,7 @@
 use super::{Fixture, evidence, program};
 use cq_cost::{
     cost::formula::{
-        CodegenPlan, PhysicalPlan, PlanningContext, native,
+        CodegenPlan, PlanningContext, native,
         schedule::{Domain, Library, Program, Request, Requests, Statement},
     },
     selection::{Mode, Pins, Planner, candidates},
@@ -12,19 +12,7 @@ use cq_cost_model::record::{ExportError, PlannerInput, Result, Target};
 use quote::ToTokens;
 use std::{collections::BTreeSet, fmt::Write};
 
-const GUIDE: &str = include_str!("../../../../../doc/pipeline.md");
-pub(super) fn example(heading: &str) -> &'static str {
-    GUIDE
-        .split_once(heading)
-        .unwrap()
-        .1
-        .split_once("```text\n")
-        .unwrap()
-        .1
-        .split_once("\n```")
-        .unwrap()
-        .0
-}
+use super::{advice::{GUIDE, example}, width::{Width, size, vectorize}};
 
 #[test]
 fn schedule_guide_lists_the_linked_vocabulary() {
@@ -105,27 +93,7 @@ fn stock_names_have_no_privileged_meaning() {
 
 #[test]
 fn application_rule_property_is_checked_printed_and_replayed() {
-    use cq_cost::cost::formula::{PlanConstraints, schedule::RuleProperty};
-    use cq_cost_model::record::Origin;
-    struct Width;
-    impl RuleProperty for Width {
-        type Value = usize;
-        type Plan = CodegenPlan;
-        const NAME: &'static str = "width";
-        fn validate(target: Target, _: &Origin, n: &usize) -> Result<()> {
-            if target == Target::Cpu && matches!(n, 8 | 32) { Ok(()) }
-            else { Err(ExportError("unsupported batch".into())) }
-        }
-        fn output(plan: &CodegenPlan) -> Option<&Self::Plan> { Some(plan) }
-        fn selected(plan: &Self::Plan, variant: usize) -> Option<usize> {
-            let queue = plan.routes.get(&variant).or(plan.program.cq.as_ref())?;
-            let call = queue.stage.as_ref()?;
-            let syn::Expr::Call(expr) = syn::parse2(call.arguments.clone()).ok()? else { return None };
-            let n = syn::parse2::<syn::LitInt>(expr.args.first()?.to_token_stream()).ok()?.base10_parse().ok()?;
-            (call.to_token_stream().to_string() == vectorize(n).to_token_stream().to_string()).then_some(n)
-        }
-        fn reported(plan: &PhysicalPlan, _: usize) -> Result<Option<usize>> { Ok(Some(size(plan))) }
-    }
+    use cq_cost::cost::formula::PlanConstraints;
     let files = Fixture::new();
     let facts = evidence(&files);
     let input = program(&facts);
@@ -166,11 +134,6 @@ impl Domain for Batch {
     });
 }
 
-fn vectorize(n: usize) -> cq_stage::Invocation {
-    let size = syn::Index::from(n);
-    syn::parse_quote!(::mini_linq::passes::vectorize(batch(#size)))
-}
-
 impl Request for Batch {
     type Output = CodegenPlan;
     fn validate(&self, input: &PlannerInput) -> Result<()> {
@@ -181,12 +144,13 @@ impl Request for Batch {
     }
     fn check(&self, output: &CodegenPlan) -> Result<()> {
         let expected = vectorize(self.0).to_token_stream().to_string();
-        for queue in output.program.cq.iter().chain(output.routes.values()) {
+        let assembly = &output.assembly;
+        for queue in assembly.program.cq.iter().chain(assembly.routes.values()) {
             if queue.stage.to_token_stream().to_string() != expected {
                 return Err(ExportError("lost batch size".into()));
             }
         }
-        if output.program.cq.is_none() {
+        if assembly.program.cq.is_none() {
             return Err(ExportError("missing default route".into()));
         }
         Ok(())
@@ -214,7 +178,8 @@ fn package() -> Result<Library> {
 }
 
 fn set_batch(plan: &mut CodegenPlan, n: usize) {
-    for queue in plan.program.cq.iter_mut().chain(plan.routes.values_mut()) {
+    let assembly = &mut plan.assembly;
+    for queue in std::rc::Rc::make_mut(&mut assembly.program).cq.iter_mut().chain(assembly.routes.values_mut()) {
         queue.stage = Some(vectorize(n));
     }
 }
@@ -226,18 +191,6 @@ fn compile(env: &PlanningContext<'_, '_>) -> Result<CodegenPlan> {
         .0;
     set_batch(&mut output, n);
     Ok(output)
-}
-fn size(plan: &PhysicalPlan) -> usize {
-    let cfg: cq_datalog_configuration::DatalogConfiguration =
-        syn::parse_str(&plan.pipeline).unwrap();
-    let call = cfg.cq.unwrap().stage.unwrap();
-    let syn::Expr::Call(expr) = syn::parse2(call.arguments).unwrap() else {
-        panic!("expected batch(n)")
-    };
-    syn::parse2::<syn::LitInt>(expr.args[0].to_token_stream())
-        .unwrap()
-        .base10_parse()
-        .unwrap()
 }
 
 #[test]
@@ -394,9 +347,9 @@ fn solved_join_refinements_compete_and_replay_with_their_parent() {
     let limited = run("", None, Mode::Search { limit: 3 }).err().unwrap();
     assert!(limited.to_string().contains("more than 3 plans"));
     let (kept, _) = run("", Some("lab::order=keep"), Mode::Search { limit: 2 }).unwrap();
-    assert_eq!(kept.tuning.join_orders[&0], [1, 0]);
+    assert_eq!(kept.tuning.constraints.join_orders[&0], [1, 0]);
     let (winner, receipt) = run("", None, Mode::Search { limit: 4 }).unwrap();
-    assert_eq!(winner.tuning.join_orders[&0], [0, 1]);
+    assert_eq!(winner.tuning.constraints.join_orders[&0], [0, 1]);
     assert_eq!(size(&winner), 8);
     let (exact, receipt) = run("", None, Mode::Replay(receipt)).unwrap();
     assert_eq!(exact.pipeline, winner.pipeline);

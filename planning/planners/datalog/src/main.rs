@@ -6,7 +6,7 @@ use cq_cost::{
 };
 use cq_cost_model::record::Target;
 use cq_datalog_schedules::{host, relational::Realization};
-use cq_lang_datalog_round::{Program, seminaive::source};
+use cq_lang_datalog_round::seminaive::source;
 use cq_stage::Language;
 use proc_macro2::TokenStream;
 use quote::ToTokens;
@@ -110,18 +110,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let source = fs::read_to_string(file)?;
             let tokens: TokenStream = source.parse()?;
             let target = target.unwrap_or(Target::Cpu);
-            let input = || Ok(tokens.clone());
-            let rounds = match target {
-                Target::CpuPar => lib
-                    .search::<_, cq_datalog_partition::ShardedProgram, _>((), &graph, input)?
-                    .then(|tasks| {
-                        // The record contains Round, not the enclosing certificate.
-                        // Never forget a non-reconstructible wrapper on projection.
-                        cq_cost::cost::formula::check_certificate(&tasks)?;
-                        Ok(tasks.round)
-                    }),
-                Target::Cpu | Target::Gpu => lib.search::<_, Program, _>((), &graph, input)?,
-            };
+            let rounds = host::search_rounds(&lib, &graph, || Ok(tokens.clone()), target)?;
             if let Some(hash) = hash {
                 let config = consumed_configuration("datalog", hash, target);
                 let query = planning.then(|| syn::parse_str::<source::Program>(&source)).transpose()?;

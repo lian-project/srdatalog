@@ -1,9 +1,41 @@
 use super::*;
+use std::collections::BTreeMap;
+
+// OccurrenceTransport: the nth surviving positive read has the nth recorded
+// source identity. Its clause number belongs to this particular CQ body.
+fn reads(cq: &CqProgram) -> impl Iterator<Item = (usize, &Ident)> {
+    cq.query.body.iter().enumerate().filter_map(|(i, item)| {
+        if let BodyItem::Positive { atom } = item {
+            Some((i, &atom.relation))
+        } else {
+            None
+        }
+    })
+}
+
+fn selector((index, relation): (usize, &Ident), columns: Option<&[Ident]>) -> TokenStream {
+    let index = syn::Index::from(index);
+    let columns = columns.map(|columns| quote!((#(#columns),*)));
+    quote!(#relation @ #index #columns)
+}
+
+fn by_source<'a>(
+    cq: &'a CqProgram,
+    order: &[usize],
+) -> syn::Result<BTreeMap<usize, (usize, &'a Ident)>> {
+    let mut atoms = reads(cq);
+    let mapped: BTreeMap<_, _> = order.iter().copied().zip(&mut atoms).collect();
+    ensure(
+        mapped.len() == order.len() && atoms.next().is_none(),
+        cq,
+        "advice requires one source identity per positive occurrence",
+    )?;
+    Ok(mapped)
+}
 
 impl Hole {
     /// Formal rule DL-StepAdvice: mechanically serialize recorded occurrence facts.
-    /// Serialize recorded occurrence advice into a fresh invocation queue.
-    /// Normalization is a deterministic identity translation, not a planner.
+    /// Plan-Prefix consumes hole syntax; Physical consumes normalized VO paths.
     pub fn invocation_pipeline(&self) -> syn::Result<cq_stage::Pipeline> {
         let mut pipeline = self.pipeline.clone();
         let Some(planning) = &self.planning else {
@@ -27,64 +59,46 @@ impl Hole {
         )?;
         let mut arguments = raw.clone();
         if planning.authored {
-            let normal = cq::normal::normalize(&self.cq)?;
-            let atoms: Vec<_> = normal
-                .query
-                .body
-                .iter()
-                .enumerate()
-                .filter_map(|(index, item)| {
-                    if let BodyItem::Positive { atom } = item {
-                        Some((index, &atom.relation))
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            ensure(
-                atoms.len() == planning.order.len(),
-                self,
-                "normalization must preserve recorded positive occurrences",
-            )?;
-            let mapped: std::collections::BTreeMap<_, _> = planning
-                .order
-                .iter()
-                .copied()
-                .zip(atoms.iter().copied())
-                .collect();
-            let selector =
-                |occurrence: usize, columns: Option<&Vec<Ident>>| -> syn::Result<TokenStream> {
-                    let &(index, relation) = mapped.get(&occurrence).ok_or_else(|| {
-                        syn::Error::new_spanned(self, "advice names no positive occurrence")
-                    })?;
-                    let index = syn::Index::from(index);
-                    let columns = columns.map(|columns| quote!((#(#columns),*)));
-                    Ok(quote!(#relation @ #index #columns))
-                };
+            // MiniLinq's normalized_advice translates these positions once.
+            // A whole-read permutation is already applied to the hole body.
+            let missing = || syn::Error::new_spanned(self, "advice names no positive occurrence");
             let order = if planning.steps.is_empty() {
-                planning
-                    .order
-                    .iter()
-                    .map(|&occurrence| selector(occurrence, None))
-                    .collect::<syn::Result<Vec<_>>>()?
+                let order: Vec<_> = reads(&self.cq).map(|read| selector(read, None)).collect();
+                ensure(
+                    order.len() == planning.order.len(),
+                    self,
+                    "advice must cover the hole's positive occurrences",
+                )?;
+                order
             } else {
+                let mapped = by_source(&self.cq, &planning.order)?;
                 planning
                     .steps
                     .iter()
-                    .map(|step| selector(step.occurrence, step.columns.as_ref()))
+                    .map(|step| {
+                        let read = *mapped.get(&step.occurrence).ok_or_else(missing)?;
+                        Ok(selector(read, step.columns.as_deref()))
+                    })
                     .collect::<syn::Result<Vec<_>>>()?
             };
             let no_reduce = (!planning.steps.is_empty() || !planning.min_driven.is_empty())
                 .then(|| quote!(no_reduce,));
             arguments.extend(quote!(#no_reduce order(#(#order),*)));
             if !planning.min_driven.is_empty() {
+                // The post-lowering wrapper bypasses Plan-Prefix. first_reads
+                // is keyed by normalized VO clause, not by hole clause.
+                let normal = cq::normal::normalize(&self.cq)?;
+                let mapped = by_source(&normal, &planning.order)?;
                 let sites = planning
                     .min_driven
                     .iter()
                     .map(|site| {
                         let atoms = site
                             .iter()
-                            .map(|&occurrence| selector(occurrence, None))
+                            .map(|occurrence| {
+                                let read = *mapped.get(occurrence).ok_or_else(missing)?;
+                                Ok(selector(read, None))
+                            })
                             .collect::<syn::Result<Vec<_>>>()?;
                         Ok(quote!(min_driven(#(#atoms),*)))
                     })

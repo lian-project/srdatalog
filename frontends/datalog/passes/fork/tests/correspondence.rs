@@ -1103,7 +1103,7 @@ fn authored_variant_orders_become_explicit_plan_advice_on_their_holes() {
         without_ordering(plan.arguments.clone()).to_string().replace(' ', "")
     };
     // The hole body already follows the authored order (Super is the scan),
-    // so the advice names the hole's inputs by normalized clause position.
+    // so the advice names the hole's inputs by pre-normalization clause position.
     let helper = fork
         .context
         .strata
@@ -1228,6 +1228,81 @@ fn step_advice_remaps_delta_occurrences_and_uses_cq_checkers() {
     let mut invalid = seminaive.clone();
     invalid.variants[1].steps[0].occurrence = 99;
     assert!(cq_datalog_seminaive::check(&strata, &invalid).is_err());
+}
+
+#[test]
+fn inserted_constraints_shift_physical_sites_but_not_planner_inputs() {
+    use cq_datalog_seminaive::{DriverPolicy, RulePlan};
+    use syn::parse::Parser;
+    let source = syn::parse_quote! {
+        struct Intersection;
+        relation Seed(a:i32,b:i32) = (seed);
+        relation R(a:i32,x:i32) = (r);
+        relation Out(x:i32);
+        output Out;
+        Join: Out(*x) :- Seed(a,a), R(a,x), R(a,x);
+    };
+    let strata = cq_datalog_stratify::compile(&source).unwrap();
+    let advice = RulePlan {
+        rule: syn::parse_quote!(Join),
+        delta: None,
+        order: vec![
+            syn::parse_quote!(Seed),
+            syn::parse_quote!(R@2(a)),
+            syn::parse_quote!(R@1),
+            syn::parse_quote!(R@2),
+        ],
+        min_driven: vec![vec![syn::parse_quote!(R@2), syn::parse_quote!(R@1)]],
+        difference: None,
+    };
+    let inc = cq_datalog_seminaive::compile_with_advice(
+        &strata, DriverPolicy::WrittenOrder, &[advice],
+    ).unwrap();
+    let fork = compile(&schedule(&inc).unwrap()).unwrap();
+    let hole = &fork.holes[0];
+    let pipeline = hole.invocation_pipeline().unwrap();
+    let options: cq_planning::PlanOptions =
+        syn::parse2(pipeline.passes[hole.plan.unwrap()].arguments.clone()).unwrap();
+    let order = options.order.as_ref().unwrap();
+    let positions: Vec<_> = order.iter().map(|s| s.resolve(&hole.cq).unwrap()).collect();
+    assert_eq!(positions, [0, 2, 1, 2]);
+    let (normal, vo) = cq_planning::prefix_valuation(&hole.cq, &options).unwrap();
+    let reads = cq_planning::first_reads(&normal, &vo);
+    let physical = (|input: syn::parse::ParseStream<'_>| {
+        let _: cq_stage::Invocation = input.parse()?;
+        input.parse::<syn::Token![;]>()?;
+        let _: syn::Ident = input.parse()?;
+        let site;
+        syn::parenthesized!(site in input);
+        site.parse_terminated(<cq_order::OrderAtom as syn::parse::Parse>::parse, syn::Token![,])
+    }).parse2(pipeline.passes[hole.lower + 1].arguments.clone()).unwrap();
+    let sites: Vec<_> = physical.iter().map(|s| {
+        let i = s.resolve(&normal).unwrap();
+        assert!(reads.contains_key(&format!("{}@{i}", s.relation)));
+        i
+    }).collect();
+    assert_eq!(sites, [3, 2]);
+    if let Some(path) = std::env::var_os("CQ_ROCQ_OCCURRENCES") {
+        let clauses = |cq: &cq_lang_cq::Program| {
+            cq.query.body.iter().enumerate().filter_map(|(i, item)| {
+                matches!(item, BodyItem::Positive { .. }).then_some(i)
+            }).collect::<Vec<_>>()
+        };
+        let planning = hole.planning.as_ref().unwrap();
+        let requests: Vec<_> = planning.steps.iter().map(|s| s.occurrence).collect();
+        let list = |xs: &[usize]| format!("{xs:?}").replace(',', ";");
+        std::fs::write(path, format!(
+            "From Stdlib Require Import List. Import ListNotations.\n\
+             From Calculus Require Import OccurrenceTransport.\n\
+             Definition keys := {}. Definition hole := {}. Definition normal := {}.\n\
+             Example inputs : translate keys hole {} = map (@Some nat) {}.\n\
+             Proof. vm_compute. reflexivity. Qed.\n\
+             Example sites : translate keys normal {} = map (@Some nat) {}.\n\
+             Proof. vm_compute. reflexivity. Qed.\n",
+            list(&planning.order), list(&clauses(&hole.cq)), list(&clauses(&normal)),
+            list(&requests), list(&positions), list(&planning.min_driven[0]), list(&sites),
+        )).unwrap();
+    }
 }
 
 #[test]

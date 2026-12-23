@@ -1,6 +1,8 @@
 //! A composition root, not a dependency of either the optimizer or the runtime.
 #![forbid(unsafe_code)]
 use cq_cost_model::record::{ExportError, Result};
+use cq_lang_datalog_round::Program;
+use cq_schedule::symbolic::Search;
 
 /// Compiler graphs carry the export diagnostic type, not planner decisions.
 /// Selection joins graph results to constraints only after checked export.
@@ -24,6 +26,22 @@ pub mod host;
 pub mod relational;
 pub mod views;
 pub mod waves;
+
+/// Link the graph at `Output`, then project each reached result to Round.
+/// The projection must check any evidence that would be lost on erasure.
+/// It may borrow application facts, but must be deterministic for replay.
+/// Round and target-specific checks still belong to the consuming exporter.
+///
+/// Linking checks every arm's type. Projection failures remain evaluation
+/// errors in the same search, before any downstream export or ranking.
+pub fn search_rounds<'a, Input: 'static, Output: 'static>(
+    library: &Library,
+    graph: &str,
+    input: impl Fn() -> Result<Input> + 'a,
+    project: impl Fn(Output) -> Result<Program> + 'a,
+) -> Result<Search<'a, Program, ExportError>> {
+    Ok(library.search((), graph, input)?.then(project))
+}
 
 pub fn library() -> Result<Library> {
     with_compiler(host::compiler()?)

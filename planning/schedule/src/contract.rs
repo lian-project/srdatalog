@@ -135,6 +135,14 @@ impl<A, B, S, E> Observation<A, B, S, E> {
     pub fn run(&self, goal: &S, input: &A) -> Result<B, E> {
         (self.0)(goal, input)
     }
+
+    /// Bind the context, not the artifact. A Boolean observation can be
+    /// used as an eligibility predicate and an ordered one as a price in
+    /// [`crate::policy::plan`]. Keep them separate: replay still checks
+    /// eligibility, but never evaluates or validates the price.
+    pub fn for_goal<'a>(&'a self, goal: &'a S) -> impl Fn(&A) -> Result<B, E> + 'a {
+        move |input| self.run(goal, input)
+    }
 }
 
 impl<A: 'static, B: 'static, S: 'static, E: 'static> Observation<A, B, S, E> {
@@ -154,6 +162,36 @@ impl<A: 'static, B: 'static, S: 'static, E: 'static> Observation<A, B, S, E> {
             let left = self.run(goal, input)?;
             Ok((left, right.run(goal, input)?))
         }))
+    }
+}
+
+impl<A: 'static, B: 'static, S: Copy + 'static, E: std::fmt::Display + 'static>
+    Observation<A, B, S, E>
+{
+    /// Generate dependent alternatives from a checked view. Only that view
+    /// and the goal determine the domain; retain the owner once for lowering
+    /// and checking each reached implementation. Neither the owner, the view
+    /// nor a proposal has to be cloneable.
+    ///
+    /// As with [`Optimization::checked`], discovery must be deterministic
+    /// and each successful check must establish preservation. Return the
+    /// search unranked: pins, budgets and prices belong to the whole plan.
+    pub fn alternatives<I: 'static, O: 'static, W>(
+        self,
+        offer: impl Fn(&S, &B) -> Search<'static, I, E> + 'static,
+        lower: impl Fn(&S, &A, &B, I) -> Result<(O, W), E> + 'static,
+        validate: impl Fn(&S, &A, &B, &W, &O) -> Result<(), E> + 'static,
+    ) -> Optimization<A, O, S, E> {
+        Optimization::staged(
+            move |goal, input| {
+                let view = self.run(goal, &input)?;
+                Ok((offer(goal, &view), (input, view)))
+            },
+            move |goal, (input, view), choice| lower(goal, input, view, choice),
+            move |goal, (input, view), witness, output| {
+                validate(goal, input, view, witness, output)
+            },
+        )
     }
 }
 

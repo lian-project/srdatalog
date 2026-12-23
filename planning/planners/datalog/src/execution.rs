@@ -93,6 +93,34 @@ mod tests {
     }
 
     #[test]
+    fn stock_projection_rejects_a_valid_but_unrecordable_partition() {
+        use cq_cost_model::record::Target;
+        use cq_schedule::symbolic::{Bindings, Error};
+
+        let graph = "fn(x) {
+            shards <- shard_storage[layouts(sharded)](x);
+            rounds <- fork(shards);
+            tasks <- partition[threshold = 17, grain = 5](rounds);
+            return tasks;
+        }";
+        let lib = compiler();
+        let search = |target| crate::host::search_rounds(&lib, graph, || Ok(paths()), target);
+        // A different graph can return the right Rust type with bad evidence.
+        // Even a wrapper with the stock settings must prove coverage.
+        let mut tasks = lib.compile_graph::<storage::Program, ShardedProgram, _>(
+            (), &graph.replace("threshold = 17, grain = 5", "threshold = 64"),
+        ).unwrap()(paths()).unwrap();
+        tasks.certificate.publication.clear();
+        let error = crate::host::project_sharded(tasks).unwrap_err();
+        assert!(error.to_string().contains("missing publication barrier"), "{error}");
+        assert!(search(Target::Cpu).is_err());
+        assert!(matches!(
+            search(Target::CpuPar).unwrap().replay(&Bindings::new()),
+            Err(Error::Evaluation(e)) if e.to_string().contains("cannot retain this partition certificate")
+        ));
+    }
+
+    #[test]
     fn device_replay_binds_the_recorded_queue_without_launching_it() {
         let mut pipeline = cq_datalog_fork::default_pipeline();
         let binding = pipeline.passes.len() - 1;

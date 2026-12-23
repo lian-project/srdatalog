@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use cq_cost_model::variables;
-use cq_cost::export;
+use cq_cost::{export, cost::formula::{native::StockConstraints, schedule::{Requests, Schedule}}};
 use cq_cost_model::record::{self, Configuration, Origin, PlannerInput, Target};
 use cq_evidence::{self as ev, Claim, DatasetEvidence, Fact, Provenance, Rational, RelationSemantics, ScalarDomain, Source, TargetEvidence, Unit};
 use cq_load::{stats::{ColumnSpec, DistinctMode, RelationSpec}, stats_manifest::{DatasetRequest, RelationInput, REQUEST_SCHEMA}, stats_source::SourceOptions};
@@ -137,6 +137,32 @@ fn gpu_fixture(
     (input, evidence, plain)
 }
 
+#[test]
+fn split_device_root_is_required_and_emitted_once() {
+    use cq_cost::cost::formula::{self, schedule::Library};
+    let mut p = program();
+    p.rules[1].1[2] = atom("F", &[Var("a"), Var("c")]);
+    let db = Database::from([
+        ("Base", Rows::from([vec![0, 1], vec![2, 1]])),
+        ("E", Rows::from([vec![1, 2]])),
+        ("F", Rows::from([vec![0, 3], vec![2, 4]])),
+    ]);
+    let (input, evidence, plain) = gpu_fixture(&p, &db, |s| s.replace("i64", "i32"), |seed| {
+        seed.seminaive.as_mut().unwrap().arguments.extend(quote::quote!(factorize_deltas(rejoin_payload, 1);));
+    });
+    #[cfg(feature = "device-replay")]
+    formula::native::Compiler::standard(Target::Gpu).unwrap().check_incumbent(&input).unwrap();
+    let lib = Library::standard().unwrap();
+    let plan = |text| lib.compile(&input, text)?.plan(&input, &evidence, None, Default::default());
+    let selected = plan("").unwrap();
+    assert!(selected.stock().unwrap().scheduling[&1].factor_root);
+    let replay = device_round(&plain, syn::parse_str(&selected.pipeline).unwrap()).unwrap();
+    assert!(replay.storage.seminaive.variants[1].rejoin_payload);
+    assert_eq!(plan("recursive { require factor_root == true; }").unwrap().pipeline, selected.pipeline);
+    let error = plan("recursive { require factor_root == false; }").err().unwrap();
+    assert!(error.0.contains("split delta"), "{error}");
+}
+
 #[cfg(feature = "device-replay")]
 #[test]
 fn joint_gpu_replays_only_stock_settings() {
@@ -215,8 +241,8 @@ fn device_search_keeps_unpriced_offers_and_replays_the_joint_winner() {
     seen.sort_unstable();
     assert_eq!(seen, [(2,false), (2,true), (3,false), (3,true), (4,false), (4,true), (8,false), (8,true)]);
     assert_eq!(bindings["runs"], "ratio_3");
-    assert!(!winner.scheduling[&1].distribute_roots);
-    let replay = device_round(&plain, winner.program).unwrap();
+    assert!(!winner.details().get::<native::StockReport>().unwrap().scheduling[&1].distribute_roots);
+    let replay = device_round(&plain, std::rc::Rc::unwrap_or_clone(winner.assembly.program)).unwrap();
     assert_eq!(replay.storage.device.unwrap().relations[p.index("R")].ratio, Some(3));
     let restored = plans(manual).replay(&bindings).unwrap();
     assert_eq!(restored.plan().maintenance["R"].ratio, 3);
@@ -318,7 +344,7 @@ fn private_diagonal_requires_both_writers_and_preserves_the_rounds_control() {
     let plan = formula::gpu(&input, &evidence, None).unwrap();
     let replay = device_round(&plain, syn::parse_str(&plan.pipeline).unwrap()).unwrap();
     let cycle = cq_lang_datalog_round::cycle::recognize(&replay, 0).unwrap();
-    assert_eq!(plan.scheduling[&cycle.paths.step.variant].recursion, Some(Recursion::CycleMembers));
+    assert_eq!(plan.stock().unwrap().scheduling[&cycle.paths.step.variant].recursion, Some(Recursion::CycleMembers));
     let saved = formula::native::schedule(&input, &plan).unwrap();
     let (compiler, strategy) = formula::native::parse(input.configuration.target, &saved).unwrap();
     let program = strategy.constrain(Default::default()).unwrap().replay(&Default::default()).unwrap();
@@ -328,13 +354,14 @@ fn private_diagonal_requires_both_writers_and_preserves_the_rounds_control() {
         }).unwrap();
     assert_eq!(restored.pipeline, plan.pipeline);
     for pin in [None, Some(0), Some(1)] {
-        let mut tuning = PlanConstraints { input_hash: Some(input.input_hash.clone()), ..Default::default() };
+        let mut requests = Requests::default();
         match pin {
-            None => tuning.sweep = Some(false),
-            Some(v) => { tuning.variants.insert(v, RuleConstraints::one::<formula::schedule::packages::SplitLevels>(true)); }
+            None => requests.require::<StockConstraints>().sweep = Some(false),
+            Some(v) => { requests.require::<PlanConstraints>().variants.insert(v, RuleConstraints::one::<formula::schedule::packages::SplitLevels>(true)); }
         }
-        let fallback = formula::plan_constrained(&input, &evidence, None, Default::default(), &tuning, |env| env.standard()).unwrap();
-        assert_eq!(fallback.scheduling[&cycle.paths.step.variant].recursion, Some(Recursion::Rounds));
+        let fallback = Schedule::from_requests(&input, requests).unwrap()
+            .plan(&input, &evidence, None, Default::default()).unwrap();
+        assert_eq!(fallback.stock().unwrap().scheduling[&cycle.paths.step.variant].recursion, Some(Recursion::Rounds));
         assert_ne!(fallback.pipeline_hash, plan.pipeline_hash);
     }
 }
@@ -343,7 +370,7 @@ fn private_diagonal_requires_both_writers_and_preserves_the_rounds_control() {
 /// unguarded step adaptive, and the rounds control still keeps rounds.
 #[test]
 fn key_evidence_on_the_edge_source_selects_the_adaptive_driver() {
-    use cq_cost::cost::formula::{self, PlanConstraints, Recursion};
+    use cq_cost::cost::formula::{self, Recursion};
     let (x, y, z) = (Var("x"), Var("y"), Var("z"));
     let p = Program {
         inputs: vec![("E", 2)],
@@ -367,11 +394,19 @@ fn key_evidence_on_the_edge_source_selects_the_adaptive_driver() {
         let replay = device_round(&plain, syn::parse_str(&plan.pipeline).unwrap()).unwrap();
         let shape = cq_lang_datalog_round::propagation::recognize(&replay, 0).unwrap();
         assert_eq!(shape.functional(&replay), key == Some("c0"));
-        assert_eq!(plan.scheduling[&shape.variant].recursion, Some(expected));
-        let tuning = PlanConstraints { input_hash: Some(input.input_hash.clone()), sweep: Some(false), ..Default::default() };
-        let rounds = formula::plan_constrained(&input, &evidence, None, Default::default(), &tuning, |env| env.standard()).unwrap();
-        assert_eq!(rounds.scheduling[&shape.variant].recursion, Some(Recursion::Rounds));
+        assert_eq!(plan.stock().unwrap().scheduling[&shape.variant].recursion, Some(expected));
+        let rounds = recursion(&input, &evidence, Some(false));
+        assert_eq!(rounds.stock().unwrap().scheduling[&shape.variant].recursion, Some(Recursion::Rounds));
     }
+}
+
+fn recursion(input: &PlannerInput, evidence: &DatasetEvidence, pin: Option<bool>) -> cq_cost::cost::formula::PhysicalPlan {
+    let mut requests = Requests::default();
+    requests.require::<StockConstraints>().sweep = pin;
+    let result = Schedule::from_requests(input, requests).unwrap()
+        .plan(input, evidence, None, Default::default()).unwrap();
+    assert_eq!(result.tuning.details.get::<StockConstraints>().unwrap().sweep, pin);
+    result
 }
 
 fn guarded() -> (PlannerInput, DatasetEvidence, String) {
@@ -455,7 +490,7 @@ fn offered_rules_keep_coupled_fields_and_bind_the_driver_after_expansion() {
         cq_cost_model::record::Origin::Rule { variant: 1, .. })).unwrap();
     let route = &round.holes[step.hole].pipeline.passes;
     assert!(!route.iter().any(|p| p.path.segments.last().unwrap().ident == "output"));
-    assert_eq!(chosen.scheduling[&1].recursion, Some(Recursion::Rounds));
+    assert_eq!(chosen.stock().unwrap().scheduling[&1].recursion, Some(Recursion::Rounds));
     assert!(plans("require recursion == sweep;").replay(&receipt).is_err());
     assert!(plans("recursive { require reserve_previous_output == true; }").replay(&receipt).is_err());
     let mut local_roots = 0;
@@ -476,14 +511,14 @@ fn offered_rules_keep_coupled_fields_and_bind_the_driver_after_expansion() {
     assert_eq!(replay.program().expansion.splits, [1]);
     assert_eq!(replay.program().expansion.shares, [1]);
     let local = library.compile(&input, "").unwrap().plan(&input, &evidence, None, Default::default()).unwrap();
-    assert_eq!(local.scheduling[&1].recursion, Some(Recursion::Adaptive));
+    assert_eq!(local.stock().unwrap().scheduling[&1].recursion, Some(Recursion::Adaptive));
     // The single input scan is priced, unlike the cold recursive step.
     // Its quote cannot be transferred to a manually split implementation.
-    assert!(local.scheduling[&0].declared_cost.is_some());
+    assert!(local.stock().unwrap().scheduling[&0].declared_cost.is_some());
     let manual = library.compile(&input, "seed { require split_levels == true; }").unwrap()
         .plan(&input, &evidence, None, Default::default()).unwrap();
-    assert!(manual.scheduling[&0].declared_cost.is_none());
-    assert!(manual.scheduling[&0].spread_cost.is_none());
+    assert!(manual.stock().unwrap().scheduling[&0].declared_cost.is_none());
+    assert!(manual.stock().unwrap().scheduling[&0].spread_cost.is_none());
 }
 
 #[test]
@@ -518,7 +553,7 @@ fn device_offers_cannot_authorize_an_unimplemented_rule() {
 
 #[test]
 fn two_positive_guards_are_linear_but_cannot_share_one_sweep_mask() {
-    use cq_cost::cost::formula::{self, Recursion, PlanConstraints};
+    use cq_cost::cost::formula::Recursion;
     let mut p = program();
     p.inputs.push(("G", 2));
     p.rules[1] = rule(atom("R", &[Var("a"), Var("c")]), &[
@@ -535,11 +570,10 @@ fn two_positive_guards_are_linear_but_cannot_share_one_sweep_mask() {
     ]);
     let (input, evidence, plain) = gpu_input(&p, &db);
     for sweep in [None, Some(true)] {
-        let tuning = PlanConstraints { sweep, input_hash: Some(input.input_hash.clone()), ..Default::default() };
-        let plan = formula::plan_constrained(&input, &evidence, None, Default::default(), &tuning, |env| env.standard()).unwrap();
+        let plan = recursion(&input, &evidence, sweep);
         let replay = device_round(&plain, syn::parse_str(&plan.pipeline).unwrap()).unwrap();
         let shape = cq_lang_datalog_round::propagation::recognize(&replay, 0).unwrap();
-        assert_eq!(plan.scheduling[&shape.variant].recursion, Some(Recursion::Rounds));
+        assert_eq!(plan.stock().unwrap().scheduling[&shape.variant].recursion, Some(Recursion::Rounds));
         let hooks = cq_gpu_datalog_core::print::HoleHooks {
             recursion: Some(cq_gpu_datalog_core::print::Recursion::Adaptive([shape.variant].into())),
             ..Default::default()
@@ -551,15 +585,14 @@ fn two_positive_guards_are_linear_but_cannot_share_one_sweep_mask() {
 
 #[test]
 fn guarded_step_can_be_pinned_without_changing_its_seed_or_expansion_policy() {
-    use cq_cost::cost::formula::{self, Recursion, PlanConstraints};
+    use cq_cost::cost::formula::{self, Recursion};
     let (input, evidence, plain) = guarded();
     let mut hashes = std::collections::BTreeSet::new();
     for (pin, expected) in [(None, Recursion::Adaptive), (Some(false), Recursion::Rounds), (Some(true), Recursion::BitvectorClosure)] {
-        let tuning = PlanConstraints { sweep: pin, input_hash: Some(input.input_hash.clone()), ..Default::default() };
-        let plan = formula::plan_constrained(&input, &evidence, None, Default::default(), &tuning, |env| env.standard()).unwrap();
-        assert_eq!(plan.scheduling[&0].recursion, None);
-        assert_eq!(plan.scheduling[&1].recursion, Some(expected));
-        assert_eq!(plan.scheduling[&1].expansion_pool, formula::ExpansionPolicy::Private);
+        let plan = recursion(&input, &evidence, pin);
+        assert_eq!(plan.stock().unwrap().scheduling[&0].recursion, None);
+        assert_eq!(plan.stock().unwrap().scheduling[&1].recursion, Some(expected));
+        assert_eq!(plan.stock().unwrap().scheduling[&1].expansion_pool, formula::ExpansionPolicy::Private);
         assert!(hashes.insert(plan.pipeline_hash));
         let replay = device_round(&plain, syn::parse_str(&plan.pipeline).unwrap()).unwrap();
         let shape = cq_lang_datalog_round::propagation::recognize(&replay, 0).unwrap();
@@ -610,14 +643,14 @@ fn gpu_formula_replays_per_variant_ownership_and_seed_history() {
             .plan(&input, &evidence, None, Default::default()).unwrap();
         let stock = Library::standard().unwrap().compile(&input, "delta(R@0) { require join_order == [R,E,F]; }")
             .unwrap().plan(&input, &evidence, None, Default::default()).unwrap();
-        assert_eq!(custom.tuning.join_orders, BTreeMap::from([(1, vec![0,1,2])]));
+        assert_eq!(custom.tuning.constraints.join_orders, BTreeMap::from([(1, vec![0,1,2])]));
         assert_eq!(custom.pipeline, stock.pipeline);
         assert!(lab.compile(&input, "changing(R@1) { path([R, E, F]); }").is_err());
         assert!(lab.compile(&input, "changing(R@0) { path([R, E, Missing]); }").is_err());
     }
     let cold = formula::gpu(&input, &evidence, None).unwrap();
-    assert_eq!(cold.maintenance["R"].ratio, 8);
-    assert!(cold.maintenance["R"].cost.is_none());
+    assert_eq!(cold.stock().unwrap().maintenance["R"].ratio, 8);
+    assert!(cold.stock().unwrap().maintenance["R"].cost.is_none());
     let history = p.semi_naive(&db);
     let mut profile = Profile::new(&input.identity.program_hash);
     profile.add(estimate::example(&input, &evidence, &Observed {
@@ -630,22 +663,28 @@ fn gpu_formula_replays_per_variant_ownership_and_seed_history() {
         })]),
     }).unwrap());
     let warm = formula::gpu(&input, &evidence, Some(&profile)).unwrap();
-    assert!(warm.maintenance["R"].cost.is_some());
-    assert_eq!(warm.maintenance["R"].ratio, 2);
+    assert!(warm.stock().unwrap().maintenance["R"].cost.is_some());
+    assert_eq!(warm.stock().unwrap().maintenance["R"].ratio, 2);
     let recipe: DatalogConfiguration = syn::parse_str(&warm.pipeline).unwrap();
     assert!(device_round(&plain.replace("Rule1", "Other"), recipe.clone()).is_err());
     let replay = device_round(&plain, recipe).unwrap();
     assert_eq!(replay.storage.device.unwrap().relations[p.index("R")].ratio, Some(2));
     for h in &warm.report.holes {
         let Origin::Rule { seed, variant, .. } = h.origin else { continue };
-        assert_eq!(warm.scheduling[&variant].reserve_previous_output, !seed);
+        assert_eq!(warm.stock().unwrap().scheduling[&variant].reserve_previous_output, !seed);
         let path = &replay.holes[h.hole].pipeline.passes;
         assert_eq!(path.iter().any(|pass| pass.path.segments.last().unwrap().ident == "output"), !seed);
     }
+    let lost_advice = formula::plan_with(&input, &evidence, None, Default::default(), |env| {
+        let mut code = env.standard()?;
+        code.assembly.rule_pipeline(1).decompose.truncate(1);
+        Ok(code)
+    }).err().unwrap();
+    assert!(lost_advice.0.contains("emitted device advice"), "{lost_advice}");
     let extra = formula::plan_with(&input, &evidence, None, Default::default(), |env| {
         let mut a = env.standard()?;
-        a.rule_pipeline(0).physical.push(syn::parse_quote!(::stacked_ir::enter));
-        a.rule_pipeline(0).physical.push(syn::parse_quote!(::stacked_ir::leave));
+        a.assembly.rule_pipeline(0).physical.push(syn::parse_quote!(::stacked_ir::enter));
+        a.assembly.rule_pipeline(0).physical.push(syn::parse_quote!(::stacked_ir::leave));
         Ok(a)
     }).unwrap();
     let replay = device_round(&plain, syn::parse_str(&extra.pipeline).unwrap()).unwrap();
@@ -660,16 +699,23 @@ fn gpu_formula_replays_per_variant_ownership_and_seed_history() {
     pins.restrict(&input, step, RuleConstraints::one::<SplitLevels>(true)).unwrap();
     assert!(pins.restrict(&input, |_| true, RuleConstraints::one::<ExpansionPool>(ExpansionPolicy::Shared)).is_err());
     assert!(!pins.variants.contains_key(&0));
-    pins.ratios.insert("R".into(), 4);
-    let tuned = |t: &PlanConstraints| formula::plan_constrained(&input, &evidence, None, Default::default(), t, |env| {
-        let mut assembly = env.standard()?;
-        assembly.on_rules(env, step, |_, route| {
-            route.physical.push(syn::parse_quote!(::stacked_ir::enter));
-            route.physical.push(syn::parse_quote!(::stacked_ir::leave));
-        })?;
-        Ok(assembly)
-    });
-    let chosen = tuned(&pins).unwrap();
+    let mut stock = StockConstraints::default();
+    stock.ratios.insert("R".into(), 4);
+    let tuned = |t: &PlanConstraints, stock: &StockConstraints| {
+        let mut requests = Requests::default();
+        *requests.require::<PlanConstraints>() = t.clone();
+        *requests.require::<StockConstraints>() = stock.clone();
+        Schedule::from_requests(&input, requests)?.plan_with(&input, &evidence, None, Default::default(), |env| {
+            let mut code = env.standard()?;
+            code.assembly.on_rules(env, step, |_, route| {
+                route.physical.push(syn::parse_quote!(::stacked_ir::enter));
+                route.physical.push(syn::parse_quote!(::stacked_ir::leave));
+            })?;
+            Ok(code)
+        })
+    };
+    let chosen = tuned(&pins, &stock).unwrap();
+    assert_eq!(serde_json::to_value(&chosen.tuning).unwrap()["ratios"]["R"], 4);
     let mut library = formula::schedule::packages::core().unwrap();
     library.install("", formula::schedule::packages::device().unwrap()).unwrap();
     let (entry, exit) = stacked_ir().unwrap();
@@ -753,19 +799,19 @@ fn gpu_formula_replays_per_variant_ownership_and_seed_history() {
     assert!(saved.contains("require expansion_strategy == resume_passes(3);"));
     let restored = library.compile(&input, &saved).unwrap()
         .plan(&input, &evidence, None, Default::default()).unwrap();
-    assert_eq!(restored.scheduling[&1].expansion_pool, ExpansionPolicy::ResumePasses(3));
-    assert_eq!(chosen.scheduling[&1].expansion_pool, ExpansionPolicy::ResumePasses(3));
-    assert!(chosen.scheduling[&1].split_levels && chosen.scheduling[&1].distribute_roots);
+    assert_eq!(restored.stock().unwrap().scheduling[&1].expansion_pool, ExpansionPolicy::ResumePasses(3));
+    assert_eq!(chosen.stock().unwrap().scheduling[&1].expansion_pool, ExpansionPolicy::ResumePasses(3));
+    assert!(chosen.stock().unwrap().scheduling[&1].split_levels && chosen.stock().unwrap().scheduling[&1].distribute_roots);
     let replay = device_round(&plain, syn::parse_str(&chosen.pipeline).unwrap()).unwrap();
     assert_eq!(replay.storage.device.unwrap().relations[p.index("R")].ratio, Some(4));
     assert_eq!(replay.holes[1].binding, Some(7));
     pins.variants.get_mut(&1).unwrap().insert::<DistributeRoots>(false).unwrap();
-    assert!(tuned(&pins).is_err());
+    assert!(tuned(&pins, &stock).is_err());
     pins.variants.insert(1, RuleConstraints::one::<ExpansionPool>(ExpansionPolicy::ResumePasses(1)));
-    assert!(tuned(&pins).is_err());
+    assert!(tuned(&pins, &stock).is_err());
     pins.variants.clear();
-    pins.ratios.insert("E".into(), 8);
-    assert!(tuned(&pins).is_err());
+    stock.ratios.insert("E".into(), 8);
+    assert!(tuned(&pins, &stock).is_err());
     let measured = with_statistics(&input, evidence, &history);
     let selected = formula::gpu(&input, &measured, None).unwrap();
     device_round(&plain, syn::parse_str(&selected.pipeline).unwrap()).unwrap();

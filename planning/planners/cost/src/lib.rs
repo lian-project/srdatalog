@@ -10,6 +10,7 @@
 pub mod export;
 pub mod cost;
 pub mod artifacts;
+#[cfg(feature = "providers")]
 pub mod selection;
 
 #[cfg(feature = "planner-calibration")]

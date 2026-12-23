@@ -426,10 +426,19 @@ fn parallel_record_export_preserves_real_partitioned_occurrences() {
     configuration.target = Target::CpuPar;
     // The caller's full target invocation can retain wrapper-specific options.
     configuration.invocation = partitioned.to_token_stream().to_string();
-    let record = export::export_datalog(DL, program, &plans, configuration).unwrap();
+    let record = export::export_datalog(DL, program, &plans, configuration.clone()).unwrap();
     assert_eq!(export::parse_json(&record.canonical_json().unwrap()).unwrap(), record);
     assert!(!program.execution.is_empty());
     assert!(export::export_datalog(DL, program, &plans, config()).is_err());
+
+    // A complete, valid set of scan substitutions for a different execution
+    // strategy is not a sharded CPU recording.
+    let mut foreign = program.clone();
+    foreign.execution[0].self_dedup = None;
+    foreign.execution[0].strategy = syn::parse_quote!(other);
+    round::contract::check(&foreign).unwrap();
+    let err = export::export_datalog(DL, &foreign, &plans, configuration).unwrap_err();
+    assert!(err.to_string().contains("CPU-par target"), "{err}");
 }
 
 #[test]

@@ -569,6 +569,52 @@ pub fn variant_order<'a>(query: &Query, variant: &'a Variant) -> syn::Result<&'a
     )?;
     Ok(order)
 }
+
+// A successful scope check on the permuted query alone cannot detect a
+// macro silently switching between an enclosing Rust name and a query name.
+// Compare the actual binders at that occurrence, not its ordinal: exchanging
+// two earlier reads need not change the environment. CQ-Atom binds all bare
+// arguments simultaneously; a let/for RHS does not see its own pattern.
+fn check_opaque_scopes(source: &Query, variant: &Variant) -> syn::Result<()> {
+    use cq_syntax::rust;
+
+    fn visible(query: &Query, position: usize) -> BTreeSet<String> {
+        let mut names = BTreeSet::new();
+        let end = position + usize::from(query.body[position].atom().is_some());
+        for item in query.body.iter().take(end) {
+            if let Some(atom) = item.atom() {
+                names.extend(atom.variables().map(symbol_name));
+            } else if let Some(step) = item.rust_step() {
+                names.extend(step.bindings.iter().map(symbol_name));
+            }
+        }
+        names
+    }
+
+    if variant.order.iter().copied().eq(0..source.body.len()) {
+        return Ok(());
+    }
+    for (position, item) in variant.query.body.iter().enumerate() {
+        let opaque = match item {
+            BodyItem::Positive { atom } => atom.args.iter().any(|arg| {
+                rust::variable(arg).is_none()
+                    && !matches!(arg, syn::Expr::Infer(_) | syn::Expr::Lit(_))
+                    && rust::free_variables(arg).opaque
+            }),
+            _ => item.rust_step().is_some_and(|step| step.free_variables.opaque),
+        };
+        if opaque {
+            let original = variant.source_occurrence(variant.order[position]);
+            ensure(
+                visible(source, original) == visible(&variant.query, position),
+                item,
+                "variant changes the query bindings visible to opaque Rust",
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// Formal rule DL-Delta: check variant erasure and coverage of changing positions.
 fn check_variants(program: &Program, analysis: &Analysis) -> syn::Result<()> {
     let p = &program.strata.source;
@@ -712,6 +758,7 @@ fn check_variants(program: &Program, analysis: &Analysis) -> syn::Result<()> {
             &v.query,
             "variant erasure differs from the rule",
         )?;
+        check_opaque_scopes(expected, v)?;
     }
     for i in 0..p.rules.len() {
         let positions = &analysis.changing_positions[i];

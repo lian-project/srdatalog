@@ -357,7 +357,28 @@ pub fn check_sharded(source: &Program, target: &ShardedProgram) -> syn::Result<(
         "sharded partition changed the erased Round program beyond its task terminals",
     )?;
     check_providers(source)?;
-    let mut annotations = target.round.execution.iter();
+    check_shard_certificate(target)
+}
+
+fn sharded(scan: &round::Execution) -> bool {
+    scan.occurrence == 0 && scan.strategy == "rayon_sharded"
+}
+
+/// For an already checked Round, execution is injective into the eligible
+/// scan holes (Round erasure). Equal cardinality gives total coverage,
+/// independent of certificate order. This does not validate a wrapper.
+pub fn covers_scans(program: &Program) -> bool {
+    program.execution.iter().all(sharded)
+        && program.execution.len() == program.context.strata.iter()
+            .flat_map(|s| s.seeds.iter().chain(&s.steps))
+            .filter(|rule| rule.scan.is_some()).count()
+}
+
+/// Validate just the evidence lost when projecting to Round. The consumer
+/// must still check Round; only `check_sharded` compares it with the source.
+pub fn check_shard_certificate(target: &ShardedProgram) -> syn::Result<()> {
+    let source = &target.round;
+    let mut annotations = source.execution.iter();
     for rule in source
         .context
         .strata
@@ -371,9 +392,7 @@ pub fn check_sharded(source: &Program, target: &ShardedProgram) -> syn::Result<(
             syn::Error::new_spanned(target, "sharded partition omitted an eligible scan")
         })?;
         ensure(
-            annotation.hole == rule.hole
-                && annotation.occurrence == 0
-                && annotation.strategy == "rayon_sharded",
+            annotation.hole == rule.hole && sharded(annotation),
             target,
             "sharded partition changed scan coverage, occurrence or strategy",
         )?;

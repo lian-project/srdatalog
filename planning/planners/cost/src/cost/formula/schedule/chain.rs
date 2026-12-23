@@ -1,6 +1,6 @@
 //! Datalog adapters for the compiler-independent graph language.
 use super::{
-    CodegenPlan, ExportError, Library, PlannerInput, PlanningContext, Profile, Program, Result,
+    MacroAssembly, ExportError, Library, PlannerInput, PlanningContext, Profile, Program, Result,
     RuleContext, Rules, Schedule, Scope, Space, Statement, Target, bind_with, error, replay,
 };
 use cq_cost_model::AdviceReport;
@@ -56,7 +56,7 @@ impl Library {
                 };
                 routes.push((variant, graph.specialize(&goal, facts)?));
             }
-            Ok(move |_: &super::EditContext<'_>, assembly: &mut CodegenPlan| {
+            Ok(move |_: &super::EditContext<'_>, assembly: &mut MacroAssembly| {
                 for (variant, graph) in &routes {
                     let slot = assembly.rule_pipeline(*variant);
                     *slot = graph.run(std::mem::take(slot))?;

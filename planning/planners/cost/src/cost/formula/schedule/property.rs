@@ -132,7 +132,10 @@ impl Serialize for RuleConstraints {
 }
 
 impl PlanConstraints {
-    pub(in crate::cost::formula) fn check_plan(&self, plan: &dyn Any) -> Result<()> {
+    /// Check the rule properties whose `RuleProperty::Plan` matches this
+    /// representation. Other properties remain obligations on the final
+    /// `CodegenPlan`; this early check does not discharge them.
+    pub fn check_plan(&self, plan: &dyn Any) -> Result<()> {
         for (&variant, pins) in &self.variants {
             for pin in &pins.0 { pin.check_plan(variant, plan)?; }
         }

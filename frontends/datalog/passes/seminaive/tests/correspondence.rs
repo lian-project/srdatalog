@@ -315,6 +315,50 @@ fn plan_order_crosses_checks_and_bindings_by_their_dependencies() {
 }
 
 #[test]
+fn opaque_expressions_keep_the_same_lexical_environment() {
+    let program: source::Program = syn::parse_quote! {
+        struct Scope;
+        relation A(x:i32) = (a);
+        relation B(x:i32,y:i32) = (b);
+        relation C(z:i32) = (c);
+        relation Out(x:i32);
+        output Out;
+        Arg: Out(*x) :- A(x), if *x > 0, B(hidden!(x),y);
+        Guard: Out(*x) :- A(x), if accept!(x), C(z);
+        Same: Out(*x) :- A(x), C(z), if accept!(x,z), B(hidden!(x),y);
+        Local: Out(*x) :- A(x), B(hidden!(x),x);
+    };
+    let strata = stratify::compile(&program).unwrap();
+    let compile = |args| seminaive::compile_with_advice(
+        &strata, seminaive::DriverPolicy::WrittenOrder, &plans(args),
+    );
+    let lost = compile(quote!((Arg, B, A))).unwrap_err().to_string();
+    assert!(lost.contains("reads `B` before `x` is bound"), "{lost}");
+    let captured = compile(quote!((Guard, C, A))).unwrap_err().to_string();
+    assert!(captured.contains("bindings visible to opaque Rust"), "{captured}");
+
+    // Moving the guard after both earlier reads is safe in either order.
+    // A computed argument may still use its own simultaneous binder.
+    let good = compile(quote!((Same, C, A, B)(Local, B, A))).unwrap();
+    assert_eq!(good.variants[2].order, [1, 0, 2, 3]);
+    assert_eq!(good.variants[3].order, [1, 0]);
+    roundtrip(&good);
+
+    // Bypass the producer: the forged variant still erases exactly and
+    // rustc might resolve the hidden `x` to an enclosing variable.
+    let mut bad = good;
+    let v = &mut bad.variants[0];
+    v.order = vec![2, 0, 1];
+    let body = &mut v.query.body;
+    let last = body[2].clone();
+    body[2] = body[1].clone();
+    body[1] = body[0].clone();
+    body[0] = last;
+    let reason = seminaive::check(&strata, &bad).unwrap_err().to_string();
+    assert!(reason.contains("bindings visible to opaque Rust"), "{reason}");
+}
+
+#[test]
 fn labels_round_trip_and_must_be_unique() {
     let program = labelled();
     roundtrip(&program);

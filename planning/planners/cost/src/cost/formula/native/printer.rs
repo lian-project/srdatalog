@@ -1,10 +1,8 @@
 //! Editable schedules. Packages print their own decisions; the shared writer
 //! owns source identities, grouping, indentation and the input/plan check.
-use super::super::{PlannerInput, schedule::Relations};
-use super::{BTreeMap, Origin, PhysicalPlan, Result, Write, error};
-use super::super::schedule::packages;
+use super::super::{Origin, PhysicalPlan, PlannerInput, Result, error, schedule::Relations};
 use cq_cost_model::HoleAdvice;
-use std::fmt::Display;
+use std::{collections::BTreeMap, fmt::{Display, Write}};
 
 /// One source rule variant, including its selected candidate and provenance.
 pub struct Rule<'a> {
@@ -41,7 +39,7 @@ impl Statements<'_> {
 type Global<'a> = dyn Fn(&PlannerInput, &PhysicalPlan, &mut Statements<'_>) -> Result<()> + 'a;
 type PerRule<'a> = dyn Fn(&Rule<'_>, &mut Statements<'_>) -> Result<()> + 'a;
 
-/// Start empty with `default` or extend `standard`. Renderers may borrow
+/// Start empty with `default` or extend the stock `standard` printer. Renderers may borrow
 /// application decisions that are not part of the native physical plan.
 #[derive(Default)]
 pub struct Printer<'a> {
@@ -50,15 +48,6 @@ pub struct Printer<'a> {
 }
 
 impl<'a> Printer<'a> {
-    pub fn standard() -> Self {
-        let mut printer = Self::default();
-        core(&mut printer);
-        serial(&mut printer);
-        parallel(&mut printer);
-        device(&mut printer);
-        printer
-    }
-
     pub fn global(
         &mut self,
         render: impl Fn(&PlannerInput, &PhysicalPlan, &mut Statements<'_>) -> Result<()> + 'a,
@@ -162,7 +151,7 @@ impl<'a> Printer<'a> {
 pub fn core(printer: &mut Printer<'_>) {
     printer.rule(|rule, out| {
         let order = &rule.advice.candidates[rule.advice.selected].plan.order;
-        if rule.plan.tuning.valuations.contains_key(&rule.variant) {
+        if rule.plan.tuning.constraints.valuations.contains_key(&rule.variant) {
             out.push("original(valuation)");
         } else if order.len() > 1 {
             let mut names = rule.relation(order[0])?;
@@ -176,35 +165,58 @@ pub fn core(printer: &mut Printer<'_>) {
     });
 }
 
-pub fn serial(printer: &mut Printer<'_>) {
-    printer.global(|_, plan, out| {
-        if let Some(rates) = plan.tuning.host_rates {
-            out.push(format_args!("execution_costs({rates})"));
-        }
-        Ok(())
-    });
-    printer.rule_property::<packages::QueryExecution>("");
-}
+#[cfg(feature = "stock")]
+pub use stock::{device, parallel, serial};
 
-pub fn parallel(printer: &mut Printer<'_>) {
-    printer.rule_property::<packages::GrainSize>("");
-    printer.rule_property::<packages::SequentialThreshold>("");
-    printer.rule_property::<packages::ChunksPerWorker>("");
-}
+#[cfg(feature = "stock")]
+mod stock {
+    use super::{Printer, core};
+    use super::super::StockConstraints;
+    use super::super::super::schedule::packages;
 
-pub fn device(printer: &mut Printer<'_>) {
-    printer.global(|_, plan, out| {
-        if let Some(sweep) = plan.tuning.sweep {
-            out.require("recursion", if sweep { "sweep" } else { "rounds" });
+    impl<'a> Printer<'a> {
+        pub fn standard() -> Self {
+            let mut printer = Self::default();
+            core(&mut printer);
+            for package in super::super::stock::all() {
+                (package.print)(&mut printer);
+            }
+            printer
         }
-        for (relation, policy) in &plan.maintenance {
-            out.require(format_args!("size_ratio({relation})"), policy.ratio);
-        }
-        Ok(())
-    });
-    printer.rule_property::<packages::FactorRoot>("");
-    printer.rule_property::<packages::SplitLevels>("");
-    printer.rule_property::<packages::DistributeRoots>("");
-    printer.rule_property::<packages::ReservePreviousOutput>("");
-    printer.rule_property::<packages::ExpansionPool>("");
+    }
+
+    pub fn serial(printer: &mut Printer<'_>) {
+        printer.global(|_, plan, out| {
+            if let Some(rates) = plan.tuning.details.get::<StockConstraints>().and_then(|p| p.host_rates) {
+                out.push(format_args!("execution_costs({rates})"));
+            }
+            Ok(())
+        });
+        printer.rule_property::<packages::QueryExecution>("");
+    }
+
+    pub fn parallel(printer: &mut Printer<'_>) {
+        printer.rule_property::<packages::GrainSize>("");
+        printer.rule_property::<packages::SequentialThreshold>("");
+        printer.rule_property::<packages::ChunksPerWorker>("");
+    }
+
+    pub fn device(printer: &mut Printer<'_>) {
+        printer.global(|_, plan, out| {
+            if let Some(sweep) = plan.tuning.details.get::<StockConstraints>().and_then(|p| p.sweep) {
+                out.require("recursion", if sweep { "sweep" } else { "rounds" });
+            }
+            if let Some(report) = plan.details.get::<super::super::StockReport>() {
+                for (relation, policy) in &report.maintenance {
+                    out.require(format_args!("size_ratio({relation})"), policy.ratio);
+                }
+            }
+            Ok(())
+        });
+        printer.rule_property::<packages::FactorRoot>("");
+        printer.rule_property::<packages::SplitLevels>("");
+        printer.rule_property::<packages::DistributeRoots>("");
+        printer.rule_property::<packages::ReservePreviousOutput>("");
+        printer.rule_property::<packages::ExpansionPool>("");
+    }
 }

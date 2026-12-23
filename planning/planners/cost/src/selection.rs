@@ -309,15 +309,14 @@ enum ExportPlan {
 
 impl<'a> MacroPlanner<'a> {
     pub fn link(
-        provider: impl Into<native::Registration<CodegenPlan>>,
+        package: impl Into<native::Package>,
         evidence: &'a DatasetEvidence,
         profile: Option<&'a Profile>,
         space: Space,
         source: &str,
         sites: native::Exploration,
     ) -> Result<(Self, schedule::Strategy)> {
-        let library = schedule::Library::standard()?;
-        let (compiler, strategy) = native::parse_exploring(provider, source, &library, &native::library()?, sites)?;
+        let (library, compiler, strategy) = package.into().link(source, sites)?;
         Ok((Self { evidence, profile, space, library, compiler }, strategy))
     }
 
@@ -459,6 +458,7 @@ impl<'a> MacroPlanner<'a> {
     }
 }
 
+#[cfg(feature = "stock")]
 pub fn plan(
     input: &PlannerInput,
     evidence: &DatasetEvidence,
@@ -477,7 +477,7 @@ pub fn plan(
 /// The macro must be able to reconstruct the graph's incumbent before any
 /// rule decisions change it. Private backends can instead bind `candidates`.
 pub fn plan_exports(
-    provider: impl Into<native::Registration<CodegenPlan>>,
+    package: impl Into<native::Package>,
     inputs: Search<'_, PlannerInput, ExportError>,
     evidence: &DatasetEvidence,
     profile: Option<&Profile>,
@@ -486,6 +486,6 @@ pub fn plan_exports(
     pins: Pins,
     mode: Mode,
 ) -> Result<(PhysicalPlan, Selection)> {
-    let (planner, manual) = MacroPlanner::link(provider, evidence, profile, space, source, Default::default())?;
+    let (planner, manual) = MacroPlanner::link(package, evidence, profile, space, source, Default::default())?;
     planner.plan_exports(inputs, manual, pins, mode)
 }

@@ -2,9 +2,11 @@
 use crate::{compiler::Compiler, relational::Realization};
 use cq_cost_model::record::{Configuration, ExportError, PlannerInput, Result, Target};
 use cq_datalog_configuration::passes;
+use cq_datalog_partition::ShardedProgram;
 use cq_lang_datalog_round::{Program, demands};
 use cq_lang_ix::{Program as Index, ra::Program as Algebra};
 use cq_lang_structures::physical::Program as Physical;
+use cq_schedule::symbolic::Search;
 use cq_stage::{Invocation, planning::Planning};
 use cq_stage_schedule::Boundary;
 use proc_macro2::TokenStream;
@@ -144,6 +146,28 @@ pub fn compiler() -> Result<Compiler> {
     c.boundary::<StructuresBoundary>("structures")?;
     Ok(c)
 }
+
+/// The stock record stores only Round. Do not discard a partition
+/// certificate that the parallel planner cannot reconstruct.
+pub fn project_sharded(tasks: ShardedProgram) -> Result<Program> {
+    cq_cost::cost::formula::check_certificate(&tasks)?;
+    Ok(tasks.round)
+}
+
+/// Stock graph endpoints for `cq-compile`. Applications with other output
+/// representations supply their own projection to [`crate::search_rounds`].
+pub fn search_rounds<'a, Input: 'static>(
+    library: &crate::Library,
+    graph: &str,
+    input: impl Fn() -> Result<Input> + 'a,
+    target: Target,
+) -> Result<Search<'a, Program, ExportError>> {
+    match target {
+        Target::Cpu | Target::Gpu => crate::search_rounds(library, graph, input, Ok),
+        Target::CpuPar => crate::search_rounds(library, graph, input, project_sharded),
+    }
+}
+
 /// Observe every hole, including negative keys and view loads, on its
 /// actual inputs (including partitioned scans). Only the registered
 /// prefix runs; the target's checked queue and bindings remain intact.

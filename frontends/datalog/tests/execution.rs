@@ -1073,6 +1073,24 @@ fn owned_delta_keys_and_later_zero_key_runs_preserve_guard_order() {
 }
 
 #[test]
+fn whole_read_advice_crosses_a_guard_with_local_and_external_operands() {
+    let aa = [(1_i32,), (-2,)];
+    let bb = [(3_i32, 2_i32), (4, 2), (6, 5), (7, 9)];
+    let cc = [(4_i32, 3_i32)];
+    let rows = cq_datalog::datalog! {
+        pipeline { seminaive = cq_datalog::passes::seminaive(plan(Add, order(C, A, B));); }
+        struct Sum;
+        relation A(x:i32) = (aa);
+        relation B(t:i32,z:i32) = (bb);
+        relation C(t:i32,w:i32) = (cc);
+        relation Out(z:i32);
+        output Out;
+        Add: Out(*z) :- A(x), if *x > 0, B(*z + *x, z), C(*w + 1, w);
+    };
+    assert_eq!(rows.collect::<BTreeSet<_>>(), BTreeSet::from([(2,), (5,)]));
+}
+
+#[test]
 fn nonrecursive_generators_join_generated_values_and_deduplicate() {
     let seeds = [(1_i32,), (1,), (3,)];
     let links = [(1_i32, 10_i32), (1, 10), (2, 20), (4, 40)];

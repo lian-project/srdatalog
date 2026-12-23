@@ -42,5 +42,8 @@ prove calculus Calculus Language.v Equations.v Interpretation.v Alternatives.v S
     PlanComplexity.v DynamicProgrammingExample.v Residual.v AtomOrder.v SupportReduction.v OrderExample.v \
     Shared.v SharedOrder.v Descending.v PartialReads.v PartialExample.v Memoized.v PartialMemo.v \
     EstimateOrder.v Budget.v VariableOrder.v PhysicalCost.v VariableEnumeration.v Lowering.v Replay.v OrderPolicy.v ValuationPolicy.v \
-    GroupMemo.v RepresentationSearch.v Preparation.v ProductionMemo.v \
-    ObservationDemand.v WorkDominance.v Pruning.v
+    GroupMemo.v RepresentationSearch.v MaintenanceBehavior.v ColumnDemand.v \
+    DependencyClosure.v BindingEdges.v StagedDemand.v ColumnSimulation.v \
+    HornReplay.v HornCounters.v HornSchedule.v HornAgenda.v HornTrace.v HornEvaluation.v OccurrenceTransport.v \
+    Preparation.v ProductionMemo.v \
+    ObservationDemand.v ShardProjection.v WorkDominance.v Pruning.v

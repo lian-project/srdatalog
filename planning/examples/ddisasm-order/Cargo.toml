@@ -1,0 +1,25 @@
+[workspace]
+resolver = "3"
+
+[package]
+name = "ddisasm-order"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+proc-macro = true
+
+[dependencies]
+cq-datalog-schedules = { path = "../../planners/datalog" }
+cq-lang-datalog-source = { path = "../../../frontends/datalog/languages/dl-source" }
+cq-schedule = { path = "../../schedule" }
+cq-cost-model = { git = "https://github.com/lian-project/mini-linq.git", rev = "7503cfacb5b552df53de22622a5c4baecd818f48" }
+quote = "1"
+syn = { version = "2", features = ["full"] }
+
+[dev-dependencies]
+cq-datalog = { path = "../../../frontends/datalog/facade/cq-datalog" }
+cq-storage = { git = "https://github.com/lian-project/mini-linq.git", rev = "7503cfacb5b552df53de22622a5c4baecd818f48" }
+mini-linq = { git = "https://github.com/lian-project/mini-linq.git", rev = "7503cfacb5b552df53de22622a5c4baecd818f48" }

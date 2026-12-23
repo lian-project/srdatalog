@@ -1,0 +1,12 @@
+// First two rules of applications/ddisasm/src/mini_engine.rs, with $id = i64.
+// RegDefUseDefUsed here is only the block-local seed, not the recursive closure.
+struct Ddisasm;
+relation JumpTableStart(c0:i64,c1:i64,c2:i64,c3:i64,c4:i64) = (facts.JumpTableStart);
+relation RelJumpTableEntryCandidate(c0:i64,c1:i64,c2:i64,c3:i64,c4:i64,c5:i64,c6:i64) = (facts.RelJumpTableEntryCandidate);
+relation RegDefUseUsed(c0:i64,c1:i64,c2:i64) = (facts.RegDefUseUsed);
+relation RegDefUseBlockLastDef(c0:i64,c1:i64,c2:i64) = (facts.RegDefUseBlockLastDef);
+relation JumpTableTarget(c0:i64,c1:i64);
+relation RegDefUseDefUsed(c0:i64,c1:i64,c2:i64,c3:i64);
+output JumpTableTarget, RegDefUseDefUsed;
+JumpTableTarget(ea,dest) :- JumpTableStart(ea,size,tableStart,_,_), RelJumpTableEntryCandidate(_,tableStart,size,_,dest,_,_);
+RegDefUseDefUsed(eaDef,mvar,eaUsed,index) :- RegDefUseUsed(eaUsed,mvar,index), RegDefUseBlockLastDef(eaUsed,eaDef,mvar);

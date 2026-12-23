@@ -43,8 +43,7 @@ fn replacement(env: &PlanningContext<'_, '_>) -> Result<CodegenPlan> {
                     queue.print = Some(syn::parse_quote!(::cq_datalog::passes::print_push));
                 }
             }
-            assembly.serial = terminals;
-            Ok(assembly)
+            emit::bind_serial(assembly, terminals)
         },
     )
 }
@@ -66,7 +65,7 @@ fn only_the_complete_program_price_selects_an_exposed_terminal() {
         observed.set(observed.get() + 1);
         Ok(vec![ExecutionModel::Push, ExecutionModel::Pull])
     });
-    let rates = super::requests::example("### Comparing physical plans after one solve");
+    let rates = super::advice::example("### Comparing physical plans after one solve");
     let planner = PlanSearch::<Serial>::new(&native::serial_operations().unwrap(), Serial::GRAPH)
         .unwrap().with_plans(|env| tuning::serial_plans(env, |v| Some(format!("delivery_{v}"))));
     let run = |source: &str, mode| {
@@ -86,14 +85,14 @@ fn only_the_complete_program_price_selects_an_exposed_terminal() {
     assert_eq!(calls.get(), 1);
     assert_eq!(seen, [ExecutionModel::Pull, ExecutionModel::Push]);
     assert_eq!(receipt["delivery_0"], "pull");
-    assert!(!code.routes.contains_key(&0));
+    assert!(!code.assembly.routes.contains_key(&0));
     let (_, replayed, seen) = run(rates, policy::Mode::Replay(receipt.clone())).unwrap();
     assert!(seen.is_empty());
-    assert_eq!(replayed.serial[&0].execution_model, ExecutionModel::Pull);
+    assert_eq!(replayed.details().get::<native::StockReport>().unwrap().serial[&0].execution_model, ExecutionModel::Pull);
     let source = format!("{rates} rule(Seed) {{ require execution_model == push; }}");
     let (fixed, code, seen) = run(&source, policy::Mode::Search { limit: 1 }).unwrap();
     assert!(fixed.is_empty());
-    assert!(code.routes.contains_key(&0));
+    assert!(code.assembly.routes.contains_key(&0));
     assert_eq!(seen, [ExecutionModel::Push]);
     assert!(run(&source, policy::Mode::Replay(receipt)).is_err());
 }
@@ -112,7 +111,7 @@ fn replacing_serial_selection_and_lowering_preserves_the_macro_pipeline() {
         let policy = library.compile(&input, source).unwrap();
         let stock = policy.plan(&input, &facts, None, Default::default()).unwrap();
         let custom = policy.plan_with(&input, &facts, None, Default::default(), replacement).unwrap();
-        assert_eq!(custom.serial[&0].execution_model, expected);
+        assert_eq!(custom.stock().unwrap().serial[&0].execution_model, expected);
         assert_eq!(custom.pipeline, stock.pipeline);
         custom.pipeline
     };

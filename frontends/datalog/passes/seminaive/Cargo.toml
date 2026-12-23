@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 cq-datalog-support.workspace = true
+cq-dependencies.workspace = true
 cq-lang-datalog-strata.workspace = true
 cq-lang-datalog-seminaive.workspace = true
 cq-order.workspace = true

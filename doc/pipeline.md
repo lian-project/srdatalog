@@ -99,8 +99,11 @@ execution model. Do not rewrite compiler macro arguments or JSON fields.
 
 ### Stock schedule vocabulary
 
-These are the exports of `Library::standard()`, **not keywords**. The
-guide check compares this list to `Library::vocabulary()` in both directions.
+These are the combined exports of `Library::standard()`, **not keywords**.
+`cq-cost plan` and `cq-compile` link the first line plus the selected target's
+package (serial CPU, parallel CPU or GPU). An unlinked name is an error even
+in an unselected arm. The guide check compares the combined list to
+`Library::vocabulary()` in both directions.
 The grammar provides sequencing, blocks, `require`, finite parameters,
 `match`, first-order `fn` graphs and `return`. The library defines the
 properties, constant values and constructor signatures.
@@ -277,9 +280,9 @@ The [kernel](../planning/schedule/src/lib.rs) has no dependencies on a compiler,
 
 The [Datalog interpreter](../planning/planners/cost/src/cost/formula/schedule.rs)
 knows sequence, focus and leaf rules. Its
-[stock packages](../planning/planners/cost/src/cost/formula/schedule/packages.rs)
+[stock packages](../planning/planners/cost/src/cost/formula/schedule/packages/stock.rs)
 provide the vocabulary. `Library::standard()` links `core`, `serial`,
-`parallel` and `device` at the root for `cq-cost`. To give an application
+`parallel` and `device` at the root for inventory and multi-target tools. To give an application
 different names or fewer capabilities, link just the packages it needs:
 
 ```rust
@@ -416,8 +419,24 @@ do not automatically load application refiners.
 
 ### Replacing the join-order analysis
 
+For order advice without macro generation, depend on `cq-cost` with
+`default-features = false`. `cq_cost::cost::OrderRequest::analyze` accepts
+an optional policy, `join_orders` (variant to source occurrence sequence)
+and `valuations` (variant to recorded VO hash). The same production checks
+run after selection. No schedule parser, parallel partitioner or GPU backend
+is needed.
+
+To supply your own compiler, set `default-features = false` and
+`features = ["providers"]` on `cq-cost`. This adds the schedule and graph
+interpreters, `PlanSearch`, `MacroPlanner` and the common Datalog macro
+emitter. It does not select a backend. Link your own `native::Package` or
+use `native::register::<P>()` for a private output. The default `stock`
+feature adds the built-in providers, target shortcuts and CLI. Without it,
+CPU-par Datalog records are rejected rather than skipping the partition
+certificate check. `device-replay` adds the GPU incumbent checker.
+
 `Library::propose` compares whole schedules. To replace the analysis **inside**
-the relational solver, implement `schedule::OrderPolicy` in a composition
+the relational solver, implement `cq_cost::cost::OrderPolicy` in a composition
 crate. The [external example](../tools/order_policy.rs) uses its own
 `cq_schedule::Theory` to derive connected binary joins. The policy specifies
 which occurrence should be probed. With that package installed as `lab`:
@@ -1070,8 +1089,10 @@ The route is ordered; swapping its operations is a type error.
    consumed without removing it. An unconsumed coordinate rejects the
    program unless its domain supplies a solver interpretation. A domain
    with `LOWER` contributes to a typed request once per solved key. The
-   stock solver's request is `PlanConstraints`; an extension can use its
-   own request without changing that type or the CLI.
+   Datalog solver reads `PlanConstraints` for orders, valuations and
+   per-variant properties. The stock providers read `native::StockConstraints`
+   for prices, ratios and recursion. Both are `Request` implementations;
+   extensions can supply their own without changing either type or the CLI.
 3. During planning, the specialized passes run against owned queues in
    source order. Their port identities and intermediate artifacts are
    offline only. The saved formula contains the residual pipeline, not a
@@ -1751,6 +1772,99 @@ specialization or hoisting and without a round observer. It checks all
 snapshots, not just reachable states. It neither changes generated code
 nor establishes that a smaller state is faster.
 
+### Inferring stored columns
+
+Omit `stored` to have the planner derive a catalogue from the query and
+its producers. This also works for `views::require_maintenance` and
+`views::maintenance`. Writing `stored {}` still proposes **no** views.
+
+```text
+fn(tokens) {
+    update <- views::representations[paths, 1, 100000,
+        incoming { D(y) :- Reach(_,y); E(x,y) :- Edge(x,y); }
+        temporary {}
+        query { Answer(y) :- Reach(_,y); }
+    ](tokens);
+    return update;
+}
+```
+
+For `Paths` with `Edge` declared before `Reach`, this infers
+`stored { E(x,y) :- Edge(x,y); D(y) :- Reach(_,y); }`. The answer needs
+the destination. To extend a path, its destination must match the next
+edge's source; both edge columns are needed, but the path's origin is
+not. Replay with `paths.state=11` and `paths.round=direct`.
+
+Starting from every query arm, follow the producers of every body
+relation. Keep both sides of every variable equality, including within
+one atom, and propagate needed head columns back to their bindings
+until no demand changes. Each reached relation contributes one
+projection, in declaration order with columns in schema order. A read
+with no needed columns still tests presence. Unreached relations have
+no slot. Before search, `request.representations(source)?.projection(i)`
+reports the source declaration and column ordinals for catalogue slot
+`i`, all zero-based. Use the winner's retained positions for feedback.
+
+This is the least solution of those **syntactic** requirements, not
+necessarily the smallest state that can answer the query. Redundant
+rules may cause overestimation. The batch interface is never inferred:
+the ordinary maintenance checks can reject the proposal if a batch
+hides needed information. Use explicit `stored` for other projections,
+multiple views of a relation or joins. The linear dependency analysis
+precedes the existing bounded synthesis search.
+
+For a new provider with the same kind of dependency, use the standalone
+[`cq-dependencies`](../planning/dependencies/src/lib.rs) crate. Number
+the properties locally. Each edge `i → j` says that requiring `i` also
+requires `j`. Start with the consumer's requirements, not every property
+the producer can deliver:
+
+```rust
+let inputs = [vec![1], vec![0, 2], vec![], vec![3]];
+let mut pending = vec![0];
+let needed = cq_dependencies::closure(inputs.len(), &mut pending, |i| {
+    inputs[i].iter().copied()
+});
+assert_eq!(needed, [true, true, true, false]);
+```
+
+The callback must describe fixed finite dependencies. If a requirement
+arises **only when both** `i` and `j` are requested, two independent
+edges do not express it. Use [Horn implications](../planning/dependencies/src/horn.rs)
+instead. Each rule needs **all** its premises. An empty premise list
+fires unconditionally. A cycle cannot supply its own initial fact.
+
+```rust
+use cq_dependencies::horn::{Rule, saturate};
+
+let rules = [Rule { premises: vec![0, 1], conclusions: vec![2] }];
+assert_eq!(saturate(3, &rules, &[0], &[]).unwrap().known, [true, false, false]);
+assert_eq!(saturate(3, &rules, &[0, 1], &[]).unwrap().trace, [0]);
+```
+
+The last argument optionally fixes a subsequence of rule positions, called
+drivers. Before each driver and after the last, fire ready non-drivers in
+source priority order. A blocked driver reports its first missing premise.
+`trace` records even checks with no conclusions. For full scheduling,
+require `trace.len() == rules.len()`; for inference, use `known` even if
+some rules never fire. No schedule-language registration is needed to
+use either solver inside a provider.
+
+For stateful providers, justify that agreement
+on a property and its dependencies before an update implies agreement
+on that property afterward. Then agreement on the computed set suffices
+for the requested observations after any common sequence of updates.
+This [local proof obligation](formal/proofs/calculus/DependencyClosure.v)
+belongs to the provider; reachability alone does not establish it.
+
+For correlated properties, make the proof about the **whole set**.
+For example, `(0,0), (1,1)` and `(0,1), (1,0)` agree on each column
+separately but disagree on whether the columns are equal. You can
+union the requirements of two query arms, but the matching values must
+still come from the same row. The [recursive example](formal/proofs/calculus/ColumnSimulation.v)
+proves this for successive batches, including batches that differ in
+columns outside the inferred projection.
+
 ### Compiling an insertion program
 
 `views::maintenance` takes the same arguments as the guard above but
@@ -2155,8 +2269,9 @@ and check the input and residual identities. No dataset or GPU is needed.
 Inspect the **linked** stock packages with
 `cargo run --locked -q -p cq-datalog-schedules --bin cq-compile -- --inventory`.
 The JSON separates compiler graph names (including `cq::` and `rule::`),
-registered macro prefix paths, schedule names and backend operations. These
-are registrations, not all legal arguments, IR fields or implicit choices
+registered macro prefix paths, schedule names and backend operations. The
+last two lists are unions across stock targets, not the scope of a single
+plan. These are registrations, not all legal arguments, IR fields or implicit choices
 inside those operations. For example, `schedule[by_head]` invokes one
 registered operation whose package parses `by_head`. It is not a second
 planner keyword. An application can inspect its own `Library::vocabulary()`
@@ -2194,7 +2309,7 @@ With `--source` the default result is **Round IR**. `--emit rust` expects a grap
 | [Rule focus](../planning/planners/datalog/src/focus.rs) | Open one host rule version, run a [MiniLinq subgraph](#scheduling-minilinq-inside-a-rule), reassemble the checked Round | The child must preserve Physical and its consumer obligations. |
 | [Filtered views](../planning/planners/datalog/src/views.rs) | Materialize individual occurrences or keep their filters inline | The specialization pass re-derives the requested substitutions, residual predicates and exact source erasure. |
 | [Wave grouping](../planning/planners/datalog/src/waves.rs) | Observe phase order, regroup synchronous work, check the result against a width bound | The private order records each component's seed and step visits separately. Regrouping preserves those lists and recalculates publication. Width counts rule holes, **not** workers. |
-| [Query constraints](../planning/planners/cost/src/cost/formula/schedule/packages.rs) | The per-rule, per-version and relation settings in the table above | The stock target checks applicability and consumes the constraints before lowering. |
+| [Query constraints](../planning/planners/cost/src/cost/formula/schedule/packages/stock.rs) | The per-rule, per-version and relation settings in the table above | The stock target checks applicability and consumes the constraints before lowering. |
 
 These are linked capabilities, not keywords. A `fn` abstracts over one artifact; `<-` sequences computations. `&r` borrows; `r` moves; `return` must leave no live intermediate value. Each alternative must have the same input, output and goal types, **not** the same internal types. For example, given a checked `round` with several step holes:
 
@@ -2308,6 +2423,16 @@ No search, receipt lookup or ranking runs in the query.
   bound on intermediate transformations or on work inside the rule planner.
 - Stock joint planning defaults to **serial CPU**. Each target reconstructs
   the incumbent Round through the macro's advice path and requires equality.
+  It also compares each recorded valuation with the nested planner's result
+  on replay without the evidence attachment. A valid imported lookup followed
+  by expansion is not interchangeable with one full read, even when both
+  have the same first-read order. For an order-only constraint on a
+  single export, use `original(join_order);`. If the default compiler
+  would read a different relation first, the planner requests the recorded
+  order explicitly and checks the result. If only the read phases differ,
+  it prices the replayed reads rather than the imported ones.
+  `original(valuation);` fails if the recorded phases cannot be reproduced.
+  Neither bypasses the incumbent check in a joint search.
   A custom MiniLinq stage or wave schedule that this path would drop is an
   error. Use direct Rust emission or a matching application backend instead.
   Exporting records alone does not certify that an arbitrary consumer
@@ -2395,6 +2520,18 @@ export and planning. Collect evidence for that target and configuration
 before attaching it to the query. Omit `--schedule` to start with automatic
 rule planning. The target selects a provider, not a new language keyword.
 
+For a graph returning your own type, use
+[`cq_datalog_schedules::search_rounds`](../planning/planners/datalog/src/lib.rs)
+with a function `Output -> Result<Program>` where `Program` is Round.
+It runs on each reached result, including replay, before export and pricing.
+Check the evidence that would be discarded. An error stops the search.
+If a later decision needs information that cannot be recovered from Round,
+retain it in an application recording instead. The
+[reservation example](../planning/planners/datalog/tests/application.rs)
+recomputes scratch space from the actual wave boundaries and rejects stale
+claims. The stock [host](../planning/planners/datalog/src/host.rs) uses
+identity for CPU and GPU and `project_sharded` for parallel CPU.
+
 For parallel CPU the graph must return the partitioned program. The
 certificate contains choices not stored in Round; an unsupported wrapper
 is rejected before export. This example uses synchronous execution:
@@ -2472,7 +2609,7 @@ find_push_rules compile_serial assemble_serial chunks_per_worker partition_scans
 | Parallel CPU | `chunks_per_worker` | `partition_scans` | Chunk counts paired with the corresponding scans |
 | GPU | `plan_expansion` | `compile_gpu` | Expansion buffers, recursive evaluation and per-rule execution settings |
 
-These names belong to a [linked library](../planning/planners/cost/src/cost/formula/native.rs), not the grammar. Start with an empty `Library`, install only `native::serial_operations()`, `parallel_operations()` or `device_operations()` as needed, or use `native::library()` for all three. Add operations with `analysis`, `pass` or `binary_pass`. The compiler graph receives the selected plan, not evidence or candidate prices. The [independent serial implementation](../planning/planners/cost/tests/support/stock.rs) uses `tuning::serial_prices` and `emit::serial_base` without calling the stock selector or terminal emitter.
+These names belong to a [linked library](../planning/planners/cost/src/cost/formula/native/stock.rs), not the grammar. Start with an empty `Library`, install only `native::serial_operations()`, `parallel_operations()` or `device_operations()` as needed, or use `native::library()` for all three. Add operations with `analysis`, `pass` or `binary_pass`. The compiler graph receives the selected plan, not evidence or candidate prices. The [independent serial implementation](../planning/planners/cost/tests/support/stock.rs) uses `tuning::serial_prices` and `emit::serial_base` without calling the stock selector or terminal emitter.
 
 A compiler can also replace the two-operation graph with a single
 [checked pass](../planning/planners/cost/tests/support/fused.rs) in an
@@ -2569,12 +2706,66 @@ without pricing. Call `candidate.emit(context)` on the winner only.
 A graph that changes the plan fails before eligibility or pricing; a
 retained plan owner prevents emission.
 
+For an independent package using two DDisasm rules, see
+[`ddisasm-order`](../planning/examples/ddisasm-order/src/lib.rs). Its
+[private plan and validator](../planning/examples/ddisasm-order/src/order.rs)
+choose which input drives each join. The tests compare CPU results for
+source order, automatic selection and a manual pin, replay the selections,
+and reject a changed projection before pricing. Run from the repository root:
+
+```sh
+cargo test --locked --manifest-path planning/examples/ddisasm-order/Cargo.toml
+```
+
+When alternatives depend on a checked observation, use
+`Observation::alternatives` to supply the domain and `Observation::for_goal`
+to reuse the observation for eligibility or pricing. Replay must still
+check eligibility; it need not recompute prices.
+
 ### Using a Datalog recording
 
 To use the Datalog solver, also implement `native::Provider` with
 `Context<'a> = LoweringContext<'a>` and `Error = ExportError` on the backend.
-The three defaults use this API. Pass `native::register::<P>()`
-in place of the target to `native::parse_with` or `Compiler::new`. `select`
+The three defaults use this API. For a `CodegenPlan` backend, link the
+provider, rule vocabulary, graph operations and editable schedule together:
+
+```rust
+let package = native::Package {
+    provider: native::register::<Application>(),
+    rules, operations: packets, print,
+};
+let (planner, strategy) = MacroPlanner::link(
+    package, &facts, None, Default::default(), source, Default::default(),
+)?;
+let (plan, receipt) = planner.plan(&input, strategy, pins, mode)?;
+let text = package.schedule(&input, &plan)?;
+```
+
+`rules` and `packets` each build a `Result<Library>`. Only `rules` extends
+the common Datalog selectors and order constraints. `print` adds renderers
+to the common order printer. Use the same package to read the saved text.
+The [batch provider](../planning/planners/cost/tests/support/batched.rs)
+uses `emit::common` for the solved logical program and supplies its own
+vectorization pass. Its `width` constraint is checked on the emitted queue.
+Its whole-program `limit_lanes(n)` operation denotes an upper bound, so
+`limit_lanes(32); limit_lanes(64);` has the same meaning as `limit_lanes(32);`.
+`LaneLimit::validate` rejects a bound below the smallest batch.
+`LaneLimit::check` reads the actual stage after edits, not the reported width.
+A provider can also call `env.constraints().check_plan(plan)` before
+lowering to check properties defined on that plan type. Properties on
+other types are not checked by this call. The final macro check remains
+mandatory. Run this example and the private cursor tests without stock:
+
+```sh
+cargo test --locked -p cq-cost --no-default-features --features providers --test providers
+```
+
+The [private packet example](../planning/planners/cost/tests/support/native.rs)
+uses `backend(push)` as its own rule notation and `generate` for its graph;
+it does not import the serial CPU vocabulary. A stock `Target` in place of
+`package` selects the corresponding default. For custom libraries assembled
+at run time or non-macro results, pass `native::register::<P>()` to
+`native::parse_with` or `Compiler::new`. `select`
 proposes a plan; `validate` checks it against the solved query. The linked
 `GRAPH` maps `Rc<P::Plan>` to `P::Program`. `check` compares the result
 against the same decision before `emit` receives ownership. `ENTRY` names
@@ -2590,11 +2781,58 @@ failure stops publication, not a retry. [The cursor consumer](../planning/planne
 checks both rule orders, pins the graph and replays both decisions.
 For a typed provider returning `CodegenPlan`, use `winner.emit_macro()`
 to obtain a replayable Datalog pipeline. `winner.emit()` returns the raw
-assembly: serializing its `program` field alone would discard per-variant
+`CodegenPlan`: serializing `code.assembly.program` alone would discard per-variant
 routes held separately until encoding.
 `MacroPlanner::plan_exports` accepts either the fixed compiler or a linked
-graph strategy from `native::parse_with`. Its edits target `CodegenPlan`,
-not the provider's private plan.
+graph strategy from `native::parse_with`. Its edits target `MacroAssembly`,
+not the provider's private plan, report or validator.
+
+Return `assembly.bind(report, check)` from the emitter. The planner checks
+the final assembly against that same report after all edits and request
+checks, before encoding. This also runs on replay and when nothing was
+pinned. A failed check aborts publication. The [batch provider](../planning/planners/cost/tests/support/batched.rs)
+checks its chosen width against the actual stage of its single rule:
+
+```rust
+struct Batches { width: usize }
+impl PlanReport for Batches {
+    const COLUMNS: &'static [Column<Self>] = &[("batch_width", |b| &b.width)];
+}
+// In the emitter:
+assembly.bind(Batches { width }, |selected, output, _variants| {
+    let stage = output.queue(0).and_then(|q| q.stage.as_ref())
+        .ok_or_else(|| ExportError("missing batch stage".into()))?;
+    Batched::check(stage, &selected.width)
+})
+```
+
+`output.queue(v)` returns the override for variant `v` or the fallback,
+never a merge. Use `assembly.rule_pipeline(v)` to edit one queue or
+`assembly.program_mut()` to edit the outer configuration. Stock emitters
+retain their original outer passes and reject changes to those packets;
+a custom provider can supply its own agreement relation.
+The third argument is the number of Seminaive variants.
+Check the observations your provider promises, including unpinned choices.
+For example, changing the last stage from 8 lanes to 32 invalidates an
+8-lane report even if both satisfy a 64-lane limit. A provider still owes
+the argument that its checker and the encoded passes agree.
+
+The planner moves that value into `PhysicalPlan.details`. Access it with
+`details.get::<Batches>()`; the Rust type, not `batch_width`, identifies
+the report. The named projections run only for serialization. Empty names,
+duplicates and the common keys `report`, `pipeline`, `pipeline_hash`,
+`tuning`, `input_hash`, `variants`, `join_orders` and `valuations` are
+rejected. Report columns are not instructions and are not
+part of the pipeline hash. Replay recomputes them. The stock emitters use
+the same interface: `plan.stock()?.serial` replaces `plan.serial` in Rust;
+the stock JSON keys and the `datalog!` input are unchanged.
+
+`PlanReport::tuning` can project the provider's bound requests into the
+JSON `tuning` object. The default adds no fields. Use
+`plan.tuning.details.get::<LaneLimit>()` to read this example's bound,
+or `plan.tuning.constraints.join_orders` for the common numeric request.
+The two are separate from `plan.details`: the user may allow up to 32
+lanes while the compiler chooses 8.
 
 Use `native::printer::Printer::standard()` and add `global` or `rule`
 renderers to include application choices in an editable schedule. Renderers
@@ -2606,7 +2844,7 @@ determines which recordings the provider accepts. `Target` describes a
 stock recording family and chooses defaults for the stock CLI; it is not
 a registry of all compiler implementations. A new provider can consume an
 existing Datalog recording without changing that enum. The evidence wire
-format, Datalog solver, stock report, macro ABI and runtime protocols are
+format, Datalog solver, macro ABI and runtime protocols are
 still concrete. A new field in one of those contracts needs a reader and
 a writer; registering a name cannot extend a wire format.
 
@@ -2680,7 +2918,8 @@ assembly edit; `edit_with` can specialize it using the focused variants
 and bound facts. Its `EditContext` exposes the input and `request::<R>()`,
 not the solver's proposals. Every edit must accept `A` **before** lowering begins.
 Edits run in source order, then the graph produces `B`, then requests
-check that final result. Only a macro-specific edit requires `CodegenPlan`.
+check that final result. A macro-specific edit targets `MacroAssembly`;
+a macro output request inspects `CodegenPlan` through `.assembly` and `.details()`.
 See the [vector-to-byte example](../planning/planners/cost/tests/support/requests.rs).
 
 `Schedule::realize` is the equivalent interface for a Rust transformation
@@ -2838,9 +3077,32 @@ These directives go **inside** `::cq_datalog::passes::seminaive(...)`. The [pars
 
 - `driver(written_order);` is the default upstream permutation. `driver(delta_first);` prioritizes the delta. This does not disable the nested CQ planner.
 - `plan(Extend, order(Path@1, Path@0));` prioritizes the listed occurrences. Unnamed positive atoms retain written priority. The compiler still checks bindings, dependencies and legality.
+  A whole-atom order may cross a guard or binding. For example, in
+  `Q(*z) :- A(x), B(y), let z: i32 = (*x + *y), C(z);`, `order(B, A, C)`
+  puts the binding after both inputs. `order(B, C, A)` fails: `C` needs
+  `z` before `A` supplies `x`. Orders with partial reads stay within the
+  first positive interval.
+  Count **all** original body clauses from zero, including checks and
+  bindings. In `Q(*z) :- A(x), if *x > 0, B(*z + *x, z), C(*w + 1, w);`,
+  `order(C@3, A@0, B@2)` is legal: `C` supplies its own `w`, but `B`
+  needs `x` from `A`. Do not count bindings or equalities generated by
+  normalization, even in `min_driven` sites.
+  If Rust syntax hides dependencies (for example, `if accept!(x)`),
+  the same query names must be in scope at that expression after reordering.
+  Moving a new binder in front of the macro can capture a host name.
+  Use an ordinary function call with explicit inputs to allow more orders.
 - `plan(Extend, order(Path@0, Path@1(y), Path@1));` requests a partial lookup on bound `y` before expanding the right tuple. A partial read can also introduce one variable. Each partially read occurrence needs a full read. `min_driven(R@0, S@1)` after an order requests a checked intersection at those occurrences, not a general heuristic; it requires a matching physical site and `cq-rewrites`.
 - `difference(at_merge)` keeps the committed-row test at admission. `difference(at(level 2))` places it after the second positive read, once all head variables are bound. Levels are **one-based**. This does not remove within-round deduplication. GPU uses admission, not `difference(at(...))`.
 - `hoist_invariants;` moves eligible frozen filters out of recursion. `factorize_deltas;` applies to eligible roots; `factorize_deltas(1, 2);` selects variants. `factorize_deltas(rejoin_payload);` permits rejoining deferred columns. See [the checked transformations](../frontends/datalog/facade/configuration/src/passes.rs).
+  When a variant reads a delta twice, `join_order` names its source
+  occurrence **once**, at the first read. For example, for
+  `Out(*h,*y) :- S(x,y), Out(h,x), R(h,t);` the physical reads can be
+  `Out(_,x), S(x,y), Out(h,x), R(h,t)` while the source order is
+  `[Out, S, R]`. The recorded split fixes when `h` is restored. Planning
+  keeps that valuation and rejects a conflicting order or a disabled
+  factor root. To compare against an unsplit plan, export the unmodified
+  rule without the rewrite. When applying just `plan(...)` advice, keep
+  the original factorization directive; the generated pipeline includes it.
 
 On an unadvised pipeline, `cq = pipeline { plan = ::mini_linq::passes::plan(no_reduce); };` disables the default reduction. Do not also give that planner conflicting arguments through rule advice. An order must have a planner that can accept it.
 
@@ -2958,7 +3220,28 @@ let result = formula::plan_constrained(&input, &evidence, None, Default::default
     &pins, |env| env.standard())?;
 ```
 
-Use a variant from `.parallel.variants`. `PlanConstraints::restrict` intersects pins over matching rule origins and rejects conflicts. `CodegenPlan::on_rules` edits matching inner configurations; `rule_pipeline(v)` copies the fallback on first use. The planner emits the two route maps from this single definition. See the [parallel replay](../planning/planners/cost/tests/parallel_formula.rs) and [per-variant composition](../planning/planners/cost/tests/partition.rs) examples.
+Use a variant from `.parallel.variants`. `PlanConstraints::restrict` intersects pins over matching rule origins and rejects conflicts. `MacroAssembly::on_rules` edits matching inner configurations; `rule_pipeline(v)` copies the fallback on first use. The planner emits the two route maps from this single definition. See the [parallel replay](../planning/planners/cost/tests/parallel_formula.rs) and [per-variant composition](../planning/planners/cost/tests/partition.rs) examples.
+
+For whole-program settings, bind the provider's request alongside any
+`PlanConstraints` in the same `Requests`. For example, force ordinary
+rounds and set the `Path` maintenance ratio on a GPU recording:
+
+```rust
+use cq_cost::cost::formula::{native::StockConstraints, schedule::{Requests, Schedule}};
+
+let mut requests = Requests::default();
+let stock = requests.require::<StockConstraints>();
+stock.sweep = Some(false);
+stock.ratios.insert("Path".into(), 4);
+let schedule = Schedule::from_requests(&input, requests)?;
+let plan = schedule.plan(&input, &evidence, None, Default::default())?;
+```
+
+This API accepts resolved values, not a list of assertions. Use the
+schedule language to intersect constraints. Binding validates each request
+against the export and checks applicable postconditions after edits.
+`host_rates`, `ratios` and `sweep` moved from `PlanConstraints` to
+`StockConstraints`; the stock JSON paths above are unchanged.
 
 ## What the language means
 

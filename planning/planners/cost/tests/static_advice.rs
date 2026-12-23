@@ -1,74 +1,20 @@
 use cq_cost::{cost::{self, advice::{AdviceList, compile_datalog_advice}}, export::{self, CheckInput}};
-use cq_cost_model::{self as model, Decision, record::{self, Configuration, Target}};
+use cq_cost_model::{self as model, Decision, record::{self, Target}};
 use cq_load::{stats::{ColumnSpec, DistinctMode, RelationSpec}, stats_manifest::{DatasetRequest, RelationInput, REQUEST_SCHEMA}, stats_source::SourceOptions};
 use cq_evidence::{self as ev, Claim, DatasetEvidence, Fact, Provenance, Rational, RelationSemantics, ScalarDomain, Source, TargetEvidence, Unit};
 use quote::{ToTokens, quote};
-use std::{path::PathBuf, sync::atomic::{AtomicUsize, Ordering}};
+#[path = "support/advice.rs"]
+mod advice;
+use advice::{Fixture, config, evidence, program};
 
+#[path = "support/width.rs"]
+mod width;
 #[path = "support/native.rs"]
 mod native;
 #[path = "support/requests.rs"]
 mod requests;
 #[path = "support/stock.rs"]
 mod stock;
-#[path = "support/provider.rs"]
-mod provider;
-
-struct Fixture(PathBuf);
-impl Fixture {
-    fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let path = std::env::temp_dir().join(format!("cq-static-advice-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-        std::fs::create_dir(&path).unwrap();
-        std::fs::write(path.join("R.csv"), (0..20).map(|x| format!("{x},0\n")).collect::<String>()).unwrap();
-        std::fs::write(path.join("S.csv"), "0,7\n").unwrap();
-        Self(path)
-    }
-}
-impl Drop for Fixture { fn drop(&mut self) { std::fs::remove_dir_all(&self.0).unwrap(); } }
-fn config() -> Configuration {
-    Configuration { compiler_hash: record::sha256("explicit test compiler"), target: Target::Cpu, invocation: "static advice fixture".into() }
-}
-fn evidence(files: &Fixture) -> DatasetEvidence {
-    let request = DatasetRequest {
-        schema: REQUEST_SCHEMA.into(), name: "cost-fixture".into(), date: "2026-11-05".into(), formulation: "cost-test".into(),
-        hash_mode: ev::HASH_MODE.into(), distinct: DistinctMode::Exact, metadata: Vec::new(),
-        relations: ["R", "S"].into_iter().map(|name| RelationInput {
-            relation: RelationSpec { name: name.into(), semantics: RelationSemantics::Set,
-                columns: ["c0", "c1"].into_iter().map(|name| ColumnSpec { name: name.into(), domain: ScalarDomain::SignedInteger }).collect(), key_sets: Vec::new() },
-            path: format!("{name}.csv"), options: SourceOptions::default(), missing_as_empty: false,
-        }).collect(),
-    };
-    let mut evidence = request.collect(&files.0).unwrap();
-    let unit = |id: &str| Fact {
-        id: id.into(), source: Source::Declared, claim: Claim::Equal,
-        value: Some(Rational { numerator: "1".into(), denominator: "1".into() }), lower: None, upper: None,
-        dataset_hash: evidence.dataset.hash.clone(), unit: Unit::DeclaredRowWork,
-        provenance: Provenance { producer: "test reference policy".into(), method: "explicit h=m=1 normalized row-work policy, not hardware calibration".into(), locator: "static_advice.rs".into(), run: None, artifact_hash: None },
-    };
-    evidence.targets.insert("cpu".into(), TargetEvidence {
-        unit: Unit::DeclaredRowWork, configuration_hash: record::sha256(serde_json::to_vec(&config()).unwrap()),
-        build_per_row_h: unit("cpu.h"), merge_per_row_m: unit("cpu.m"), index_per_group_g: None, scan_per_row_s: None, partition: None,
-    });
-    evidence.check().unwrap();
-    evidence
-}
-fn program(evidence: &DatasetEvidence) -> record::PlannerInput {
-    let json = evidence.canonical_json().unwrap();
-    let source = quote! {
-        struct Join;
-        relation R(c0:i64,c1:i64) = (r);
-        relation S(c0:i64,c1:i64) = (s);
-        relation Out(c0:i64,c1:i64);
-        declared_evidence #json {
-            R = "R" full [c0="c0",c1="c1"];
-            S = "S" full [c0="c0",c1="c1"];
-        }
-        output Out;
-        Seed: Out(*x,*z) :- R(x,y), S(y,z);
-    }.to_string();
-    export::compile_datalog(&source, config()).unwrap()
-}
 
 #[test]
 fn invariant_bridges_strengthen_both_recursive_probes_only_when_requested() {
@@ -167,7 +113,7 @@ fn schedule_restrictions_compose_and_checked_search_replays() {
     assert_eq!(replay(&saved).unwrap().pipeline, auto.pipeline);
     let use_recorded = replay("rule(Seed) { require join_order == [R, S]; require execution_model == push; }").unwrap();
     assert_eq!(use_recorded.report.holes[0].candidates[use_recorded.report.holes[0].selected].plan.order, [0, 1]);
-    assert_eq!(use_recorded.serial[&0].execution_model, ExecutionModel::Push);
+    assert_eq!(use_recorded.stock().unwrap().serial[&0].execution_model, ExecutionModel::Push);
     assert_eq!(replay("rule(Seed) { require join_order == [S, R]; }").unwrap().pipeline, auto.pipeline);
     for invalid in [
         "require join_order == [];", "require join_order == [R, R];", "require join_order == [R, S@0];",
@@ -178,14 +124,14 @@ fn schedule_restrictions_compose_and_checked_search_replays() {
     }
 
     let projected = replay("original(join_order); original(execution_model);").unwrap();
-    assert_eq!(projected.serial[&0].execution_model, ExecutionModel::Pull);
-    assert_eq!(projected.tuning.join_orders[&0], [0, 1]);
+    assert_eq!(projected.stock().unwrap().serial[&0].execution_model, ExecutionModel::Pull);
+    assert_eq!(projected.tuning.constraints.join_orders[&0], [0, 1]);
     let order = parse("rule(Seed) { original(valuation); }");
     let push = parse("from_zero { require execution_model == push; }");
     let combined = schedule::sequence(vec![push, order.clone()]);
     let alternatives = [order, combined];
     let (proof, chosen) = schedule::search(&input, &facts, None, Default::default(), alternatives, |f| {
-        Ok(match f.serial[&0].execution_model { ExecutionModel::Push => 1, ExecutionModel::Pull => 3 })
+        Ok(match f.stock().unwrap().serial[&0].execution_model { ExecutionModel::Push => 1, ExecutionModel::Pull => 3 })
     }).unwrap().unwrap();
     let policy = schedule::check(&input, &proof).unwrap();
     let replay = policy.plan(&input, &facts, None, Default::default()).unwrap();
@@ -394,7 +340,7 @@ fn schedule_symbolic_search_checks_conditional_pins_and_replays_a_custom_ranking
     let candidates: Vec<_> = plans.candidates().collect();
     assert_eq!(candidates.len(), 2);
     let (receipt, winner) = plans.select(candidates.into_iter().rev(), |f| {
-        Ok(match f.serial[&0].execution_model { ExecutionModel::Push => 1, ExecutionModel::Pull => 3 })
+        Ok(match f.stock().unwrap().serial[&0].execution_model { ExecutionModel::Push => 1, ExecutionModel::Pull => 3 })
     }).unwrap();
     assert_eq!(receipt["mode"], "manual");
     assert_eq!(receipt["join::execution_model"], "stream");
@@ -415,14 +361,18 @@ fn unnamed_rules_can_reorder_and_delivery_is_independent_of_an_order_pin() {
     let evidence = evidence(&files);
     let source = program(&evidence).source.replace("Seed :", "");
     let input = export::compile_datalog(&source, config()).unwrap();
-    let mut t = PlanConstraints {
-        input_hash: Some(input.input_hash.clone()),
-        host_rates: Some(HostRates {
-            pull: Price { startup: 0, per_work: 3 },
-            push: Price { startup: 1, per_work: 1 },
-        }), ..Default::default()
+    use formula::{native::StockConstraints, schedule::{Requests, Schedule}};
+    let rates = HostRates {
+        pull: Price { startup: 0, per_work: 3 },
+        push: Price { startup: 1, per_work: 1 },
     };
-    let compile = |t: &PlanConstraints| formula::plan_constrained(&input, &evidence, None, Default::default(), t, |env| env.standard()).unwrap();
+    let mut t = PlanConstraints::default();
+    let compile = |t: &PlanConstraints| {
+        let mut requests = Requests::default();
+        *requests.require::<PlanConstraints>() = t.clone();
+        requests.require::<StockConstraints>().host_rates = Some(rates);
+        Schedule::from_requests(&input, requests).unwrap().plan(&input, &evidence, None, Default::default()).unwrap()
+    };
     let free = compile(&t);
     let library = formula::schedule::Library::standard().unwrap();
     let policy = library.compile(&input, "execution_costs(push => price(1,1), pull => price(0,3));").unwrap();
@@ -431,7 +381,11 @@ fn unnamed_rules_can_reorder_and_delivery_is_independent_of_an_order_pin() {
     let edited = formula::native::schedule(&input, &priced).unwrap();
     let restored = library.compile(&input, &edited).unwrap()
         .plan(&input, &evidence, None, Default::default()).unwrap();
-    assert_eq!(restored.tuning.host_rates, t.host_rates);
+    assert_eq!(restored.tuning.details.get::<StockConstraints>().unwrap().host_rates, Some(rates));
+    let json = serde_json::to_value(&restored.tuning).unwrap();
+    assert_eq!(json["host_rates"], serde_json::to_value(rates).unwrap());
+    assert_eq!(json["ratios"], serde_json::json!({}));
+    assert_eq!(json.get("sweep"), Some(&serde_json::Value::Null));
     let mut linked = formula::schedule::packages::core().unwrap();
     linked.install("cpu", formula::schedule::packages::serial().unwrap()).unwrap();
     let mut lab = formula::schedule::Library::default();
@@ -446,12 +400,12 @@ fn unnamed_rules_can_reorder_and_delivery_is_independent_of_an_order_pin() {
         require cpu::execution_model == lab::model(stream);
     ").unwrap().plan(&input, &evidence, None, Default::default()).unwrap();
     assert_eq!(custom.pipeline, priced.pipeline);
-    assert_eq!(custom.tuning.host_rates, t.host_rates);
+    assert_eq!(custom.tuning.details.get::<StockConstraints>().unwrap().host_rates, Some(rates));
     let saved = formula::native::schedule(&input, &custom).unwrap();
     let replayed = library.compile(&input, &saved).unwrap()
         .plan(&input, &evidence, None, Default::default()).unwrap();
     assert_eq!(replayed.pipeline, custom.pipeline);
-    assert_eq!(replayed.tuning.host_rates, t.host_rates);
+    assert_eq!(replayed.tuning.details.get::<StockConstraints>().unwrap().host_rates, Some(rates));
     for invalid in [
         "cpu::execution_costs(push => price(1,1), lab::model(stream) => lab::baseline);",
         "cpu::execution_costs(lab::flat(1) => price(0,3), push => lab::baseline);",
@@ -471,7 +425,7 @@ fn unnamed_rules_can_reorder_and_delivery_is_independent_of_an_order_pin() {
         assert!(library.compile(&input, invalid).is_err(), "{invalid}");
     }
     assert_eq!(free.report.holes[0].decision, Decision::Changed);
-    assert_eq!(free.serial[&0].execution_model, ExecutionModel::Push);
+    assert_eq!(free.stock().unwrap().serial[&0].execution_model, ExecutionModel::Push);
     let replay = |text: &str| {
         let program: cq_datalog_configuration::DatalogConfiguration = syn::parse_str(text).unwrap();
         cq_datalog_configuration::compile_round(&program.resolve_entry(false).unwrap(), source.parse().unwrap()).unwrap()
@@ -481,7 +435,7 @@ fn unnamed_rules_can_reorder_and_delivery_is_independent_of_an_order_pin() {
     assert_eq!(result.storage.seminaive.variants[0].order, [1, 0]);
     t.valuations.insert(0, input.holes[0].vo_hash.clone());
     let pinned = compile(&t);
-    assert_eq!(pinned.serial[&0].execution_model, ExecutionModel::Push);
+    assert_eq!(pinned.stock().unwrap().serial[&0].execution_model, ExecutionModel::Push);
     assert_eq!(replay(&pinned.pipeline).storage.seminaive.variants[0].order, [0, 1]);
     assert!(t.restrict(&input, |_| false, RuleConstraints::default()).is_err());
 }
@@ -667,6 +621,197 @@ fn advice_and_formula_replay_the_recorded_filter_placement() {
 }
 
 #[test]
+fn split_delta_reads_keep_one_source_owner_and_replay_both_phases() {
+    use cost::formula::{self, schedule::Library};
+    use cq_datalog_configuration::{DatalogConfiguration, compile_round};
+    let files = Fixture::new();
+    let facts = evidence(&files);
+    let json = facts.canonical_json().unwrap();
+    let source = quote! {
+        struct Paths;
+        relation R(c0:i64,c1:i64) = (r);
+        relation S(c0:i64,c1:i64) = (s);
+        relation Out(c0:i64,c1:i64);
+        declared_evidence #json {
+            R = "R" full [c0="c0",c1="c1"];
+            S = "S" full [c0="c0",c1="c1"];
+        }
+        output Out;
+        Seed: Out(*h,*x) :- R(h,x);
+        Extend: Out(h,y) :- Out(h,x), S(x,y);
+        Step: Out(*h,*y) :- S(x,y), Out(h,x), R(h,t);
+    };
+    let config_dl: DatalogConfiguration = syn::parse_quote!(pipeline {
+        seminaive = ::cq_datalog::passes::seminaive(driver(delta_first); factorize_deltas(rejoin_payload, 1, 2););
+    });
+    let input = export::compile_datalog_with(&source.to_string(), config(), config_dl).unwrap();
+    let input = export::parse_json(&input.canonical_json().unwrap()).unwrap();
+    let hole = input.holes.iter().find(|h| matches!(h.origin, record::Origin::Rule { variant: 2, .. })).unwrap();
+    let positions: Vec<_> = hole.occurrences.iter().map(|o| o.source_path[0]).collect();
+    assert_eq!(positions, [1, 0, 1, 2]);
+    let delta: Vec<_> = hole.occurrences.iter().filter(|o| o.version == record::Version::Delta).collect();
+    assert_eq!(delta.len(), 2);
+    assert!(delta.iter().all(|o| o.logical_relation == "Out" && o.source_path == [1]));
+    assert_ne!(delta[0].normalized_path, delta[1].normalized_path);
+    assert_ne!(delta[0].vo_steps, delta[1].vo_steps);
+    let record::CheckedIr::Datalog { round, .. } = &input.checked_ir else { panic!() };
+    let original: cq_lang_datalog_round::Program = syn::parse_str(round).unwrap();
+    assert_eq!(compile_datalog_advice(&input, &[]).unwrap(), original);
+    formula::native::Compiler::standard(Target::Cpu).unwrap().check_incumbent(&input).unwrap();
+    let library = Library::standard().unwrap();
+    let plan = |text| library.compile(&input, text)?.plan(&input, &facts, None, Default::default());
+    let selected = plan("original(join_order);").unwrap();
+    let choice = &selected.report.holes[hole.id];
+    let candidate = &choice.candidates[choice.selected].plan;
+    assert!(candidate.current);
+    assert_eq!(candidate.order, [1, 0, 2]);
+    assert_eq!(selected.tuning.constraints.join_orders[&2], candidate.order);
+    let saved = formula::native::schedule(&input, &selected).unwrap();
+    assert_eq!(plan(&saved).unwrap().pipeline, selected.pipeline);
+    let recipe: DatalogConfiguration = syn::parse_str(&selected.pipeline).unwrap();
+    let replay = compile_round(&recipe.resolve_entry(false).unwrap(), source).unwrap();
+    assert_eq!(replay.storage.seminaive.variants, original.storage.seminaive.variants);
+    assert!(plan("rule(Step) { require join_order == [S, Out, R]; }").is_err());
+    assert!(plan("rule(Step) { require join_order == [Out, S, Out, R]; }").is_err());
+    let refused = cost::advice::adopt(&input, &[(hole.id, candidate.clone())].into()).unwrap();
+    assert_eq!(refused.rejected[0].0, hole.id);
+    assert_eq!(compile_datalog_advice(&input, &refused.plans).unwrap(), original);
+
+    // A consumed VO may add a lookup between key scan and restoration.
+    // Same first reads, but the split itself requires exact replay even
+    // when the user has supplied no valuation pin.
+    let plans = original.holes.iter().enumerate().map(|(i, h)| {
+        let pipeline = h.invocation_pipeline().unwrap();
+        let mut opts: cq_planning::PlanOptions =
+            syn::parse2(pipeline.passes[h.plan.unwrap()].arguments.clone()).unwrap();
+        if i == hole.id {
+            let order = opts.order.as_mut().unwrap();
+            let mut lookup = order[1].clone();
+            lookup.columns = Some(vec![syn::parse_quote!(x)]);
+            order.insert(1, lookup);
+            opts.no_reduce = true;
+        }
+        cq_planning::prefix_valuation(&h.cq, &opts).unwrap()
+    }).collect::<Vec<_>>();
+    let imported = export::export_datalog(&input.source, &original, &plans, config()).unwrap();
+    let error = formula::plan(&imported, &facts, None, Default::default()).err().unwrap();
+    assert!(error.0.contains("recorded valuation"), "{error}");
+
+    if let Some(path) = std::env::var_os("CQ_ROCQ_SPLIT") {
+        let variant = &original.storage.seminaive.variants[2];
+        let list = |xs: &[usize]| format!("{xs:?}").replace(',', ";");
+        std::fs::write(path, format!(
+            "From Stdlib Require Import List. Import ListNotations.\n\
+             From Calculus Require Import OccurrenceTransport.\n\
+             Example origins : map (owner {} {}) {} = {}.\n\
+             Proof. vm_compute. reflexivity. Qed.\n\
+             Example selection : accepts [] {} {} = true.\n\
+             Proof. vm_compute. reflexivity. Qed.\n",
+            variant.rejoin_payload_occurrence().unwrap(), variant.delta.unwrap(),
+            list(&variant.order), list(&positions), list(&selected.tuning.constraints.join_orders[&2]), list(&positions),
+        )).unwrap();
+    }
+}
+
+#[test]
+fn a_valid_consumed_lookup_is_not_a_replay_of_the_default_valuation() {
+    use cost::formula::{self, schedule::Library};
+    let files = Fixture::new();
+    let facts = evidence(&files);
+    let stock = program(&facts);
+    let record::CheckedIr::Datalog { round, .. } = &stock.checked_ir else { panic!() };
+    let original: cq_lang_datalog_round::Program = syn::parse_str(round).unwrap();
+    let hole = &original.holes[0];
+    let pipeline = hole.invocation_pipeline().unwrap();
+    let mut opts: cq_planning::PlanOptions =
+        syn::parse2(pipeline.passes[hole.plan.unwrap()].arguments.clone()).unwrap();
+    let r: syn::Ident = syn::parse_str(&stock.holes[0].occurrences[0].input_relation).unwrap();
+    let s: syn::Ident = syn::parse_str(&stock.holes[0].occurrences[1].input_relation).unwrap();
+    opts.order = Some(vec![syn::parse_quote!(#r@0), syn::parse_quote!(#s@1(y)), syn::parse_quote!(#s@1)]);
+    opts.no_reduce = true;
+    let lookup = cq_planning::prefix_valuation(&hole.cq, &opts).unwrap();
+    let input = export::export_datalog(&stock.source, &original, &[lookup], config()).unwrap();
+    input.check().unwrap();
+    assert_eq!(input.holes[0].occurrences[1].vo_steps.len(), 2);
+    let compiler = formula::native::Compiler::standard(Target::Cpu).unwrap();
+    compiler.check_incumbent(&stock).unwrap();
+    let failure = compiler.check_incumbent(&input).unwrap_err();
+    assert!(failure.0.contains("recorded valuation"), "{failure}");
+    let library = Library::standard().unwrap();
+    let plan = |text| library.compile(&input, text)?.plan(&input, &facts, None, Default::default());
+    let kept = plan("original(join_order);").unwrap();
+    assert_eq!(kept.tuning.constraints.join_orders[&0], [0, 1]);
+    let reference = library.compile(&stock, "original(valuation);").unwrap()
+        .plan(&stock, &facts, None, Default::default()).unwrap();
+    let selected = &kept.report.holes[0];
+    let baseline = &reference.report.holes[0];
+    let priced = &selected.candidates[selected.selected];
+    let full = &baseline.candidates[baseline.selected];
+    assert!(!priced.plan.current);
+    assert_eq!(priced.plan.steps, full.plan.steps);
+    assert_eq!(priced.estimate, full.estimate);
+    assert_eq!(kept.pipeline, reference.pipeline);
+    assert_eq!(kept.report.input_hash, input.input_hash);
+    let failure = plan("original(valuation);").err().unwrap();
+    assert!(failure.0.contains("recorded valuation"), "{failure}");
+
+    // The same export protocol permits a different first read. The
+    // unchanged Round still emits R first unless we supply a directive.
+    opts.order = Some(vec![syn::parse_quote!(#s@1), syn::parse_quote!(#r@0)]);
+    let reverse = cq_planning::prefix_valuation(&hole.cq, &opts).unwrap();
+    let input = export::export_datalog(&stock.source, &original, &[reverse], config()).unwrap();
+    let plan = |text: &str| library.compile(&input, text)?.plan(&input, &facts, None, Default::default());
+    let pinned = plan("original(join_order);").unwrap();
+    let selected = &pinned.report.holes[0];
+    assert_eq!(selected.decision, Decision::Changed);
+    assert_eq!(selected.candidates[selected.selected].plan.order, [1, 0]);
+    let recipe: cq_datalog_configuration::DatalogConfiguration = syn::parse_str(&pinned.pipeline).unwrap();
+    let actual = cq_datalog_configuration::compile_round(&recipe.resolve_entry(false).unwrap(), stock.source.parse().unwrap()).unwrap();
+    assert_eq!(actual.storage.seminaive.variants[0].order, [1, 0]);
+    assert_eq!(plan(&formula::native::schedule(&input, &pinned).unwrap()).unwrap().pipeline, pinned.pipeline);
+    assert!(plan("original(valuation);").is_err());
+    assert!(compiler.check_incumbent(&input).is_err());
+}
+
+#[test]
+fn retained_orders_replay_across_guards_without_moving_prefix_only_checks() {
+    use cost::formula::{self, schedule::Library};
+    use cq_datalog_configuration::{DatalogConfiguration, compile_round};
+    let files = Fixture::new();
+    let facts = evidence(&files);
+    let mut source: cq_lang_datalog_round::seminaive::source::Program =
+        syn::parse_str(&program(&facts).source).unwrap();
+    source.rules[0] = syn::parse_quote!(Out(*x,*z) :- R(x,y), R(y,t), if *x > 0, S(y,z););
+    let source = source.to_token_stream();
+    for (order, expected) in [
+        (quote!(S@3, R@0, R@1), [3, 0, 2, 1]),
+        (quote!(R@0, R@1), [0, 1, 2, 3]),
+    ] {
+        let config_dl = syn::parse_quote!(pipeline {
+            seminaive = ::cq_datalog::passes::seminaive(plan(Seed, order(#order)););
+        });
+        let input = export::compile_datalog_with(&source.to_string(), config(), config_dl).unwrap();
+        formula::native::Compiler::standard(Target::Cpu).unwrap().check_incumbent(&input).unwrap();
+        let selected = Library::standard().unwrap().compile(&input, "original(valuation);").unwrap()
+            .plan(&input, &facts, None, Default::default()).unwrap();
+        let recipe: DatalogConfiguration = syn::parse_str(&selected.pipeline).unwrap();
+        let replay = compile_round(&recipe.resolve_entry(false).unwrap(), source.clone()).unwrap();
+        assert_eq!(replay.storage.seminaive.variants[0].order, expected);
+        let library = Library::standard().unwrap();
+        let run = |text| library.compile(&input, text)?.plan(&input, &facts, None, Default::default());
+        let kept = run("original(join_order);").unwrap();
+        let written = formula::native::schedule(&input, &kept).unwrap();
+        assert_eq!(run(&written).unwrap().pipeline, kept.pipeline);
+        let order: Vec<_> = expected.into_iter().filter(|&p| p != 2).collect();
+        assert_eq!(kept.tuning.constraints.join_orders[&0], order);
+        let forced = run("require join_order == [S, R@0, R@1];").unwrap();
+        let recipe: DatalogConfiguration = syn::parse_str(&forced.pipeline).unwrap();
+        let replay = compile_round(&recipe.resolve_entry(false).unwrap(), source.clone()).unwrap();
+        assert_eq!(replay.storage.seminaive.variants[0].order, [3, 0, 2, 1]);
+    }
+}
+
+#[test]
 fn incumbent_rejects_a_graph_only_hole_route() {
     let files = Fixture::new();
     let source = program(&evidence(&files)).source;
@@ -712,29 +857,6 @@ fn view_loads_keep_their_fixed_canonical_scan() {
     let mut key = canonical.columns[..canonical.key].to_vec(); key.sort_unstable();
     let demands: Vec<_> = load.candidates[load.selected].plan.demands.iter().map(|demand| (demand.logical_relation.as_str(), demand.key.clone())).collect();
     assert_eq!(demands, [("R", key)]);
-}
-
-#[test]
-fn persistent_input_indexes_are_charged_once_across_strata() {
-    let files = Fixture::new(); let evidence = evidence(&files); let input = program(&evidence);
-    let mut source: cq_lang_datalog_round::seminaive::source::Program = syn::parse_str(&input.source).unwrap();
-    let mut output = source.declarations[2].clone(); output.name = syn::parse_quote!(Out2);
-    source.declarations.push(output);
-    source.outputs.push(syn::parse_quote!(Out2));
-    source.models.insert("Out2".into(), syn::parse_quote!(set));
-    let mut query = source.rules[0].clone(); query.head.relation = syn::parse_quote!(Out2);
-    source.rules.push(query); source.labels.push(Some(syn::parse_quote!(Second)));
-    let input = export::compile_datalog(&source.to_token_stream().to_string(), config()).unwrap();
-    let report = cost::analyze(&input, &evidence, "cpu").unwrap();
-    assert_eq!(report.holes.len(), 2);
-    let mut holes = report.holes.iter().collect::<Vec<_>>(); holes.sort_by_key(|h| h.planning_rank);
-    assert_ne!(holes[0].origin, holes[1].origin);
-    let first = &holes[0].candidates[holes[0].selected];
-    let second = &holes[1].candidates[holes[1].selected];
-    assert!(first.plan.demands.is_subset(&holes[1].shared_before));
-    let upper = |cost: &model::LinearCost| model::bounds::upper(cost, &evidence).unwrap().unwrap().exact().unwrap();
-    assert!(upper(first.cost.whole_run.as_ref().unwrap()) > upper(second.cost.whole_run.as_ref().unwrap()));
-    provider::shared_indexes(input, &evidence);
 }
 
 #[test]

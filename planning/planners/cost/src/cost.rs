@@ -8,6 +8,7 @@ use cq_lang_datalog_round as round;
 
 pub mod advice;
 pub mod estimate;
+#[cfg(feature = "providers")]
 pub mod formula;
 pub mod inferred;
 pub mod invariant_bridges;
@@ -110,11 +111,16 @@ pub(crate) struct Session<'a> {
 }
 
 impl Session<'_> {
+    #[cfg(feature = "providers")]
     pub(crate) fn input(&self) -> &PlannerInput { self.analysis.record.input() }
+    #[cfg(feature = "providers")]
     pub(crate) fn evidence(&self) -> &DatasetEvidence { self.analysis.evidence }
 
-    fn solver<'s>(&'s self, requirements: orders::Requirements<'s>) -> Result<Solver<'s>> {
+    fn solver<'s>(&'s self, mut requirements: orders::Requirements<'s>) -> Result<Solver<'s>> {
         let initial = self.initial.get_or_init(|| self.analysis.prepare()).as_ref().map_err(Clone::clone)?;
+        if let Some(production) = initial.production {
+            requirements.preserve_splits(&production.original);
+        }
         Ok(Solver { analysis: self.analysis, initial, requirements })
     }
 }
@@ -165,6 +171,35 @@ pub fn listed(
     Analysis { target, ..Analysis::new(Recording::new(input), evidence, profile, space) }.prepare()?.model.listed()
 }
 
+/// A composition crate supplies the analysis. Every invocation receives the
+/// current model, even when a manual order caused a fresh valuation.
+pub trait OrderPolicy: 'static {
+    fn validate(&self, input: &PlannerInput) -> Result<()>;
+    fn proposals<'m>(&self, model: &'m Model<'_>) -> Result<cq_cost_model::Proposals<'m>>;
+}
+
+/// Solver inputs independent of any physical backend or schedule syntax.
+/// Keys are rule variants, not hole indices.
+#[derive(Default)]
+pub struct OrderRequest<'a> {
+    pub policy: Option<&'a dyn OrderPolicy>,
+    pub join_orders: std::collections::BTreeMap<usize, Vec<usize>>,
+    pub valuations: std::collections::BTreeMap<usize, String>,
+}
+
+impl OrderRequest<'_> {
+    /// Validate pins and policy against this recording before ranking.
+    pub fn analyze(
+        &self, input: &PlannerInput, evidence: &DatasetEvidence, target: &str,
+        space: Space, profile: Option<&Profile>,
+    ) -> Result<AdviceReport> {
+        let requirements = orders::Requirements::resolve(input, &self.join_orders, &self.valuations)?;
+        if let Some(policy) = self.policy { policy.validate(input)?; }
+        let analysis = Analysis { target, ..Analysis::new(Recording::new(input), evidence, profile, space) };
+        analysis.session().solver(requirements)?.solve(self.policy, |report, _, _, _| Ok(report))
+    }
+}
+
 fn analyze_inner(
     input: &PlannerInput,
     evidence: &DatasetEvidence,
@@ -172,8 +207,7 @@ fn analyze_inner(
     space: Space,
     profile: Option<&Profile>,
 ) -> Result<AdviceReport> {
-    let analysis = Analysis { target, ..Analysis::new(Recording::new(input), evidence, profile, space) };
-    analysis.session().solver(Default::default())?.solve(None, |report, _, _, _| Ok(report))
+    OrderRequest::default().analyze(input, evidence, target, space, profile)
 }
 
 struct Solver<'a> {
@@ -187,7 +221,7 @@ impl Solver<'_> {
     /// compilation together. Never re-run the optimizer to recover a lost choice.
     fn solve<T>(
         &self,
-        policy: Option<&dyn formula::schedule::OrderPolicy>,
+        policy: Option<&dyn OrderPolicy>,
         finish: impl FnOnce(AdviceReport, &cq_cost_model::Proposals<'_>, Option<&Rc<round::Program>>, Option<Rc<advice::Compiled>>) -> Result<T>,
     ) -> Result<T> {
         let input = self.analysis.record.input();
@@ -255,7 +289,12 @@ impl Solver<'_> {
                 // Storage derives layouts: a gap there rules out partial reads.
                 if plan.is_atom_order() { proposals.excluded[at].indexes.extend(missing); } else { proposals.excluded[at].partial = Some(first.clone()); }
             }
-                if !gap { break (report, Some(compiled)); }
+                if !gap {
+                    if let Some(next) = search.check_replay(input, &production.original, &compiled.planned, &report)? {
+                        return Ok(Err(next));
+                    }
+                    break (report, Some(compiled));
+                }
             };
             let (text, validation) = advice::render(input, &report, compiled.as_deref())?;
             report.advice = text;

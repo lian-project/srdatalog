@@ -5,6 +5,26 @@ check:
 proofs:
 	./proofs/check.sh
 # Optional Rust/Rocq comparison, after building the calculus with `make proofs`.
+.PHONY: shard-projection
+shard-projection:
+	@set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
+	CQ_ROCQ_SHARD_PROJECTION="$$dir/CompareShard.v" cargo test --quiet --locked -p cq-cost --test parallel_formula shard_projection -- --exact; \
+	test -s "$$dir/CompareShard.v"; \
+	$${COQC:-coqc} -Q proofs/routes Routes -Q proofs/calculus Calculus "$$dir/CompareShard.v"
+.PHONY: horn
+horn:
+	@set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
+	CQ_ROCQ_HORN="$$dir/cases" cargo test --quiet --locked -p cq-datalog-seminaive --lib crossing_tests::; \
+	test -s "$$dir/cases"; \
+	CQ_ROCQ_OCCURRENCES="$$dir/CompareOccurrences.v" cargo test --quiet --locked -p cq-datalog-fork --test correspondence inserted_constraints_shift_physical_sites; \
+	$${COQC:-coqc} -Q proofs/routes Routes -Q proofs/calculus Calculus "$$dir/CompareOccurrences.v"; \
+	CQ_ROCQ_SPLIT="$$dir/CompareSplit.v" cargo test --quiet --locked -p cq-cost --test static_advice split_delta_reads_keep_one_source_owner; \
+	$${COQC:-coqc} -Q proofs/routes Routes -Q proofs/calculus Calculus "$$dir/CompareSplit.v"; \
+	cp proofs/ExtractHorn.v proofs/compare_horn.ml "$$dir/"; \
+	base=$$PWD/proofs; cd "$$dir"; \
+	$${COQC:-coqc} -Q "$$base/routes" Routes -Q "$$base/calculus" Calculus ExtractHorn.v; \
+	$${OCAMLOPT:-ocamlopt} -o compare horn.mli horn.ml compare_horn.ml; \
+	./compare < cases
 .PHONY: optimization
 optimization:
 	@set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
@@ -117,7 +137,7 @@ neighbors:
 .PHONY: provider
 provider:
 	@set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
-	CQ_ROCQ_CURSOR="$$dir/CompareCursor.v" cargo test --quiet --locked -p cq-cost --test static_advice provider::; \
+	CQ_ROCQ_CURSOR="$$dir/CompareCursor.v" cargo test --quiet --locked -p cq-cost --no-default-features --features providers --test providers provider::; \
 	test -s "$$dir/CompareCursor.v"; \
 	$${COQC:-coqc} -Q proofs/routes Routes -Q proofs/calculus Calculus "$$dir/CompareCursor.v"
 .PHONY: new-provider
@@ -131,7 +151,7 @@ new-provider:
 	cargo test --quiet --test representation; \
 	cargo run --quiet -- 7; cargo run --quiet -- 7 single; \
 	$(MAKE) proofs
-linker: orders optimization propagation unfolding projection-fold column-order layout-replay selective-views prefix provider new-provider neighbors pruning
+linker: orders optimization propagation unfolding projection-fold column-order layout-replay selective-views prefix provider new-provider neighbors pruning horn shard-projection
 	@set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
 	cargo run --quiet --locked -p cq-datalog-schedules --example linker_correspondence > "$$dir/Compare.v"; \
 	$${COQC:-coqc} -Q proofs/routes Routes -Q proofs/calculus Calculus "$$dir/Compare.v"; \

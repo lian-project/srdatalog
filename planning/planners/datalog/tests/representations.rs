@@ -153,6 +153,42 @@ Print Assumptions cutoff.
 }
 
 #[test]
+fn inferred_state_matches_explicit_projection_and_replays() {
+    let graph = include_str!("../../../../doc/pipeline.md")
+        .split_once("### Inferring stored columns")
+        .unwrap()
+        .1
+        .split_once("```text\n")
+        .unwrap()
+        .1
+        .split_once("```")
+        .unwrap()
+        .0;
+    let explicit = graph.replace(
+        "incoming {",
+        "stored { E(x,y) :- Edge(x,y); D(y) :- Reach(_,y); } incoming {",
+    );
+    let lib = library().unwrap();
+    let run = |text: &str| {
+        lib.search::<_, Program, _>((), text, || Ok(paths().into_token_stream()))
+            .unwrap()
+    };
+    let (receipt, program) = run(graph).select(&Bindings::new(), |_| Ok(())).unwrap();
+    assert_eq!(receipt, pins("11", "direct"));
+    assert_eq!(program, run(graph).replay(&receipt).unwrap());
+    assert_eq!(program, run(&explicit).replay(&receipt).unwrap());
+    let empty = graph.replace("incoming {", "stored {} incoming {");
+    assert!(run(&empty).select(&Bindings::new(), |_| Ok(())).is_err());
+    let request: Request = syn::parse_quote! {
+        100000, incoming {} temporary {} query { Q(y) :- Reach(_,y); }
+    };
+    let domain = request.representations(paths()).unwrap();
+    assert_eq!(domain.projection(0), Some((0, &[0, 1][..])));
+    assert_eq!(domain.projection(1), Some((1, &[1][..])));
+    assert_eq!(domain.projection(2), None);
+}
+
+#[test]
 fn duplicate_views_keep_positional_identity_after_elimination() {
     let request: Request = syn::parse_quote! {
         100000, stored { D(y) :- Reach(_,y); S(x) :- Reach(x,_); E(x,y) :- Edge(x,y); D2(y) :- Reach(_,y); }

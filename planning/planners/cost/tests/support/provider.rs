@@ -5,8 +5,9 @@ use cq_cost::{
     cost::formula::{
         LoweringContext, PlanConstraints, PlanningContext,
         native::{self, Incumbent, Provider},
-        schedule::{Decisions, Library, OrderPolicy, packages},
+        schedule::{Decisions, Library, packages},
     },
+    cost::OrderPolicy,
     selection::{Mode, exports},
 };
 use cq_cost_model::{Model, OrderDecision, Proposals, record::{ExportError, PlannerInput, Result, sha256}};
@@ -238,7 +239,7 @@ fn direct_order_search_shares_the_model_and_prices_only_checked_cursors() {
     };
 
     let both = || Mode::Search { limit: 2 };
-    let manual = super::requests::example("### Comparing policies on one prepared model");
+    let manual = super::advice::example("### Comparing policies on one prepared model");
     let (forced, _, _, priced) = run(both(), manual, 128, false).unwrap();
     assert_eq!((forced, priced), (vec![129, 128], [0, 2]));
     let (right, saved, visits, priced) = run(both(), "", 129, false).unwrap();
@@ -264,6 +265,7 @@ fn direct_order_search_shares_the_model_and_prices_only_checked_cursors() {
     assert_eq!((priced[original], priced[1 - original]), (0, 2));
 }
 
+#[cfg(feature = "stock")]
 #[test]
 fn identical_directives_do_not_merge_backend_decisions_or_budget_entries() {
     use cq_cost::selection::{Pins, Planner};
@@ -303,6 +305,7 @@ fn identical_directives_do_not_merge_backend_decisions_or_budget_entries() {
     assert_eq!(again.pipeline, best.pipeline);
 }
 
+#[cfg(feature = "stock")]
 #[test]
 fn a_revaluation_cannot_change_the_next_schedule_or_validate_a_sibling_export() {
     use cq_cost::selection::{MacroPlanner, Pins};
@@ -327,7 +330,7 @@ fn a_revaluation_cannot_change_the_next_schedule_or_validate_a_sibling_export() 
     }.select(&planner.library, manual(), Pins::default(), Mode::Search { limit: 2 },
         |env| env.standard(), |_| Ok(true), |plan| {
             observed.push(serde_json::to_vec(plan).unwrap());
-            Ok(plan.tuning.join_orders[&0][0] == 0)
+            Ok(plan.tuning.constraints.join_orders[&0][0] == 0)
         }).unwrap();
     assert_eq!(observed, [serde_json::to_vec(&left).unwrap(), serde_json::to_vec(&right).unwrap()]);
     let (again, _) = planner.plan_exports(Search::pure(input.clone()), manual(), Pins::default(),
@@ -346,6 +349,7 @@ fn a_revaluation_cannot_change_the_next_schedule_or_validate_a_sibling_export() 
     assert!(err.to_string().contains("checked-record projection differs"), "{err}");
 }
 
+#[cfg(feature = "stock")]
 pub(super) fn shared_indexes(input: PlannerInput, facts: &cq_evidence::DatasetEvidence) {
     use cq_schedule::policy;
     use native::Serial;
@@ -369,7 +373,7 @@ pub(super) fn shared_indexes(input: PlannerInput, facts: &cq_evidence::DatasetEv
     rules.define("fixed", |_, _| Ok(cq_cost::cost::formula::schedule::Statement::order_policy(Both(0)))).unwrap();
     let run = |manual| {
         let generated = Cell::new(0);
-        let graph = super::requests::example("### Backend choices in the CLI")
+        let graph = super::advice::example("### Backend choices in the CLI")
             .strip_prefix("backend {").unwrap().strip_suffix('}').unwrap();
         let planner = native::PlanSearch::<Serial>::new(&native::serial_operations().unwrap(), graph)
             .unwrap().with_plans(|env| {
@@ -404,7 +408,7 @@ pub(super) fn shared_indexes(input: PlannerInput, facts: &cq_evidence::DatasetEv
         assert_eq!(bindings["driver"], "r");
         assert_eq!(bindings["delivery"], "push");
         assert_eq!(bindings["assembly"], "fused");
-        assert!(output.routes.contains_key(&0));
+        assert!(output.assembly.routes.contains_key(&0));
         Ok::<_, policy::PlanError<ExportError>>(seen)
     };
     assert_eq!(run("").unwrap(), [[2, 2], [2, 2]]);
@@ -519,6 +523,7 @@ fn private_goal_packet_price_and_output_survive_joint_search_and_replay() {
     assert_eq!(run(auto(), "require join_order == [R, S];", 129, false).unwrap().0, left);
     let error = run(auto(), search, 129, true).err().unwrap();
     assert!(error.to_string().contains("cursor order changed"), "{error}");
+    #[cfg(feature = "stock")]
     assert!(native::parse_with(native::register::<Cursor>(),
         "backend(x) { m <- find_push_rules(&x); y <- compile_serial(x,m); return y; }",
         &rules, &native::serial_operations().unwrap()).is_err());

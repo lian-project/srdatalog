@@ -1,7 +1,7 @@
 //! Compiled by the sibling comparison, outside both planner libraries.
 //! A two-input analysis: derive connected joins, preferring a probe into
 //! a relation whose keyed access is already available to the application.
-use cq_cost::cost::formula::{self, schedule::{Library, OrderPolicy, Statement}};
+use cq_cost::cost::{OrderPolicy, formula::{self, schedule::{Library, Statement}}};
 use cq_cost_model::{Model, OrderDecision, Proposals, record::{self, ExportError, PlannerInput, Result}};
 use cq_schedule::{Derivation, Theory, replay};
 use std::fs;
@@ -105,8 +105,8 @@ fn main() -> Result<()> {
     // An explicit request binds the tuning to its export. Everything else,
     // including the full report, must match the implicit stock policy.
     let mut expected = plan("")?;
-    assert!(expected.tuning.input_hash.is_none());
-    expected.tuning.input_hash = Some(input.input_hash.clone());
+    assert!(expected.tuning.constraints.input_hash.is_none());
+    expected.tuning.constraints.input_hash = Some(input.input_hash.clone());
     assert_eq!(serde_json::to_value(expected).unwrap(), serde_json::to_value(plan("lab::stock;")?).unwrap());
     for text in ["lab::reuse(0); lab::reuse(1);", "lab::stock; lab::reuse(0);", "lab::reuse(1); lab::stock;",
                  "rule(Two) { lab::reuse(0); }", "lab::reuse(2);"] { assert!(plan(text).is_err(), "{text}"); }

@@ -1,10 +1,8 @@
 //! A client of the public scheduler: two common-neighbor joins over one snapshot.
 use cq_schedule::{
-    contract::{Optimization, Pass},
-    policy::{Alternatives, Mode, PlanError, Receipt, Work, plan_with_receipt},
-    symbolic::{Bindings, Error},
+    contract::{Observation, Pass}, policy::{Alternatives, Mode, PlanError, Receipt, Work, plan_with_receipt}, symbolic::{Bindings, Error},
 };
-use cq_schedule_graph::{Backend, Library};
+use cq_schedule_graph::{Backend, CheckedProgram, Library};
 use std::{cell::OnceCell, mem::size_of, rc::Rc};
 
 type Pair = (u8, u8);
@@ -186,37 +184,37 @@ fn library() -> syn::Result<Library> {
     let mut package = Library::<()>::default();
     package.optimization::<Rc<Query>, Packet, ()>("intersect", |_, args| {
         syn::parse2::<syn::parse::Nothing>(args)?;
-        Ok(Optimization::checked(
-            |_, q: &Rc<Query>| {
-                q.validate()?;
-                Ok(Rc::clone(q))
-            },
-            |_, q, _| {
+        let domain = Observation::checked(
+            |_, q: &Rc<Query>| Ok(u32::from(q.vertices)),
+            |_, q, _| q.validate(),
+        );
+        Ok(domain.alternatives(
+            |_, &vertices| {
                 let offer = |site: &str| {
                     Alternatives::new(Layout::Sorted)
-                        .extend((u32::from(q.vertices) <= u64::BITS).then_some(Layout::Bitmap))
+                        .extend((vertices <= u64::BITS).then_some(Layout::Bitmap))
                         .named(site.into(), |layout| match layout {
                             Layout::Sorted => "sorted".into(),
                             Layout::Bitmap => "bitmap".into(),
                         })
                         .unwrap()
                 };
-                let [a, b] = q.probes;
-                offer("first")
-                    .pair(offer("second"))
-                    .then(move |(left, right)| {
-                        Ok([
-                            Intersect { sources: a, layout: left },
-                            Intersect { sources: b, layout: right },
-                        ])
-                    })
-                    .into()
+                offer("first").pair(offer("second")).into()
             },
-            |_, q, &code| q.analyze(code),
-            |code, &report| Ok(Packet { code, report }),
-            |_, q, _, packet| {
-                if packet.code.map(|op| op.sources) != q.probes {
-                    return Err(reject("changed probe order"));
+            |_, q, _, (left, right)| {
+                let [a, b] = q.probes;
+                let code = [
+                    Intersect { sources: a, layout: left },
+                    Intersect { sources: b, layout: right },
+                ];
+                let report = q.analyze(code)?;
+                Ok((Packet { code, report }, [left, right]))
+            },
+            |_, q, _, layouts, packet| {
+                if packet.code.map(|op| op.sources) != q.probes
+                    || packet.code.map(|op| op.layout) != *layouts
+                {
+                    return Err(reject("changed probe order or layout"));
                 }
                 Ok(())
             },
@@ -225,6 +223,40 @@ fn library() -> syn::Result<Library> {
     let mut lib = Library::default();
     lib.install("neighbors", package)?;
     Ok(lib)
+}
+
+type Measure<T> = Observation<CheckedProgram<Neighbors>, T, usize, syn::Error>;
+
+fn fits() -> Measure<bool> {
+    Measure::checked(
+        |&budget, p| Ok(p.program().report.bitmap_bytes <= budget),
+        |&budget, p, &allowed| {
+            let needs_masks = p.program().code.iter().any(|op| op.layout == Layout::Bitmap);
+            let rows_fit = usize::from(p.plan().vertices) <= budget / size_of::<u64>();
+            if allowed != (!needs_masks || rows_fit) {
+                return Err(reject("incorrect bitmap admission"));
+            }
+            Ok(())
+        },
+    )
+}
+
+fn price(replay: bool) -> Measure<u64> {
+    Measure::checked(
+        move |&budget, p| {
+            assert!(!replay, "repriced a replay");
+            assert!(p.program().report.bitmap_bytes <= budget, "priced a rejected packet");
+            p.program().price(p.plan())
+        },
+        |_, p, &quote| {
+            let [left, right] = p.program().report.probe_work;
+            let builds = quote.checked_sub(left + right);
+            if builds.is_none_or(|work| work < p.plan().edges.len() as u64) {
+                return Err(reject("quote omitted a required build"));
+            }
+            Ok(())
+        },
+    )
 }
 
 fn schedule(
@@ -237,15 +269,13 @@ fn schedule(
         .unwrap()
         .search_backend::<Neighbors>(Neighbors::GRAPH)
         .unwrap();
-    let replay = matches!(mode, Mode::Replay(_));
+    let eligible = fits();
+    let cost = price(matches!(mode, Mode::Replay(_)));
     plan_with_receipt(
         compile(Rc::new(q)).constrain(pins),
         mode,
-        |p| Ok(p.program().report.bitmap_bytes <= bitmap_budget),
-        |p| {
-            assert!(!replay, "repriced a replay");
-            p.program().price(p.plan())
-        },
+        eligible.for_goal(&bitmap_budget),
+        cost.for_goal(&bitmap_budget),
         |p| p.emit(&()),
         |exe| (&exe.input, &exe.packet.code),
     )
@@ -335,6 +365,64 @@ fn shared_build_changes_the_winner_under_a_bitmap_budget() {
     let sparse_result = lists.run();
     assert_eq!(sparse_result, oracle(&sparse));
     assert_ne!(sparse_result, dense_result);
+}
+
+#[test]
+fn partial_pin_restricts_joint_ranking_and_exact_replay() {
+    let q = dense();
+    let pin = |layout: &str| Bindings::from([("first".into(), layout.into())]);
+    let (saved, best) = schedule(q.clone(), pin("sorted"), 64, Mode::Search { limit: 2 }).unwrap();
+    // Reuse the required list instead of building a bitmap for the second probe.
+    assert_eq!(saved.residual.map(|op| op.layout), [Layout::Sorted; 2]);
+    assert_eq!(best.run(), oracle(&q));
+    assert!(matches!(
+        schedule(q.clone(), pin("bitmap"), 64, Mode::Replay(saved)),
+        Err(PlanError::Search(Error::Binding(_)))
+    ));
+    assert!(matches!(
+        schedule(q, pin("bitmap"), 63, Mode::Search { limit: 2 }),
+        Err(PlanError::Empty)
+    ));
+}
+
+#[test]
+fn failed_provider_measurements_abort_before_selection_or_replay() -> syn::Result<()> {
+    let compile = library()?.search_backend::<Neighbors>(Neighbors::GRAPH)?;
+    let plans = || compile(Rc::new(dense()));
+    let path = Bindings::from([
+        ("first".into(), "bitmap".into()),
+        ("second".into(), "bitmap".into()),
+    ]);
+    // A second provider must not narrow an observation by dropping high bits.
+    let narrow = Observation::checked(
+        |_, &quote: &u64| Ok((quote & 15) as u8),
+        |_, &quote, &small| {
+            if u64::from(small) != quote {
+                return Err(reject("cost overflow"));
+            }
+            Ok(())
+        },
+    );
+    let price = price(false).then(narrow);
+    assert!(matches!(
+        plans().select_where(&path, fits().for_goal(&64), price.for_goal(&64)),
+        Err(Error::Evaluation(e)) if e.to_string() == "cost overflow"
+    ));
+
+    let admission = fits().then(Observation::checked(
+        |_, &allowed: &bool| Ok(!allowed),
+        |_, allowed, reported| {
+            if allowed != reported {
+                return Err(reject("inconsistent admission"));
+            }
+            Ok(())
+        },
+    ));
+    assert!(matches!(
+        plans().validate(&path, admission.for_goal(&64)),
+        Err(Error::Evaluation(e)) if e.to_string() == "inconsistent admission"
+    ));
+    Ok(())
 }
 
 #[test]

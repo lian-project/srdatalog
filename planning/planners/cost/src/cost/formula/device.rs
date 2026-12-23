@@ -2,7 +2,7 @@
 //! nor the producer's cut model. A cut suggestion does not establish resume passes.
 //! Bind stock suggestions and application expansions to their dependent
 //! continuations before comparing complete rules.
-use super::{ExpansionPolicy, Origin, PlanningContext, Result, RuleConstraints, error, round};
+use super::{ExpansionPolicy, Origin, PlanningContext, Result, RuleConstraints, error, native::StockConstraints, round};
 use super::schedule::{Domain, RuleProperty, packages::{DistributeRoots, ExpansionPool, FactorRoot, ReservePreviousOutput, SplitLevels}};
 use std::collections::BTreeMap;
 use cq_cost_model::{Basis, HoleAdvice, record::{ExportError, Target}, variables::Decided};
@@ -427,6 +427,10 @@ fn realizations<'a>(
     let pin = constraints.variants.get(&variant).map(std::borrow::Cow::Borrowed).unwrap_or_default();
     let eligible = round::seminaive::can_factor_delta(v);
     let pinned = pin.get::<FactorRoot>().copied();
+    if v.rejoin_payload && pinned == Some(false) {
+        return Err(error(format!("variant {variant}: a split delta requires its factored root")));
+    }
+    let pinned = pinned.or(v.rejoin_payload.then_some(true));
     if pinned == Some(true) && !eligible {
         return Err(error(format!("variant {variant}: ineligible factor root")));
     }
@@ -452,7 +456,7 @@ fn realizations<'a>(
         };
         Ok(RuleOptions {
             variant, cuts, prices, levels, factor, suggested, eligible, seed, pin: pin.clone(),
-            sweep: constraints.sweep,
+            sweep: env.request::<StockConstraints>().and_then(|p| p.sweep),
         })
     };
     Ok((realize(first)?, other.map(realize).transpose()?))
@@ -548,7 +552,7 @@ impl<'s> PartialPlan<'s> {
     fn rules(
         &mut self, env: &'s PlanningContext<'_, '_>, site: &impl Fn(DeviceChoice<'_>) -> Option<String>,
     ) -> Result<()> {
-        let sweep = env.constraints().sweep;
+        let sweep = env.request::<StockConstraints>().and_then(|p| p.sweep);
         self.fixed.sweep = sweep == Some(true);
         let shapes = propagations(env.planned, sweep);
         for h in &env.report.holes {
@@ -585,7 +589,7 @@ impl<'s> PartialPlan<'s> {
     fn cycles(
         &mut self, env: &PlanningContext<'_, '_>, site: &impl Fn(DeviceChoice<'_>) -> Option<String>,
     ) -> Result<()> {
-        if env.constraints().sweep.is_some() { return Ok(()); }
+        if env.request::<StockConstraints>().is_some_and(|p| p.sweep.is_some()) { return Ok(()); }
         let plan = &mut self.fixed;
         plan.adaptive.extend(plan.order.iter().copied().filter(|v| {
             plan.scheduling[v].recursion == Some(Recursion::Adaptive)
@@ -926,7 +930,7 @@ impl<'s> PartialPlan<'s> {
     fn maintenance(
         &mut self, env: &'s PlanningContext<'_, '_>, site: &impl Fn(DeviceChoice<'_>) -> Option<String>,
     ) -> Result<()> {
-        let pins = &env.constraints().ratios;
+        let pins = env.request::<StockConstraints>();
         let source = &env.recorded.storage.seminaive.strata.source;
         let device = env.recorded.storage.device.as_ref().ok_or_else(|| error("missing device realization"))?;
         for (decl, stored) in source.declarations.iter().zip(&device.relations) {
@@ -937,7 +941,7 @@ impl<'s> PartialPlan<'s> {
             }
             let key = symbol_name(&decl.name);
             let baseline = stored.ratio.unwrap_or(device.ratio);
-            let pin = pins.get(&key).copied();
+            let pin = pins.and_then(|p| p.ratios.get(&key)).copied();
             let prices = if pin.is_none() { maintenance_prices(env, &key, baseline) } else { None };
             let options = env.alternatives::<super::schedule::packages::SizeRatio, _>(
                 &key, ratios(baseline),
@@ -975,7 +979,7 @@ impl<'s> PartialPlan<'s> {
                 self.fixed.maintenance.insert(key, MergePolicy { ratio: best.value, basis: basis(prices), cost: best.cost });
             }
         }
-        for name in pins.keys() {
+        for name in pins.into_iter().flat_map(|p| p.ratios.keys()) {
             if !self.fixed.maintenance.contains_key(name) {
                 return Err(error(format!("no independent maintenance owner for {name}")));
             }

@@ -53,6 +53,7 @@ dependencies = [
  "cq-schedule-graph",
  "cq-stage",
  "cq-syntax",
+ "erased-serde",
  "proc-macro2",
  "quote",
  "serde",
@@ -151,6 +152,7 @@ name = "cq-datalog-seminaive"
 version = "0.0.0"
 dependencies = [
  "cq-datalog-support",
+ "cq-dependencies",
  "cq-lang-datalog-seminaive",
  "cq-lang-datalog-strata",
  "cq-order",
@@ -191,6 +193,7 @@ name = "cq-datalog-stratify"
 version = "0.0.0"
 dependencies = [
  "cq-datalog-support",
+ "cq-dependencies",
  "cq-lang-datalog-source",
  "cq-lang-datalog-strata",
  "cq-syntax",
@@ -220,6 +223,10 @@ dependencies = [
  "quote",
  "syn 2.0.119",
 ]
+
+[[package]]
+name = "cq-dependencies"
+version = "0.5.0-alpha.1"
 
 [[package]]
 name = "cq-evidence"
@@ -283,6 +290,7 @@ name = "cq-lang-datalog-source"
 version = "0.0.0"
 dependencies = [
  "cq-datalog-support",
+ "cq-dependencies",
  "cq-evidence",
  "cq-lang-cq",
  "cq-stage",
@@ -548,6 +556,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "erased-serde"
+version = "0.4.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8c54bb9649de9c5a40d6b8cca14d0f3d5e785b4351af73ba52de5e3b98809075"
+dependencies = [
+ "serde",
+ "serde_core",
+ "typeid",
+]
+
+[[package]]
 name = "generic-array"
 version = "0.14.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -717,6 +736,12 @@ dependencies = [
  "quote",
  "syn 3.0.10",
 ]
+
+[[package]]
+name = "typeid"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bc7d623258602320d5c55d1bc22793b57daff0ec7efc270ea7d55ce1d5f5471c"
 
 [[package]]
 name = "typenum"

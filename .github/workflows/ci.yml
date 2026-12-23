@@ -17,7 +17,7 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup show active-toolchain
-      - name: Verify pinned dependencies across workspaces
+      - name: Verify pinned dependencies and planning kernel boundaries
         run: python3 tools/check_sources.py
       - name: Check formal coverage
         run: python3 doc/formal/check.py
@@ -29,13 +29,10 @@ jobs:
           cargo test --locked -p cq-schedule
           cargo test --locked -p cq-schedule-graph --test private --test backend --test representation
           cargo test --locked -p cq-stage-schedule --test packages
-          cargo tree --locked -p cq-stage-schedule --edges normal --prefix none --format '{p}' |
-            awk '$1 ~ /^cq-/ && $1 !~ /^cq-(stage-schedule|schedule|schedule-graph|stage|syntax|evidence)$/ { print "unexpected prefix dependency:", $1; exit 1 }'
-          cargo tree --locked -p cq-schedule-graph --edges normal --prefix none --format '{p}' |
-            awk '$1 ~ /^cq-/ && $1 != "cq-schedule" && $1 != "cq-schedule-graph" { print "unexpected graph dependency:", $1; exit 1 }'
           CQ_APPLICATION_DIR="$RUNNER_TEMP" cargo test --locked -p cq-datalog-schedules --lib --test waves --test providers --test nested --test application
           cargo test --locked -p cq-cost --features device-replay --test export --test partition --test parallel_formula
-          cargo test --locked -p cq-cost --test static_advice
+          cargo test --locked -p cq-cost --test static_advice --test providers
+          cargo test --locked -p cq-cost --no-default-features --features providers --test providers
       - name: Compare fully expanded Rust for identical implementations
         run: |
           cargo build --locked -p cq-cost -p cq-datalog -p cq-datalog-schedules --bin cq-cost --bin cq-compile --example reach --message-format=json > "$RUNNER_TEMP/build.jsonl"

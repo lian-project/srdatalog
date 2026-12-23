@@ -1,5 +1,5 @@
 //! An application package: no new Round fields, schedule syntax or planner hooks.
-use cq_datalog_schedules::Library;
+use cq_datalog_schedules::{Library, search_rounds};
 use cq_cost_model::record::{ExportError, Result};
 use cq_datalog_optimizations::schedule;
 use cq_lang_datalog_round::{
@@ -308,6 +308,55 @@ fn guide_partition_is_the_same_optimization_for_manual_pinned_and_automatic_use(
     let mut surplus = completed;
     surplus.insert("cut::0::seed::1".into(), "split".into());
     assert!(matches!(search().replay(&surplus), Err(Error::Binding(_))));
+}
+
+#[test]
+fn projecting_a_reservation_rechecks_its_peak_before_pricing_or_replay() {
+    struct Reservation {
+        round: Program,
+        peak: usize,
+    }
+    const CLAIMS: &[usize; 4] = &[1, 3, 1, 1];
+    let mut lib = Library::default();
+    lib.optimization::<Program, Reservation, ()>("reserve", |_, args| {
+        let site = syn::parse2::<Ident>(args)?.to_string();
+        Ok(Optimization::checked(
+            |_, p| prepare(CLAIMS, p),
+            move |_, input, order| generate(&site, input, order),
+            analyze,
+            |plan, layout| Ok(Reservation {
+                round: lower(plan, layout)?,
+                peak: layout.loads.iter().copied().max().unwrap_or(0),
+            }),
+            |_, order, layout, result| validate(CLAIMS, order, layout, &result.round),
+        ))
+    }).unwrap();
+    let input = fixture().unwrap();
+    let graph = "fn(r) { x <- reserve[cut](r); return x; }";
+    let search = |claims: &'static [usize; 4]| {
+        search_rounds(&lib, graph, || Ok(input.clone()), move |reservation: Reservation| {
+            let p = reservation.round;
+            if reservation.peak != peak(&p, claims) {
+                return Err(ExportError("stale scratch reservation".into()));
+            }
+            Ok(p)
+        }).unwrap()
+    };
+    let (receipt, winner) = search(CLAIMS).select(&Bindings::new(), |p| {
+        Ok((peak(p, CLAIMS), p.schedule.strata[0].waves.len()))
+    }).unwrap();
+    let direct = schedule(&input, quote!(strata(0 { seed [0] step [0] [1 2] }))).unwrap();
+    assert_eq!(winner, direct);
+    assert_eq!(search(CLAIMS).replay(&receipt).unwrap(), direct);
+    assert!(matches!(search(CLAIMS).replay(&Bindings::new()), Err(Error::Binding(_))));
+
+    // The same legal Round no longer fits its recorded allocation.
+    let changed = &[1, 4, 1, 1];
+    let stale = |e| matches!(e, Error::Evaluation(ExportError(message)) if message == "stale scratch reservation");
+    assert!(stale(search(changed).replay(&receipt).unwrap_err()));
+    assert!(stale(search(changed).select::<()>(&Bindings::new(), |_| {
+        panic!("an unchecked reservation reached pricing")
+    }).unwrap_err()));
 }
 
 #[test]

@@ -165,6 +165,15 @@ fn positive_prefix(query: &Query) -> std::ops::Range<usize> {
     first..end
 }
 
+#[cfg(test)]
+mod crossing_tests;
+
+struct Crossing {
+    names: BTreeMap<String, usize>,
+    rules: Vec<cq_dependencies::horn::Rule>,
+    atoms: Vec<usize>,
+}
+
 /// Formal rule DL-OrderCrossing: the body permutation of an order naming a
 /// positive atom written after the rule's first check or binding.
 ///
@@ -176,25 +185,48 @@ fn positive_prefix(query: &Query) -> std::ops::Range<usize> {
 /// and the permuted body has the same answers. `Err` says what the order
 /// cannot satisfy.
 fn crossing(query: &Query, named: &[usize]) -> Result<Vec<usize>, String> {
+    let Crossing { names, rules, atoms } = dependencies(query, named)?;
+    let order = cq_dependencies::horn::saturate(names.len(), &rules, &[], &atoms)
+        .map_err(|blocked| {
+            let BodyItem::Positive { atom } = &query.body[blocked.rule] else {
+                unreachable!("only positive reads are drivers")
+            };
+            let (missing, _) = names.iter().find(|&(_, &id)| id == blocked.premise).unwrap();
+            format!("reads `{}` before `{missing}` is bound", atom.relation)
+        })?
+        .trace;
+    if order.len() != rules.len() {
+        return Err("leaves a check or binding without its inputs".into());
+    }
+    Ok(order)
+}
+
+fn dependencies(query: &Query, named: &[usize]) -> Result<Crossing, String> {
     use cq_syntax::rust;
     let mut written = BTreeSet::new();
     let mut introduced = BTreeSet::new();
     let mut facts = Vec::with_capacity(query.body.len());
     for item in &query.body {
         let (binds, needs): (BTreeSet<String>, BTreeSet<String>) = match item {
-            BodyItem::Positive { atom } => (atom.variables().map(symbol_name).collect(), BTreeSet::new()),
-            BodyItem::Let(binding) => (
-                rust::bindings(&binding.pattern).iter().map(symbol_name).collect(),
-                rust::free_variables(&binding.expression).dependencies(&written),
-            ),
-            BodyItem::For(binding) => (
-                rust::bindings(&binding.pattern).iter().map(symbol_name).collect(),
-                rust::free_variables(&binding.expression).dependencies(&written),
-            ),
-            BodyItem::Filter(filter) => (
-                BTreeSet::new(),
-                rust::free_variables(&filter.condition).dependencies(&written),
-            ),
+            BodyItem::Positive { atom } => {
+                // CQ-Atom: bare columns bind simultaneously. Only external
+                // logical uses of computed arguments constrain this read.
+                let binds: BTreeSet<_> = atom.variables().map(symbol_name).collect();
+                let mut needs = BTreeSet::new();
+                for arg in &atom.args {
+                    if rust::variable(arg).is_none() && !matches!(arg, syn::Expr::Infer(_) | syn::Expr::Lit(_)) {
+                        // known_uses is diagnostic only: a macro can hide
+                        // any input in the written environment.
+                        needs.extend(
+                            rust::free_variables(arg)
+                                .dependencies(&written)
+                                .into_iter()
+                                .filter(|x| !binds.contains(x)),
+                        );
+                    }
+                }
+                (binds, needs)
+            }
             BodyItem::Constraint(constraint) => {
                 (BTreeSet::new(), constraint.variables().map(symbol_name).collect())
             }
@@ -205,17 +237,19 @@ fn crossing(query: &Query, named: &[usize]) -> Result<Vec<usize>, String> {
                 BTreeSet::new(),
                 negation.atom.variables().map(symbol_name).filter(|name| written.contains(name)).collect(),
             ),
-            _ => return Err("cannot cross a block or an aggregate".into()),
+            _ => {
+                let step = item.rust_step().ok_or("cannot cross a block or an aggregate")?;
+                let binds: BTreeSet<_> = step.bindings.iter().map(symbol_name).collect();
+                introduced.extend(binds.iter().cloned());
+                (binds, step.free_variables.dependencies(&written))
+            }
         };
-        if matches!(item, BodyItem::Let(_) | BodyItem::For(_)) {
-            introduced.extend(binds.iter().cloned());
-        }
         written.extend(binds.iter().cloned());
         facts.push((binds, needs));
     }
     for (item, (binds, needs)) in query.body.iter().zip(&mut facts) {
         match item {
-            BodyItem::Positive { .. } => *needs = binds.intersection(&introduced).cloned().collect(),
+            BodyItem::Positive { .. } => needs.extend(binds.intersection(&introduced).cloned()),
             // A variable a negation leaves free as written stays free only
             // while no atom binds it before the negation.
             BodyItem::Negation(negation) => {
@@ -231,36 +265,29 @@ fn crossing(query: &Query, named: &[usize]) -> Result<Vec<usize>, String> {
             _ => (),
         }
     }
-    let positive = |position: usize| matches!(query.body[position], BodyItem::Positive { .. });
-    let length = query.body.len();
-    let mut placed = vec![false; length];
-    let mut bound = BTreeSet::new();
-    let mut order = Vec::with_capacity(length);
-    let atoms = named
-        .iter()
-        .copied()
-        .chain((0..length).filter(|&position| positive(position) && !named.contains(&position)));
-    for atom in atoms.map(Some).chain([None]) {
-        while let Some(ready) = (0..length)
-            .find(|&position| !placed[position] && !positive(position) && facts[position].1.is_subset(&bound))
-        {
-            placed[ready] = true;
-            order.push(ready);
-            bound.extend(facts[ready].0.iter().cloned());
-        }
-        let Some(atom) = atom else { break };
-        if let Some(missing) = facts[atom].1.difference(&bound).next() {
-            let BodyItem::Positive { atom } = &query.body[atom] else { unreachable!("positive") };
-            return Err(format!("reads `{}` before `{missing}` is bound", atom.relation));
-        }
-        placed[atom] = true;
-        order.push(atom);
-        bound.extend(facts[atom].0.iter().cloned());
-    }
-    if order.len() != length {
-        return Err("leaves a check or binding without its inputs".into());
-    }
-    Ok(order)
+    // A whole body item is one implication, not one edge per variable.
+    // Keep premise order for the existing first-missing-name diagnostic.
+    let mut names = BTreeMap::new();
+    let mut ids = |set: BTreeSet<String>| {
+        set.into_iter()
+            .map(|name| {
+                let next = names.len();
+                *names.entry(name).or_insert(next)
+            })
+            .collect()
+    };
+    let rules = facts
+        .into_iter()
+        .map(|(binds, needs)| cq_dependencies::horn::Rule {
+            premises: ids(needs),
+            conclusions: ids(binds),
+        })
+        .collect();
+    let mut atoms = named.to_vec();
+    atoms.extend(query.body.iter().enumerate().filter_map(|(i, item)| {
+        (matches!(item, BodyItem::Positive { .. }) && !named.contains(&i)).then_some(i)
+    }));
+    Ok(Crossing { names, rules, atoms })
 }
 
 struct ResolvedPlan {

@@ -1,18 +1,13 @@
 //! Independently linkable vocabularies for the existing planner and targets.
 //! The spelling of a word is not the name of a serialized tuning field.
-use super::super::{
-    ExecutionModel, ExpansionPolicy, GpuRulePlan, HostRates, ParallelPlan, PhysicalPlan,
-    PlanConstraints, Price, Recursion, native::SerialPlans,
-};
-use super::{RuleProperty, Target};
-use std::{collections::BTreeMap, fmt};
+use super::super::PlanConstraints;
 pub use super::relations::JoinOrder;
 use super::{
     CodegenPlan, Domain, Library, Origin, PlannerInput, Request, Requests, Result, Statement,
 };
 use syn::{Ident, LitInt, parse::Nothing};
 
-// This is the numeric request understood by the stock solver, not an
+// This is the numeric request understood by the planner, not an
 // enumeration of the domains that may occur in a schedule.
 impl Request for PlanConstraints {
     type Output = CodegenPlan;
@@ -23,7 +18,7 @@ impl Request for PlanConstraints {
     }
 
     fn requires_output(&self) -> bool {
-        !self.variants.is_empty() || !self.ratios.is_empty() || self.sweep.is_some()
+        !self.variants.is_empty()
     }
 
     fn validate(&self, input: &PlannerInput) -> Result<()> {
@@ -31,19 +26,21 @@ impl Request for PlanConstraints {
     }
 
     fn check(&self, output: &CodegenPlan) -> Result<()> {
-        output.check_constraints(self)
+        // Elaboration.v:solve_exact describes the intersection upstream.
+        // Recheck each pinned observation on the final, edited assembly.
+        self.check_rules(output)
     }
 }
 
 macro_rules! coordinate {
-    ($name:ident, $key:ty, $value:ty, |$request:ident, $k:pat_param, $v:ident| $body:expr) => {
+    ($ty:ty, $name:ident, $key:ty, $value:ty, |$request:ident, $k:pat_param, $v:ident| $body:expr) => {
         pub enum $name {}
         impl Domain for $name {
             type Key = $key;
             type Value = $value;
             const LOWER: Option<fn(&mut Requests, $key, $value) -> Result<()>> =
                 Some(|requests, $k, $v| {
-                    let $request = requests.require::<PlanConstraints>();
+                    let $request = requests.require::<$ty>();
                     $body;
                     Ok(())
                 });
@@ -51,134 +48,16 @@ macro_rules! coordinate {
     };
 }
 
-coordinate!(Valuation, usize, String, |r, id, value| r
+coordinate!(PlanConstraints, Valuation, usize, String, |r, id, value| r
     .valuations
     .insert(id, value));
-coordinate!(SizeRatio, String, usize, |r, key, value| r
-    .ratios
-    .insert(key, value));
-coordinate!(Sweep, (), bool, |r, (), value| r.sweep = Some(value));
-coordinate!(InputHash, (), String, |r, (), value| r.input_hash =
-    Some(value));
-coordinate!(ExecutionCosts, (), HostRates, |r, (), value| r.host_rates =
+coordinate!(PlanConstraints, InputHash, (), String, |r, (), value| r.input_hash =
     Some(value));
 
-impl ExecutionModel {
-    fn name(self) -> &'static str {
-        match self { Self::Pull => "pull", Self::Push => "push" }
-    }
-}
-
-impl fmt::Display for ExecutionModel {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.name())
-    }
-}
-
-impl fmt::Display for Price {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "price({}, {})", self.startup, self.per_work)
-    }
-}
-
-impl fmt::Display for HostRates {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} => {}, {} => {}", ExecutionModel::Pull, self.pull, ExecutionModel::Push, self.push)
-    }
-}
-
-impl fmt::Display for ExpansionPolicy {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Private => f.write_str("private"),
-            Self::Shared => f.write_str("shared"),
-            Self::ResumePasses(n) => write!(f, "resume_passes({n})"),
-        }
-    }
-}
-
-// Native packages keep the same decision tables before and after emission.
-trait Rows: Sized {
-    type Row;
-    const TARGET: Target;
-    fn output(plan: &CodegenPlan) -> Option<&Self>;
-    fn report(plan: &PhysicalPlan) -> Option<&Self>;
-    fn row(&self, id: usize) -> Option<&Self::Row>;
-}
-
-impl Rows for SerialPlans {
-    type Row = super::super::SerialPlan;
-    const TARGET: Target = Target::Cpu;
-    fn output(plan: &CodegenPlan) -> Option<&Self> { Some(&plan.serial) }
-    fn report(plan: &PhysicalPlan) -> Option<&Self> { Some(&plan.serial) }
-    fn row(&self, id: usize) -> Option<&Self::Row> { self.get(&id) }
-}
-
-impl Rows for ParallelPlan {
-    type Row = super::super::Scan;
-    const TARGET: Target = Target::CpuPar;
-    fn output(plan: &CodegenPlan) -> Option<&Self> { plan.parallel.as_ref() }
-    fn report(plan: &PhysicalPlan) -> Option<&Self> { plan.parallel.as_ref() }
-    fn row(&self, id: usize) -> Option<&Self::Row> { self.variants.get(&id) }
-}
-
-type DeviceRules = BTreeMap<usize, GpuRulePlan>;
-impl Rows for DeviceRules {
-    type Row = GpuRulePlan;
-    const TARGET: Target = Target::Gpu;
-    fn output(plan: &CodegenPlan) -> Option<&Self> { Some(&plan.scheduling) }
-    fn report(plan: &PhysicalPlan) -> Option<&Self> { Some(&plan.scheduling) }
-    fn row(&self, id: usize) -> Option<&Self::Row> { self.get(&id) }
-}
-
-macro_rules! variant {
-    ($name:ident, $plan:ty, $field:ident, $wire:literal, $ty:ty $(as $property:literal)?
-        $(, |$origin:ident, $value:ident| $check:block)?) => {
-        pub enum $name {}
-        impl RuleProperty for $name {
-            type Value = $ty;
-            type Plan = $plan;
-            const NAME: &'static str = variant!(@name $field $($property)?);
-            const FIELD: &'static str = $wire;
-            fn validate(target: Target, _origin: &Origin, _value: &$ty) -> Result<()> {
-                if target != <$plan>::TARGET {
-                    return Err(super::error(format!("{} does not apply to this target", Self::NAME)));
-                }
-                $(let ($origin, $value) = (_origin, _value); $check)?
-                Ok(())
-            }
-            fn output(plan: &CodegenPlan) -> Option<&Self::Plan> { <$plan>::output(plan) }
-            fn selected(plan: &Self::Plan, variant: usize) -> Option<$ty> {
-                plan.row(variant).map(|r| r.$field)
-            }
-            fn reported(plan: &PhysicalPlan, variant: usize) -> Result<Option<$ty>> {
-                Ok(<$plan>::report(plan).and_then(|p| Self::selected(p, variant)))
-            }
-        }
-    };
-    (@name $field:ident) => { stringify!($field) };
-    (@name $field:ident $property:literal) => { $property };
-}
-
-variant!(QueryExecution, SerialPlans, execution_model, "delivery", ExecutionModel);
-variant!(GrainSize, ParallelPlan, grain_size, "grain", usize);
-variant!(ChunksPerWorker, ParallelPlan, chunks_per_worker, "chunks", usize);
-variant!(SequentialThreshold, ParallelPlan, sequential_threshold, "inline_below", usize);
-variant!(ExpansionPool, DeviceRules, expansion_pool, "pool", ExpansionPolicy as "expansion_strategy",
-    |_origin, value| {
-        if matches!(value, ExpansionPolicy::ResumePasses(0 | 1)) {
-            return Err(super::error("resume_passes needs at least two passes"));
-        }
-    });
-variant!(SplitLevels, DeviceRules, split_levels, "split", bool);
-variant!(FactorRoot, DeviceRules, factor_root, "factor", bool);
-variant!(DistributeRoots, DeviceRules, distribute_roots, "spread", bool);
-variant!(ReservePreviousOutput, DeviceRules, reserve_previous_output, "reserve_previous", bool,
-    |origin, value| {
-        if *value && matches!(origin, Origin::Rule { seed: true, .. }) {
-            return Err(super::error("seed has no previous publication"));
-        }
-    });
+#[cfg(feature = "stock")]
+mod stock;
+#[cfg(feature = "stock")]
+pub use stock::*;
 
 pub fn core() -> Result<Library> {
     let mut lib = Library::default();
@@ -214,61 +93,5 @@ pub fn core() -> Result<Library> {
             ))
         })?;
     }
-    Ok(lib)
-}
-
-pub fn serial() -> Result<Library> {
-    let mut lib = Library::default();
-    let original = Statement::project_with::<QueryExecution, _>(
-        crate::cost::advice::recorded,
-        |_, program, hole| ExecutionModel::recorded(program, hole.id),
-    );
-    for model in [ExecutionModel::Pull, ExecutionModel::Push] {
-        lib.constant(model.name(), model)?;
-    }
-    lib.constructor("price", |(startup, per_work): (u64, u64)| Ok(Price { startup, per_work }))?;
-    lib.define("execution_costs", |names, args| {
-        let [pull, push] = names.table(args, [ExecutionModel::Pull, ExecutionModel::Push])?;
-        Ok(Statement::global::<ExecutionCosts>((), HostRates { pull, push }))
-    })?;
-    lib.rule_property::<QueryExecution>(Some(original))?;
-    Ok(lib)
-}
-
-pub fn parallel() -> Result<Library> {
-    let mut lib = Library::default();
-    lib.rule_property::<GrainSize>(None)?;
-    lib.rule_property::<SequentialThreshold>(None)?;
-    lib.rule_property::<ChunksPerWorker>(None)?;
-    Ok(lib)
-}
-
-pub fn device() -> Result<Library> {
-    let mut lib = Library::default();
-    lib.indexed_property("size_ratio", |name: Ident, ratio: usize| {
-        Ok(Statement::global::<SizeRatio>(name.to_string(), ratio))
-    })?;
-    lib.constant("sweep", Recursion::BitvectorClosure)?;
-    lib.constant("rounds", Recursion::Rounds)?;
-    lib.property("recursion", None, |mode: Recursion| {
-        let sweep = match mode {
-            Recursion::BitvectorClosure => true,
-            Recursion::Rounds => false,
-            Recursion::Adaptive | Recursion::CycleMembers => {
-                return Err(super::error(
-                    "per-variant recursion cannot constrain a whole program",
-                ));
-            }
-        };
-        Ok(Statement::global::<Sweep>((), sweep))
-    })?;
-    lib.constant("shared", ExpansionPolicy::Shared)?;
-    lib.constant("private", ExpansionPolicy::Private)?;
-    lib.constructor("resume_passes", |(n,): (u32,)| Ok(ExpansionPolicy::ResumePasses(n)))?;
-    lib.rule_property::<ExpansionPool>(None)?;
-    lib.rule_property::<SplitLevels>(None)?;
-    lib.rule_property::<FactorRoot>(None)?;
-    lib.rule_property::<DistributeRoots>(None)?;
-    lib.rule_property::<ReservePreviousOutput>(None)?;
     Ok(lib)
 }

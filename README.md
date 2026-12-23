@@ -394,7 +394,7 @@ A private transitive closure used only to ask which vertices reach themselves ca
 Run the checks for the affected boundary from the repository root:
 
 ```sh
-python3 tools/check_sources.py  # Python 3.11+; checks all three lockfiles
+python3 tools/check_sources.py  # Python 3.11+; checks all three lockfiles and planning kernel dependencies
 cargo test --locked -p cq-datalog-fork --test correspondence --test round
 cargo test --locked -p cq-datalog --test execution
 cargo test --locked -p cq-datalog-parallel --test parallel

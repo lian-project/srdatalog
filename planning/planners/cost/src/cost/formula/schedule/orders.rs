@@ -1,15 +1,8 @@
 //! A policy chooses a proposal procedure, not a compiler pass or an order
 //! constraint. Both automatic and manual schedules use the same domain.
 use super::{Domain, PlannerInput, Request, Requests, Result, Statement, error};
-use cq_cost_model::{Model, Proposals};
+use crate::cost::OrderPolicy;
 use std::{convert::Infallible, marker::PhantomData};
-
-/// A composition crate supplies the analysis. Every invocation receives the
-/// current model, even when a manual order caused a fresh valuation.
-pub trait OrderPolicy: 'static {
-    fn validate(&self, input: &PlannerInput) -> Result<()>;
-    fn proposals<'m>(&self, model: &'m Model<'_>) -> Result<Proposals<'m>>;
-}
 
 impl Statement {
     /// Select the analysis for this solve. Use `OrderPolicy::proposals` to

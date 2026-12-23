@@ -145,15 +145,26 @@ fn mixed_storage_survives_export_order_planning_and_receipt_replay() {
         Small: Reach(*x) :- A(x);
         Large: Answer(*x) :- B(x);
     }, args.parse().unwrap());
+    // Changing the scan's physical binding to a fresh chunk name does
+    // not change which input occurrence the valuation reads.
+    let pinned = formula::schedule::Library::standard().unwrap().compile(&input, "original(valuation);").unwrap()
+        .plan(&input, &evidence, None, Default::default()).unwrap();
     let (chosen, receipt) = selection::plan(
         &input, &evidence, None, Default::default(), "", Pins::default(), Mode::Search { limit: 1 },
     ).unwrap();
+    assert_eq!(pinned.pipeline, chosen.pipeline);
+    let lost_partition = formula::plan_with(&input, &evidence, None, Default::default(), |env| {
+        let mut code = env.standard()?;
+        code.assembly.program_mut().round.as_mut().unwrap().pop();
+        Ok(code)
+    }).err().unwrap();
+    assert!(lost_partition.0.contains("differs from the selected policy"));
     let (restored, _) = selection::plan_exports(
         Target::CpuPar, Search::pure(input), &evidence, None, Default::default(), "",
         Pins::default(), Mode::Replay(receipt),
     ).unwrap();
     assert_eq!(chosen.pipeline, restored.pipeline);
-    let report = serde_json::to_value(&restored.parallel).unwrap();
+    let report = &serde_json::to_value(&restored).unwrap()["parallel"];
     assert_eq!(report["layouts"], "mixed");
     assert_eq!(report["keyed"], false);
     let actual = replay(&plain, &restored.pipeline);
@@ -205,6 +216,90 @@ fn joint_parallel_preserves_keyed_waves_timing_and_scan_advice() {
     }
 }
 
+#[test]
+fn shard_projection() {
+    use std::fmt::Write;
+
+    // Two join directions give both ownership domains nontrivial permutations.
+    let strata = cq_datalog_stratify::compile(&syn::parse_quote! {
+        struct Closure;
+        relation Edge(x:i32,y:i32) = (edges);
+        relation Reach(x:i32,y:i32);
+        output Reach;
+        Reach(*x,*y) :- Edge(x,y);
+        Reach(*x,*z) :- Reach(x,y), Reach(y,z);
+        Reach(*x,*z) :- Reach(y,z), Reach(x,y);
+    }).unwrap();
+    let inc = cq_datalog_seminaive::compile(&strata).unwrap();
+    let storage = partition::compile_storage(&cq_datalog_storage::compile(&inc).unwrap()).unwrap();
+    let fork = cq_datalog_fork::compile(&storage).unwrap();
+    let mut fixture = String::from(
+        "From Stdlib Require Import List.\nFrom Calculus Require Import ShardProjection.\nImport ListNotations.\n",
+    );
+    fn entries(rows: impl Iterator<Item = (usize, usize)>) -> String {
+        rows.map(|(i, n)| format!("({i},{n})")).collect::<Vec<_>>().join(";")
+    }
+    for (progress, threshold, grain) in [
+        (quote!(synchronous), 64usize, 64usize),
+        (quote!(asynchronous), 0, 2),
+    ] {
+        let source = cq_datalog_optimizations::schedule(&fork, quote!(#progress, per_hole)).unwrap();
+        let stock = partition::compile_sharded_with(&source, quote!(threshold = #threshold, grain = #grain)).unwrap();
+        let mut compare = |program: &partition::ShardedProgram, expected| {
+            // Separate failures of the structural checker from loss on projection.
+            partition::check_sharded(&source, program).unwrap();
+            let accepted = formula::check_certificate(program).is_ok();
+            assert_eq!(accepted, expected);
+            let c = &program.certificate;
+            writeln!(fixture,
+                "Goal recoverable {} (Tasks {} {} {} [{}] [{}] [{}]) = {}. Proof. reflexivity. Qed.",
+                program.round.schedule.progress == round::schedule::ASYNCHRONOUS,
+                c.threshold, c.grain, c.self_dedup.is_some(),
+                entries(c.chunks.iter().map(|b| (b.variant, b.per_worker))),
+                entries(c.layouts.iter().map(|l| (l.index, l.owner))),
+                entries(c.delta_layouts.iter().map(|l| (l.index, l.owner))),
+                accepted,
+            ).unwrap();
+        };
+        compare(&stock, true);
+        let mut changed = stock.clone();
+        changed.certificate.threshold += 1;
+        compare(&changed, false);
+        changed.certificate.threshold = threshold;
+        changed.certificate.grain += 1;
+        compare(&changed, false);
+        for budget in [4usize, 1, 8] {
+            let explicit = partition::compile_sharded_with(&source, quote!(
+                threshold = #threshold, grain = #grain,
+                chunks = [{variant {0} per_worker {#budget}}]
+            )).unwrap();
+            compare(&explicit, budget == 4);
+        }
+        for delta in [false, true] {
+            let mut changed = stock.clone();
+            let c = &mut changed.certificate;
+            let owners = if delta { &mut c.delta_layouts } else { &mut c.layouts };
+            assert!(owners.len() > 1);
+            let n = owners.len();
+            for l in owners {
+                l.owner = (l.index + 1) % n;
+            }
+            compare(&changed, false);
+        }
+        let mut changed = stock;
+        changed.certificate.layouts.reverse();
+        changed.certificate.delta_layouts.reverse();
+        compare(&changed, true);
+        changed.certificate.self_dedup = None;
+        for scan in &mut changed.round.execution {
+            scan.self_dedup = None;
+        }
+        compare(&changed, false);
+    }
+    if let Some(path) = std::env::var_os("CQ_ROCQ_SHARD_PROJECTION") {
+        std::fs::write(path, fixture).unwrap();
+    }
+}
 #[test]
 fn joint_parallel_rejects_unrecordable_partition_choices() {
     let (_, input, evidence) = input(None);
@@ -258,7 +353,7 @@ fn application_printers_replay_a_shared_policy_and_one_rule_override() {
     });
     printer.rule(|rule, out| {
         if tiled.contains(&rule.variant) {
-            let scan = &rule.plan.parallel.as_ref().unwrap().variants[&rule.variant];
+            let scan = &rule.plan.stock()?.parallel.as_ref().unwrap().variants[&rule.variant];
             out.push(format_args!("site::tile({})", scan.grain_size));
         }
         Ok(())
@@ -289,7 +384,8 @@ fn offered_chunking_beats_stock_and_supplies_unpinned_scan_fields() {
     use formula::{ParallelScan, ScanSettings, schedule::Library};
 
     let (plain, input, evidence) = input(Some(1));
-    let stock = formula::plan(&input, &evidence, None, Default::default()).unwrap().parallel.unwrap();
+    let original = formula::plan(&input, &evidence, None, Default::default()).unwrap();
+    let stock = original.stock().unwrap().parallel.as_ref().unwrap();
     let mut library = Library::standard().unwrap();
     let mut package = Library::default();
     package.offer::<ParallelScan>(|_, &variant| {
@@ -306,7 +402,7 @@ fn offered_chunking_beats_stock_and_supplies_unpinned_scan_fields() {
     let plan = |pins| library.compile(&input, pins).unwrap()
         .plan(&input, &evidence, None, Default::default()).unwrap();
     let selected = plan("");
-    let scans = &selected.parallel.as_ref().unwrap().variants;
+    let scans = &selected.stock().unwrap().parallel.as_ref().unwrap().variants;
     assert_eq!(scans[&0].cost, stock.variants[&0].cost);
     let large = &scans[&1];
     assert!(!large.manual);
@@ -321,7 +417,7 @@ fn offered_chunking_beats_stock_and_supplies_unpinned_scan_fields() {
         .split_once("### Competing inside a compiler decision").unwrap().1
         .split_once("```text\n").unwrap().1.split_once("\n```").unwrap().0;
     let pinned = plan(manual);
-    let large = &pinned.parallel.as_ref().unwrap().variants[&1];
+    let large = &pinned.stock().unwrap().parallel.as_ref().unwrap().variants[&1];
     assert!(large.manual);
     assert_eq!(large.cost, None);
     assert_eq!(large.incumbent_cost, stock.variants[&1].incumbent_cost);
@@ -340,7 +436,8 @@ fn joint_scan_search_can_prefer_a_locally_losing_offer_and_replay_the_checked_pa
     use formula::{ParallelScan, ScanSettings, schedule::Library};
 
     let (plain, input, evidence) = input(Some(1));
-    let stock = formula::plan(&input, &evidence, None, Default::default()).unwrap().parallel.unwrap();
+    let original = formula::plan(&input, &evidence, None, Default::default()).unwrap();
+    let stock = original.stock().unwrap().parallel.as_ref().unwrap();
     let mut rules = Library::standard().unwrap();
     rules.offer::<ParallelScan>(|_, _| {
         // Both run inline, more expensive than the stock winner. They are
@@ -373,10 +470,9 @@ fn joint_scan_search_can_prefer_a_locally_losing_offer_and_replay_the_checked_pa
     assert_eq!(small.driver_rows_per_call, Some(32));
     assert_eq!(large.driver_rows_per_call, Some(256));
     assert!(!large.manual && large.cost.unwrap() > stock.variants[&1].cost.unwrap());
-    let program = selected.emit().unwrap().1.program;
-    let restored = search(input).replay(&receipt).unwrap().emit().unwrap().1.program;
-    let pipeline = quote!(#restored).to_string();
-    assert_eq!(quote!(#program).to_string(), pipeline);
+    let program = selected.emit_macro().unwrap();
+    let pipeline = search(input).replay(&receipt).unwrap().emit_macro().unwrap().pipeline;
+    assert_eq!(program.pipeline, pipeline);
     let actual = replay(&plain, &pipeline);
     for (variant, chunks) in [(0, 3), (1, 8)] {
         assert_eq!(actual.certificate.chunks[variant].per_worker, chunks);
@@ -448,7 +544,7 @@ fn scan_choice_tracks_target_cost_and_one_manual_pin_survives_replay() {
     for phase in [None, Some(1), Some(1000)] {
         let (plain, input, evidence) = input(phase);
         let plan = formula::plan(&input, &evidence, None, Default::default()).unwrap();
-        let parallel = plan.parallel.unwrap();
+        let parallel = plan.stock().unwrap().parallel.as_ref().unwrap();
         let small = &parallel.variants[&0];
         let large = &parallel.variants[&1];
         assert_eq!(small.driver_rows_per_call, Some(32));
@@ -513,6 +609,6 @@ fn scan_choice_tracks_target_cost_and_one_manual_pin_survives_replay() {
         let policies = &program.round.schedule.strata[0].policy;
         assert_eq!((policies[0].grain, policies[0].inline_below), (Some(8), Some(small.sequential_threshold)));
         assert_eq!((policies[1].grain, policies[1].inline_below), (Some(large.grain_size), Some(large.sequential_threshold)));
-        assert!(tuned.parallel.unwrap().variants[&0].manual);
+        assert!(tuned.stock().unwrap().parallel.as_ref().unwrap().variants[&0].manual);
     }
 }

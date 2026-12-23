@@ -201,6 +201,14 @@ pub fn datalog_plans(input: &PlannerInput, report: &AdviceReport) -> Result<Vec<
 fn variant_plan(program: &round::Program, erased: Option<&strata::Program>, index: usize, replacement: Option<(&Candidate, Option<Difference>)>) -> Result<Option<RulePlan>> {
     let source = &program.storage.seminaive.strata.source;
     let variant = &program.storage.seminaive.variants[index];
+    // DL-RejoinPayload pins the generated trace, not an authored plan.
+    // Recreate it through the rewrite; an order would disable the rewrite.
+    if variant.rejoin_payload {
+        return match replacement {
+            None => Ok(None),
+            Some(_) => Err(error("cannot replace a split delta valuation with source order advice")),
+        };
+    }
     if replacement.is_none() && !variant.authored && variant.difference.is_none() { return Ok(None); }
     let label = source.labels[variant.rule].clone().map(syn::Member::Named)
         .unwrap_or_else(|| syn::Member::Unnamed(syn::Index::from(variant.rule)));
@@ -224,9 +232,17 @@ fn variant_plan(program: &round::Program, erased: Option<&strata::Program>, inde
             order.push(atom);
         }
     } else if variant.authored {
+        // Replaying only the prefix would drop every read moved across
+        // a guard. Conversely, naming the suffix of a prefix-only plan
+        // would invoke crossing and could move a ready guard earlier.
         let allowed = prefix(query);
+        let crossed = variant.order.iter().enumerate().any(|(i, &p)| i != p && !allowed.contains(&i));
         for &position in &variant.order {
-            if allowed.contains(&position) { order.push(selector(query, authored, position)?); }
+            if (crossed || allowed.contains(&position))
+                && matches!(query.body[position], round::cq::BodyItem::Positive { .. })
+            {
+                order.push(selector(query, authored, position)?);
+            }
         }
     }
     let min_driven = variant.min_driven.iter().map(|site| site.iter().map(|&position| selector(query, authored, position)).collect())
@@ -340,6 +356,35 @@ pub(crate) fn provisioned(program: &round::Program, hole: &record::Hole, plan: &
     })
 }
 
+/// The recorded factorization is a separate pass argument, not a RulePlan.
+/// Use explicit variant IDs: rerunning "all eligible" after a change to
+/// another rule could introduce a new split. Device decisions can replace
+/// the ordinary roots, never the split trace itself.
+pub(super) fn replay_packet(
+    inc: &round::seminaive::Program, plans: &[RulePlan], factors: Option<&[usize]>,
+) -> proc_macro2::TokenStream {
+    let mut packet = cq_datalog_configuration::passes::seminaive_packet(inc.driver, plans);
+    let mut ids = proc_macro2::TokenStream::new();
+    let mut rejoin = false;
+    let mut add = |i: usize| {
+        if !ids.is_empty() { ids.extend(quote!(,)); }
+        syn::Index::from(i).to_tokens(&mut ids);
+        rejoin |= inc.variants[i].rejoin_payload;
+    };
+    if let Some(selected) = factors {
+        for &i in selected { add(i); }
+    } else {
+        for (i, variant) in inc.variants.iter().enumerate() {
+            if variant.factorize_delta { add(i); }
+        }
+    }
+    if !ids.is_empty() {
+        let mode = rejoin.then(|| quote!(rejoin_payload,));
+        packet.extend(quote!(factorize_deltas(#mode #ids);));
+    }
+    packet
+}
+
 /// Compile advice as production does, using the recorded logical driver and
 /// shared production checkers. This receipt does not claim GPU/custom physical
 /// pipeline realization; those front ends consume the same directives on adoption.
@@ -349,6 +394,7 @@ pub fn compile_datalog_advice(input: &PlannerInput, plans: &[RulePlan]) -> Resul
 
 /// Reconstruct the common logical program, then ask the linked provider
 /// to check its physical realization before changing any orders.
+#[cfg(feature = "providers")]
 pub(super) fn check_incumbent(
     input: &PlannerInput,
     production: Option<&Production>,
@@ -364,7 +410,41 @@ pub(super) fn check_incumbent(
     let compiled = plans_with(input, original, |_| Ok(None))
         .and_then(|plans| production.compile(plans))
         .map_err(|reason| error(format!("{REJECT} ({reason})")))?;
-    check(original, &compiled.planned).map_err(|reason| error(format!("{REJECT} ({reason})")))
+    check(original, &compiled.planned)
+        .and_then(|()| {
+            // A Round specifies invocations, not their results. A consumed
+            // VO can be well formed without being produced by that queue.
+            for (id, hole) in original.holes.iter().enumerate() {
+                let (_, actual) = replay_valuation(hole)?;
+                if actual.to_token_stream().to_string() != input.holes[id].checked_vo {
+                    return Err(error(format!("hole {id}: recorded valuation differs from macro replay")));
+                }
+            }
+            Ok(())
+        })
+        .map_err(|reason| error(format!("{REJECT} ({reason})")))
+}
+
+fn plan_options(hole: &round::Hole) -> Result<cq_planning::PlanOptions> {
+    let pipeline = hole.invocation_pipeline()?;
+    let at = hole.plan.ok_or_else(|| error("advised hole lacks its planning invocation"))?;
+    Ok(syn::parse2(pipeline.passes[at].arguments.clone())?)
+}
+
+/// The emitted source may omit the planning attachment. A pin must
+/// survive this boundary even when the evidence-aware CQ planner chose
+/// a legal valuation that the ordinary prefix would not reconstruct.
+pub(super) fn replay_valuation(hole: &round::Hole) -> Result<(round::cq::Program, cq_lang_vo::Program)> {
+    let options = plan_options(hole)?;
+    let mut bare;
+    let source = if hole.cq.declared_evidence.is_some() && options.order.is_none() {
+        bare = hole.cq.clone();
+        bare.declared_evidence = None;
+        &bare
+    } else {
+        &hole.cq
+    };
+    Ok(cq_planning::prefix_valuation(source, &options)?)
 }
 
 /// The default `datalog!` pipeline with `plans` as the seminaive `plan(..)`
@@ -384,15 +464,17 @@ fn compile_datalog_advice_checked(original: &round::Program, plans: &[RulePlan])
     }
     datalog.seminaive = Some(cq_stage::Invocation {
         path: syn::parse_quote!(::cq_datalog::passes::seminaive),
-        arguments: passes::seminaive_packet(inc.driver, plans),
+        arguments: replay_packet(inc, plans, None),
     });
     let pipeline = datalog.resolve_entry(!inc.strata.source.invariants.is_empty())?;
     let planned = cq_datalog_configuration::compile_round(&pipeline, authored.to_token_stream())?;
+    for (old, new) in inc.variants.iter().zip(&planned.storage.seminaive.variants) {
+        if (old.rejoin_payload || new.rejoin_payload) && old != new {
+            return Err(error("advice changed the recorded split delta trace"));
+        }
+    }
     for hole in &planned.holes {
-        let pipeline = hole.invocation_pipeline()?;
-        let at = hole.plan.ok_or_else(|| error("advised hole lacks its planning invocation"))?;
-        let options: cq_planning::PlanOptions = syn::parse2(pipeline.passes[at].arguments.clone())?;
-        let (normal, plan) = cq_planning::prefix_valuation(&hole.cq, &options)?;
+        let (normal, plan) = cq_planning::prefix_valuation(&hole.cq, &plan_options(hole)?)?;
         cq_lang_vo::contract::check(&normal, &plan)?;
     }
     Ok(planned)

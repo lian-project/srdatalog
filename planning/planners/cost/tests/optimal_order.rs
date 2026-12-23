@@ -640,6 +640,15 @@ fn same_variables_do_not_suppress_a_new_root_occurrence() {
     let [hole] = report.holes.as_slice() else { panic!("one seed hole expected") };
     assert_eq!(hole.decision, model::Decision::Changed, "{}", hole.reason);
     assert_eq!(hole.candidates[hole.selected].plan.order, [1, 0]);
+
+    let input = planned(&program, &evidence);
+    let mut request = cost::OrderRequest::default();
+    request.join_orders.insert(0, vec![0, 1]);
+    let pinned = request.analyze(&input, &evidence, "cpu", Space::default(), None).unwrap();
+    let chosen = &pinned.holes[0];
+    assert_eq!(chosen.candidates[chosen.selected].plan.order, [0, 1]);
+    request.join_orders.insert(0, vec![0, 0]);
+    assert!(request.analyze(&input, &evidence, "cpu", Space::default(), None).is_err());
 }
 
 /// The decision of the one steady variant of a program over its inputs.

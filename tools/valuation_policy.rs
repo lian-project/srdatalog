@@ -1,6 +1,6 @@
 //! A separately linked search strategy and valuation analysis. Neither the
 //! planner nor the parser knows this package's name, parameters or choices.
-use cq_cost::cost::formula::schedule::{Library, OrderPolicy, Statement};
+use cq_cost::cost::{OrderPolicy, formula::schedule::{Library, Statement}};
 use cq_cost_model::{Basis, Model, Optimizer, Proposals, Search, Space, bounds::Dataset,
     enumerate::{Choice, Dynamic, Prefix, Strategy, Traversal, Visitor},
     optimizer::{Adoption, Offers}, rank::Pricing, record::{ExportError, PlannerInput, Result}};

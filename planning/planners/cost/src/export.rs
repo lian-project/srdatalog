@@ -301,19 +301,14 @@ pub fn export_datalog(source: &str, program: &round::Program, plans: &[(cq::Prog
                 && program.holes.iter().all(|hole| hole.interface != round::HoleInterface::Batch),
             "CPU target conflicts with recorded device, batch or parallel execution",
         )?,
-        Target::CpuPar => {
-            let partitioned: BTreeSet<_> = program.execution.iter().map(|entry| entry.hole).collect();
-            let scans_covered = program.context.strata.iter()
-                .flat_map(|stratum| stratum.seeds.iter().chain(&stratum.steps))
-                .filter(|rule| rule.scan.is_some())
-                .all(|rule| partitioned.contains(&rule.hole));
-            require(
-                program.storage.device.is_none() && scans_covered
-                    && program.execution.iter().all(|entry| entry.strategy == "rayon_sharded")
-                    && program.holes.iter().all(|hole| hole.interface != round::HoleInterface::Batch),
-                "CPU-par target requires rayon_sharded certificates for every eligible scan and no device/batch holes",
-            )?;
-        }
+        #[cfg(not(feature = "stock"))]
+        Target::CpuPar => return Err(ExportError("CPU-par recording requires the stock partition validator".into())),
+        #[cfg(feature = "stock")]
+        Target::CpuPar => require(
+            program.storage.device.is_none() && cq_datalog_partition::covers_scans(program)
+                && program.holes.iter().all(|hole| hole.interface != round::HoleInterface::Batch),
+            "CPU-par target requires partition certificates for every eligible scan and no device/batch holes",
+        )?,
         Target::Gpu => require(
             program.storage.device.is_some() && program.execution.is_empty()
                 && program.holes.iter().all(|hole| hole.interface == round::HoleInterface::Batch),
@@ -379,7 +374,7 @@ pub fn export_datalog(source: &str, program: &round::Program, plans: &[(cq::Prog
     for (id, ((input, (normal, plan)), origin)) in program.holes.iter().zip(plans).zip(origins).enumerate() {
         let origin = origin.ok_or_else(|| ExportError("unowned Round hole".into()))?;
         let mut record = hole(&input.cq, normal, id, plan, origin)?;
-        if let Origin::Rule { variant, source_rule, original_delta, .. } = &record.origin {
+        if let Origin::Rule { variant, source_rule, .. } = &record.origin {
             let variant_index = *variant;
             let variant = &program.storage.seminaive.variants[variant_index];
             // DL-ViewGuard: the hole's CQ body is the variant body without its
@@ -396,7 +391,7 @@ pub fn export_datalog(source: &str, program: &round::Program, plans: &[(cq::Prog
             // that only needs the preserved original occurrence ordinals.
             let rule = &original.rules[*source_rule];
             let expected = variant.order.iter().copied().filter(|&position| {
-                !matches!(rule.body.iter().nth(position), Some(cq::BodyItem::Positive { atom }) if original.guard(&atom.relation))
+                !matches!(&rule.body[variant.source_occurrence(position)], cq::BodyItem::Positive { atom } if original.guard(&atom.relation))
             });
             require(expected.eq(kept.iter().map(|&position| variant.order[position])),
                 "source occurrence/permutation correspondence is incomplete")?;
@@ -406,8 +401,11 @@ pub fn export_datalog(source: &str, program: &round::Program, plans: &[(cq::Prog
                 require(occurrence.source_path.len() == 1, "nested Datalog occurrence lacks source correspondence")?;
                 let position = *kept.get(occurrence.source_path[0])
                     .ok_or_else(|| ExportError("hole occurrence lies outside its variant body".into()))?;
-                let original_position = variant.order[position];
-                let cq::BodyItem::Positive { atom } = &original.rules[*source_rule].body[original_position] else {
+                // OccurrenceTransport.split: the key read and the payload
+                // read have distinct normalized paths but one source owner.
+                let entry = variant.order[position];
+                let original_position = variant.source_occurrence(entry);
+                let cq::BodyItem::Positive { atom } = &rule.body[original_position] else {
                     return Err(ExportError("variant occurrence has no positive source clause".into()));
                 };
                 let read = program.storage.reads.iter().find(|r| r.variant == variant_index && r.position == position)
@@ -415,7 +413,7 @@ pub fn export_datalog(source: &str, program: &round::Program, plans: &[(cq::Prog
                 occurrence.source_path[0] = original_position;
                 occurrence.logical_relation = symbol_name(&atom.relation);
                 occurrence.columns = read.columns.clone();
-                occurrence.version = if *original_delta == Some(original_position) { Version::Delta } else { Version::Full };
+                occurrence.version = if variant.reads_delta(entry) { Version::Delta } else { Version::Full };
                 occurrence.demand = Some(Demand { kind: symbol_name(&read.kind), index: read.index, columns: read.columns.clone() });
             }
         } else if let Origin::NegativeKey { relation, .. } = record.origin {
@@ -454,16 +452,19 @@ pub fn export_datalog(source: &str, program: &round::Program, plans: &[(cq::Prog
         checked_ir: CheckedIr::Datalog { round: text(program), source_form }, holes, layouts, input_hash: String::new() })
 }
 
-/// Produce a checked valuation environment for explicit orders. Keep the
-/// recorded Round (including the target, layouts and variant identities).
-/// Only Fork knows the CQ spelling; user selectors never see these names.
-pub(crate) fn with_orders(
+/// Replace just the selected valuations, not the recorded Round, target
+/// or evidence. Recheck replayed steps against the original normalized CQ.
+pub(crate) fn with_valuations(
     input: &PlannerInput,
     program: &round::Program,
     orders: &std::collections::BTreeMap<usize, &[usize]>,
+    replayed: &std::collections::BTreeMap<usize, String>,
 ) -> Result<PlannerInput> {
     let plans = input.holes.iter().map(|hole| {
-        let Some(order) = orders.get(&hole.id) else { return checked_plan(hole) };
+        let Some(order) = orders.get(&hole.id) else {
+            let text = replayed.get(&hole.id).unwrap_or(&hole.checked_vo);
+            return parse_plan(hole, text);
+        };
         let source = &program.holes[hole.id].cq;
         // map_occurrences preserves source traversal order, even when
         // normalization introduces clauses or Fork removes view guards.
@@ -485,9 +486,13 @@ pub(crate) fn with_orders(
 }
 
 fn checked_plan(hole: &Hole) -> Result<(cq::Program, vo::Program)> {
+    parse_plan(hole, &hole.checked_vo)
+}
+
+fn parse_plan(hole: &Hole, text: &str) -> Result<(cq::Program, vo::Program)> {
     let normal = syn::parse_str(&hole.normalized_cq)?;
     let valuation = syn::parse::Parser::parse_str(
-        |input: syn::parse::ParseStream| vo::Program::parse(input, &normal), &hole.checked_vo,
+        |input: syn::parse::ParseStream| vo::Program::parse(input, &normal), text,
     )?;
     Ok((normal, valuation))
 }

@@ -210,6 +210,7 @@ dependencies = [
  "cq-storage",
  "cq-structure-selection",
  "cq-syntax",
+ "erased-serde",
  "num-bigint",
  "proc-macro2",
  "quote",
@@ -573,6 +574,7 @@ dependencies = [
  "cq-datalog-stratify",
  "cq-datalog-support",
  "cq-datalog-surface-if-let",
+ "cq-dependencies",
  "cq-lang-datalog-seminaive",
  "cq-lang-datalog-strata",
  "cq-order",
@@ -621,6 +623,7 @@ version = "0.0.0"
 dependencies = [
  "cq-datalog-seminaive",
  "cq-datalog-support",
+ "cq-dependencies",
  "cq-lang-datalog-seminaive",
  "cq-lang-datalog-source",
  "cq-lang-datalog-strata",
@@ -681,6 +684,10 @@ version = "0.0.0"
 dependencies = [
  "cq-testkit",
 ]
+
+[[package]]
+name = "cq-dependencies"
+version = "0.5.0-alpha.1"
 
 [[package]]
 name = "cq-evidence"
@@ -801,6 +808,7 @@ name = "cq-lang-datalog-source"
 version = "0.0.0"
 dependencies = [
  "cq-datalog-support",
+ "cq-dependencies",
  "cq-evidence",
  "cq-lang-cq",
  "cq-stage",
@@ -1540,6 +1548,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
+name = "erased-serde"
+version = "0.4.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8c54bb9649de9c5a40d6b8cca14d0f3d5e785b4351af73ba52de5e3b98809075"
+dependencies = [
+ "serde",
+ "serde_core",
+ "typeid",
+]
+
+[[package]]
 name = "fact-ingest"
 version = "0.1.0"
 dependencies = [
@@ -2220,6 +2239,12 @@ name = "toml_writer"
 version = "1.2.0+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
+
+[[package]]
+name = "typeid"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bc7d623258602320d5c55d1bc22793b57daff0ec7efc270ea7d55ce1d5f5471c"
 
 [[package]]
 name = "typenum"

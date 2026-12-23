@@ -351,7 +351,7 @@ impl Graph {
             .map(|d| symbol_name(&d.name))
             .collect();
         let mut g = Self {
-            reach: vec![vec![false; names.len()]; names.len()],
+            reach: Vec::with_capacity(names.len()),
             names,
             edges: Vec::new(),
         };
@@ -407,21 +407,18 @@ impl Graph {
         for view in &p.views {
             g.edges.push((index(&view.name)?, index(&view.base)?, false));
         }
-        // Nonempty-path reachability: only cycles make the diagonal true.
-        // Reuse a DFS stack rather than scanning every triple of declarations.
+        // DependencyClosure.source_exact: seed with immediate inputs, not
+        // the head itself. Only a nonempty cycle makes the diagonal true.
         let mut successors = vec![Vec::new(); g.names.len()];
         for &(head, input, _) in &g.edges {
             successors[head].push(input);
         }
         let mut stack = Vec::new();
-        for (start, reached) in g.reach.iter_mut().enumerate() {
-            stack.extend(successors[start].iter().copied());
-            while let Some(node) = stack.pop() {
-                if !reached[node] {
-                    reached[node] = true;
-                    stack.extend(successors[node].iter().copied());
-                }
-            }
+        for inputs in &successors {
+            stack.extend_from_slice(inputs);
+            g.reach.push(cq_dependencies::closure(successors.len(), &mut stack, |i| {
+                successors[i].iter().copied()
+            }));
         }
         for &(h, b, strict) in &g.edges {
             ensure(

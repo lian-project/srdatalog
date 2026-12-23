@@ -106,10 +106,12 @@
 //! A rule is labelled as `Label: head :- body;`. The seminaive pass accepts
 //! `plan(Label, order(R, S@2, ...));` for every version of a rule and
 //! `plan(Label, delta(R@k), order(...));` to override one semi-naive version.
-//! Selectors use original rule-body clause numbers, before delta or layout
-//! renaming. Named whole atoms run first; unnamed atoms retain written order.
-//! Only the first contiguous positive prefix may be named. Unadvised versions
-//! keep `driver(..)` and their original CQ planning behavior.
+//! Selectors count original rule-body clauses from zero, including guards
+//! and bindings, never clauses inserted by CQ normalization. Named whole
+//! atoms run first; unnamed atoms retain written priority.
+//! Whole atoms may cross checks and bindings if all their inputs are available.
+//! Only orders with partial reads are confined to the first contiguous positive
+//! interval. Unadvised versions keep `driver(..)` and their original CQ planning behavior.
 //!
 //! Step entries use the same CQ syntax: `R@k(bound_columns)` is a lookup,
 //! a partial read introducing one variable is a VariableAtATime subatom, and `R@k` is

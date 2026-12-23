@@ -1,8 +1,7 @@
 //! Offline Datalog interpretation of `cq_schedule`. A proof selects restrictions
 //! and ordered refinements. Neither syntax nor checker is linked into a query.
 use super::{
-    CodegenPlan, MacroProgram, Origin, PhysicalPlan, PlannerInput, PlanningContext, Profile,
-    Result, Space, Target, error,
+    CodegenPlan, MacroAssembly, MacroProgram, Origin, PhysicalPlan, PlannerInput, PlanningContext, Profile, Result, Space, Target, error,
 };
 use cq_cost_model::record::ExportError;
 use cq_evidence::DatasetEvidence;
@@ -31,7 +30,6 @@ mod orders;
 pub mod packages;
 mod property;
 pub use property::{RuleConstraints, RuleProperty};
-pub use orders::OrderPolicy;
 pub(super) use orders::OrderSearch;
 mod relations;
 pub(super) use relations::Relations;
@@ -276,7 +274,7 @@ impl Statement {
             ExportError,
         >,
     ) -> Self {
-        Self::edit::<CodegenPlan>(move |env, ids, assembly| {
+        Self::edit::<MacroAssembly>(move |env, ids, assembly| {
             for &variant in ids {
                 let goal = RuleContext {
                     target: env.input.configuration.target,
@@ -308,6 +306,17 @@ pub struct Schedule {
 }
 
 impl Schedule {
+    /// Bind an already assembled set of typed requests without parsing text.
+    pub fn from_requests(input: &PlannerInput, requests: Requests) -> Result<Self> {
+        Self::bind(input, requests, Vec::new(), Vec::new())
+    }
+
+    fn bind(input: &PlannerInput, mut requests: Requests, offers: Vec<Offer>, edits: Vec<Edit>) -> Result<Self> {
+        requests.bind(input)?;
+        let bound = !requests.is_empty() || !edits.is_empty() || !offers.is_empty();
+        Ok(Self { input_hash: bound.then(|| input.input_hash.clone()), requests, offers, edits })
+    }
+
     pub fn request<T: Request>(&self) -> Option<&T> {
         self.requests.get()
     }
@@ -344,6 +353,7 @@ impl Schedule {
         self.requests.check(output)
     }
 
+    #[cfg(feature = "stock")]
     pub fn plan(
         &self,
         input: &PlannerInput,
@@ -387,7 +397,7 @@ impl Schedule {
         compose: impl FnOnce(&PlanningContext<'_, '_>) -> Result<CodegenPlan>,
     ) -> Result<MacroProgram> {
         let input = session.input();
-        self.check_input::<CodegenPlan>(input)?;
+        self.check_input::<MacroAssembly>(input)?;
         let (solution, assembly) = super::solve_with(session, super::Inputs::Linked(self), compose)?;
         let variants = solution.compiled.planned.storage.seminaive.variants.len();
         self.finish_macro(input, solution.report, variants, assembly)
@@ -413,11 +423,22 @@ impl Schedule {
         input: &PlannerInput,
         report: cq_cost_model::AdviceReport,
         variants: usize,
-        mut assembly: CodegenPlan,
+        mut code: CodegenPlan,
     ) -> Result<MacroProgram> {
-        self.apply(input, &mut assembly)?;
-        self.requests.check(&assembly)?;
-        super::macro_plan(report, assembly, variants, self.request(), self.input_hash.as_deref())
+        self.apply(input, &mut code.assembly)?;
+        self.requests.check(&code)?;
+        self.encode(report, variants, code, self.input_hash.as_deref())
+    }
+
+    pub(super) fn encode(
+        &self, report: cq_cost_model::AdviceReport, variants: usize,
+        assembly: CodegenPlan, bound: Option<&str>,
+    ) -> Result<MacroProgram> {
+        let mut constraints = self.request::<super::PlanConstraints>().cloned().unwrap_or_default();
+        if constraints.input_hash.is_none() {
+            constraints.input_hash = bound.map(str::to_owned);
+        }
+        super::macro_plan(report, assembly, variants, constraints, &self.requests)
     }
 
     fn check_edits<A: 'static>(&self) -> Result<()> {
@@ -523,6 +544,7 @@ impl Parent {
 
 /// Rank complete implementations, not independently priced fragments. Keep
 /// the winning derivation and its already materialized formula together.
+#[cfg(feature = "stock")]
 pub fn search<C: PartialOrd>(
     input: &PlannerInput,
     evidence: &DatasetEvidence,
@@ -566,18 +588,7 @@ fn bind_with<T>(
     let residualizer = specialize(&mut facts)?;
     // Requests.lower_exact: every domain contributes through the same
     // interface. The elaborator neither extracts nor interprets stock pins.
-    let mut requests = facts.finish()?;
-    requests.bind(input)?;
-    let bound = !requests.is_empty() || !edits.is_empty() || !offers.is_empty();
-    Ok((
-        Schedule {
-            input_hash: bound.then(|| input.input_hash.clone()),
-            requests,
-            offers,
-            edits,
-        },
-        residualizer,
-    ))
+    Ok((Schedule::bind(input, facts.finish()?, offers, edits)?, residualizer))
 }
 
 impl Statement {
@@ -947,14 +958,6 @@ impl Library {
         self.1.extend(proposals);
         self.2.extend(package.2);
         Ok(())
-    }
-
-    pub fn standard() -> Result<Self> {
-        let mut lib = packages::core()?;
-        lib.install("", packages::serial()?)?;
-        lib.install("", packages::parallel()?)?;
-        lib.install("", packages::device()?)?;
-        Ok(lib)
     }
 
     pub fn parse(&self, source: &str) -> Result<Program> {

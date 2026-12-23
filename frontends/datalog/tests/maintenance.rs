@@ -51,6 +51,28 @@ fn update(
     }
 }
 
+fn inferred_update(
+    (old_1, old_0, old_2): &State,
+    batch_0: &[(u32,)],
+    batch_1: &[(u32,)],
+    batch_2: &[Pair],
+) -> (State, Nodes) {
+    let (_, (edges, even, odd, answer)) = maintenance! {
+        100000,
+        incoming { F(y) :- Odd(_,y); D(y) :- Even(_,y); E(x,y) :- Edge(x,y); }
+        temporary {}
+        query { Q(y) :- Even(_,y); Q(y) :- Odd(_,y); }
+        struct Alternating;
+        relation Edge(x:u32,y:u32) = (original_edges);
+        relation Even(x:u32,y:u32);
+        relation Odd(x:u32,y:u32);
+        output Even, Odd;
+        Odd(x,z) :- Even(x,y), Edge(y,z);
+        Even(x,z) :- Odd(x,y), Edge(y,z);
+    };
+    ((even.collect(), edges.collect(), odd.collect()), answer.collect())
+}
+
 #[test]
 fn proposition_is_the_presence_of_a_unit_tuple() {
     let mut previous: Vec<((),)> = Vec::new();
@@ -92,6 +114,7 @@ fn projected_mutual_recursion_matches_full_recomputation_after_every_batch() {
     ];
     let mut direct = State::default();
     let mut factored = State::default();
+    let mut inferred = State::default();
     let mut odd_seeds = HashSet::new();
     let mut even_seeds = HashSet::new();
     let mut edges = HashSet::new();
@@ -117,6 +140,13 @@ fn projected_mutual_recursion_matches_full_recomputation_after_every_batch() {
         let expected_answer = &expected_even | &expected_odd;
         let batch_odd: Vec<_> = odd.iter().map(|&(_, y)| (y,)).collect();
         let batch_even: Vec<_> = even.iter().map(|&(_, y)| (y,)).collect();
+        let (next, answer) = inferred_update(&inferred, &batch_odd, &batch_even, batch_edges);
+        assert_eq!(
+            (&next.0, &next.1, &next.2, &answer),
+            (&expected_even, &edges, &expected_odd, &expected_answer),
+            "inferred state after batch {step}"
+        );
+        inferred = next;
         for (cut, state) in [(false, &mut direct), (true, &mut factored)] {
             let (next, answer) = update(cut, state, &batch_odd, &batch_even, batch_edges);
             assert_eq!(

@@ -95,6 +95,9 @@ fn partition_defaults(program: &round::Program) -> (usize, usize) {
 /// settings the stock planner would silently replace, including a different
 /// (but legal) permutation of layout owners. Omitted budgets mean four chunks.
 pub fn check_certificate(program: &partition::ShardedProgram) -> Result<()> {
+    // ObservationDemand.reconstruction: validity alone does not imply
+    // that the retained Round determines the effective task settings.
+    partition::check_shard_certificate(program)?;
     let cert = &program.certificate;
     if (cert.threshold, cert.grain) != partition_defaults(&program.round)
         || cert.chunks.iter().any(|budget| budget.per_worker != CHUNKS_PER_WORKER)

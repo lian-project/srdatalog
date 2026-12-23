@@ -1558,11 +1558,16 @@ variables bound at its execution position; Rust has no additional ordering
 barrier. Let $\mathrm{Bound}_V(k)$ be the variables supplied before position $k$
 and $\mathrm{Req}_Q(i)$ the free-variable binder dependencies of source clause
 $i$ (including the variables of negative atoms and \code{where} predicates).
+For expressions whose free names cannot be enumerated, require equality
+of the visible query names in both bodies, written $\mathrm{ScopeEq}(Q,V,\pi)$.
+A computed atom operand sees the preceding environment plus the atom's
+simultaneous bare binders; a Rust step sees only the preceding environment.
+This prevents both loss of an input and capture of an enclosing Rust name.
 \begin{mathpar}
 \Rule{DL-OccurrenceOrder}{
  \pi\in\mathrm{Sym}(\{0,\ldots,n-1\})\quad
  \forall k.\ \mathrm{Req}_Q(\pi(k))\subseteq\mathrm{Bound}_V(k)\quad
- \mathrm{WF}_{\mathrm{CQ}}(V)\quad
+ \mathrm{ScopeEq}(Q,V,\pi)\quad\mathrm{WF}_{\mathrm{CQ}}(V)\quad
  \pi^{-1}(\mathrm{erase}_{\Delta_d}(V))=Q
 }{\mathrm{ValidVariantOrder}(Q,d,\pi,V)}
 \end{mathpar}
@@ -1599,8 +1604,43 @@ when the variant's variable dependencies are satisfied.
 A labelled rule's \code{plan(Label, [delta(R@k),] order(..), [min_driven(..)])}
 advice marks its variants \code{authored}. Without \code{delta}, it applies to
 every version; a version-specific plan overrides a rule-wide plan. Whole-read
-orders resolve to the existing permutation form. Step orders retain original
-source occurrences and optional columns separately from that permutation.
+orders resolve to the existing permutation form. Step orders stay in the
+first positive interval and retain original source occurrences and optional
+columns separately from that permutation.
+
+When a whole-read order names a later positive atom, let $D$ list the selected
+positive occurrences followed by the unselected ones in source order.
+Let $A$ be the other body positions. Give each position $i$ the implication
+$P_i\Rightarrow B_i$ from required variables to bindings. A positive read
+requires any names it uses from \code{let} or \code{for}. A computed
+argument requires its visible logical inputs except the simultaneous bare
+binders of that atom, as in CQ-Atom. If lexical analysis is opaque, take
+every preceding name except such simultaneous binders. A check adds no bindings.
+A negated read depends on its previously bound names; reject
+a free name that another clause binds later. Reject blocks and aggregates.
+With $K$ initially empty, repeatedly fire the least remaining $i\in A$
+with $P_i\subseteq K$, or, if none, the first remaining driver in $D$
+provided it is enabled. Firing appends $i$ to $\pi$, removes it and
+extends $K$ by $B_i$. Write $\mathrm{run}$ for this partial construction.
+\begin{mathpar}
+\Rule{DL-OrderCrossing}{
+ \mathrm{run}(A,D,\varnothing)=(\pi,K,\varnothing)\quad
+ \mathrm{ValidVariantOrder}(Q,d,\pi,V)
+}{\mathrm{CrossingOrder}(Q,d,D,\pi,V)}
+\end{mathpar}
+A blocked driver or an unfired check is a failure, not permission to drop it.
+Moving an enabled non-driver earlier cannot disable another position:
+its outputs remain available, so its former position can be skipped.
+Thus the construction succeeds whenever a complete dependency-respecting
+interleaving exists. This statement concerns fixed implications, not the
+extraction of dependencies from Rust.
+The additional scope test is a validity condition, not a Horn implication.
+For a fixed interpretation $R_i$ of each occurrence as a relation on its
+inputs and outputs, an enabled step extends $\sigma$ to $\tau$ without
+changing any previously bound value and requires
+$R_i(\sigma(P_i),\tau(B_i))$. A complete trace therefore admits exactly
+the extensions of the initial valuation satisfying every $R_i$; projection
+to the head gives the same set as a well-scoped written order.
 The mark is denoted advice, not a validity premise: DL-OccurrenceOrder still
 checks permutation, dependencies and exact erasure. Fork records each rule
 hole's positive-occurrence order, authored flag, steps, min-driven sites,
@@ -1646,11 +1686,28 @@ the owner. The min-driven wrapper is likewise serialized from the recorded sites
 without changing invocation ordinals.
 
 \paragraph{Occurrence-preserving step advice.}
-Let $\rho_v$ map an original positive occurrence through the variant's
-permutation, delta replacement, storage-layout and scan renaming, and CQ
-normalization to its hole occurrence. The source and normalized positive
-occurrences must correspond one-to-one in written order. Columns remain
-logical CQ variable names; no Rust type or expression is inspected.
+Let $K$ list the distinct order entries of surviving reads in variant
+order, after removing host guards. Let $H$ and $N$ list the positive
+clause numbers in the hole and normalized CQ, respectively. These lists
+have equal lengths and no repeated positions. Delta, layout and scan
+renaming determine the hole relation names, which need not be unique.
+Write $[X\to Y](X_i)=Y_i$ and reject missing keys. The planning invocation
+uses $[K\to H]$; Plan-Prefix applies $[H\to N]$ exactly once. The physical
+intersection wrapper instead uses $\rho_v=[K\to N]$ directly, since its
+first-read table is indexed by normalized occurrences. The composite
+$[H\to N]\circ[K\to H]$ equals $\rho_v$ even for repeated partial reads.
+The admission negation uses its hole clause number at Plan-Prefix too.
+Columns remain logical CQ variable names.
+
+For a payload rejoin the extra order entry $r$ is the source body length,
+not a clause of that body. Write $o(r)=d$ for the changing source position
+and $o(i)=i$ otherwise. Export maps normalized positions back by
+$o\circ[N\to K]$, retaining both read paths and their separate storage
+demands. If $K=d\,U\,r\,V$, its source trace is $d\,U\,d\,V$ and its
+first-occurrence projection is $d\,U\,V$. This projection is not invertible:
+a source order cannot decide where to restore the payload. Replay therefore
+retains the split and checks its generated variant rather than emitting
+a second selector for $d$.
 \begin{mathpar}
 \Rule{DL-StepAdvice}
  {\mathrm{WF}_{\mathrm{Seminaive}}(v)\quad

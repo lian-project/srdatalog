@@ -52,9 +52,39 @@ fn emitted(out: &mut String, program: &Program, result: &Selection, p: &Problem)
     let empty = |n| (0..n).map(|_| Vec::new()).collect::<Vec<Vec<Arm>>>();
     let (mut updates, mut round, mut private) = (empty(count), empty(count), empty(temps.len()));
     let mut reader = Vec::new();
+    // Undo the unit encoding only for known nullary slots. A genuine unary
+    // column (even one of type ()) is not a proposition in the calculus.
+    let mut nullary = BTreeSet::new();
+    for (j, &slot) in result.retained.iter().enumerate() {
+        if p.stored[slot].output.is_empty() {
+            nullary.extend([state[j], inputs[j]]);
+        }
+    }
+    for (&id, v) in inputs[count..].iter().zip(&p.incoming).chain(temps.iter().zip(&p.temporary)) {
+        if v.output.is_empty() {
+            nullary.insert(id);
+        }
+    }
+    if p.query[0].output.is_empty() {
+        nullary.insert(answer);
+    }
     for (i, q) in program.rules.iter().enumerate() {
-        let mut a = arm(i, q, &graph).unwrap();
         let owner = graph.index(&q.head.relation).unwrap();
+        let mut decoded = q.clone();
+        if nullary.contains(&owner) {
+            assert_eq!(decoded.head.args.len(), 1);
+            assert!(matches!(&decoded.head.args[0], syn::Expr::Tuple(t) if t.elems.is_empty()));
+            decoded.head.args.clear();
+        }
+        for item in &mut decoded.body {
+            let source::BodyItem::Positive { atom } = item else { unreachable!() };
+            if nullary.contains(&graph.index(&atom.relation).unwrap()) {
+                assert_eq!(atom.args.len(), 1);
+                assert!(matches!(&atom.args[0], syn::Expr::Infer(_)));
+                atom.args.clear();
+            }
+        }
+        let mut a = arm(i, &decoded, &graph).unwrap();
         let (block, from) = if owner == answer {
             (&mut reader, &state)
         } else if let Some(j) = temps.iter().position(|&k| k == owner) {
@@ -108,6 +138,7 @@ fn compare(
     p: &Problem,
     result: &Selection,
     program: Option<&Program>,
+    inferred: Option<Vec<usize>>,
 ) {
     writeln!(
         out,
@@ -130,6 +161,20 @@ fn compare(
             clauses(arms)
         )
         .unwrap();
+    }
+    // Compare the worklist with saturation, separately from the checks
+    // on the generated equations. Include positions removed by selection.
+    if let Some(widths) = inferred {
+        let widths = format!("{widths:?}").replace(',', ";");
+        let entries = p.stored.iter().map(|v| {
+            let r = v.body[0].0;
+            let cols = format!("{:?}", v.output).replace(',', ";");
+            format!("({r},{cols})")
+        }).collect::<Vec<_>>().join(";");
+        writeln!(out, "Example inferred : ColumnDemand.infer {widths} prog query = [{entries}] /\\
+  staged_views {widths} prog query = [{entries}].
+Proof. vm_compute. now split. Qed.
+Print Assumptions inferred.").unwrap();
     }
     let positions = format!("{:?}", result.retained).replace(',', ";");
     writeln!(
@@ -167,7 +212,14 @@ fn canonical_selections() {
         "From Stdlib Require Import List Bool PeanoNat.
 From Calculus Require Import ProjectionRules CanonicalViews RelationalRewriting BatchRewriting
   RecursiveViews ConjunctiveRound FactoredRound.
+From Calculus Require ColumnDemand StagedDemand.
 Import ListNotations.
+Definition staged_views widths p qs :=
+  let rs := StagedDemand.reached widths p qs in
+  let cs := StagedDemand.live widths p qs in
+  map (fun i => (i, filter (fun j => ColumnDemand.marked cs i (Some j))
+                         (seq 0 (nth i widths 0))))
+      (filter (fun i => existsb (Nat.eqb i) rs) (seq 0 (length widths))).
 Definition same_union a b := covered a b && covered b a.
 Fixpoint same_blocks (a b : list (list clause)) : bool :=
   match a, b with
@@ -215,10 +267,67 @@ Fixpoint same_blocks (a b : list (list clause)) : bool :=
                 None
             };
             if file.is_some() {
-                compare(&mut out, name, &p, &result, program.as_ref());
+                let widths = request.stored.is_none().then(|| {
+                    source.declarations.iter().map(|r| r.arity()).collect()
+                });
+                compare(&mut out, name, &p, &result, program.as_ref(), widths);
             }
         };
     let source = reach();
+    case(
+        "Backward",
+        &source,
+        syn::parse_quote! {
+            100000, incoming { D(y) :- Reach(_,y); E(x,y) :- Edge(x,y); }
+            temporary {} query { Q(y) :- Reach(_,y); }
+        },
+        &[0, 1],
+        true,
+        false,
+    );
+    case(
+        "LostBatchColumn",
+        &source,
+        syn::parse_quote! {
+            100000, incoming { S(x) :- Reach(x,_); E(x,y) :- Edge(x,y); }
+            temporary {} query { Q(y) :- Reach(_,y); }
+        },
+        &[0],
+        false,
+        false,
+    );
+    case(
+        "Presence",
+        &source,
+        syn::parse_quote! {
+            100000, incoming { Seen() :- Edge(_,_); }
+            temporary {} query { Q() :- Edge(_,_); }
+        },
+        &[0],
+        true,
+        false,
+    );
+    // A guard still activates the producer's equality. The unreachable
+    // equality in Other must not force Raw's third column into the state.
+    case(
+        "Guarded",
+        &syn::parse_quote! {
+            struct Guarded;
+            relation Raw(x:u32,y:u32,z:u32) = (raw);
+            relation Check(x:u32);
+            relation Other(x:u32);
+            output Check;
+            Check(z) :- Raw(t,t,z);
+            Other(x) :- Raw(x,y,y);
+        },
+        syn::parse_quote! {
+            100000, incoming { Pair(x,y) :- Raw(x,y,_); Seen() :- Check(_); }
+            temporary {} query { Q() :- Check(_); }
+        },
+        &[0, 1],
+        true,
+        false,
+    );
     for (name, cut, factored) in [
         (
             "Projected",
@@ -320,6 +429,30 @@ Fixpoint same_blocks (a b : list (list clause)) : bool :=
         },
         &[2, 3],
         false,
+        false,
+    );
+    // Demand crosses the mutual recursion backwards; equality inside a
+    // single atom is live even though that variable is never returned.
+    let cycle: Program = syn::parse_quote! {
+        struct Cycle;
+        relation Raw(x:u32,y:u32,z:u32) = (raw);
+        relation Unused(x:u32) = (unused);
+        relation A(x:u32,y:u32);
+        relation B(x:u32,y:u32);
+        output A;
+        A(x,y) :- B(y,x);
+        B(x,y) :- A(y,x);
+        B(x,x) :- Raw(t,t,x);
+    };
+    case(
+        "ReversedCycle",
+        &cycle,
+        syn::parse_quote! {
+            100000, incoming { R(x,y,z) :- Raw(x,y,z); X(x) :- A(_,x); Y(y) :- B(y,_); }
+            temporary {} query { Q(x) :- A(_,x); Q(x) :- B(x,_); }
+        },
+        &[0, 1, 2],
+        true,
         false,
     );
     if let Some(path) = file {

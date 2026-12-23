@@ -342,14 +342,20 @@ Section Alternatives.
      on its emitted assembly, not on the plan. Request checks see exactly
      the assembly consumed by the final encoding, before publication. *)
   Context {Wire : Stage S} (edits : Contracts.Arrow O O)
-    (requests : list (artifact O -> bool)) (encode : Contracts.Arrow O Wire).
+    (requests : list (artifact O -> bool))
+    (* Capture the original evidence before any edit. Unlike a request,
+       this check applies even to decisions made without a user pin. *)
+    (agrees : artifact O -> artifact O -> bool)
+    (encode : Contracts.Arrow O Wire).
 
   Definition finish s x a b :=
     match emit x a b with
     | None => None
     | Some o => Contracts.run _ _
         (Contracts.link
-          (Contracts.link edits (Contracts.guard (fun _ => Requests.discharge requests)))
+          (Contracts.link
+            (Contracts.link edits (Contracts.guard (fun _ => Requests.discharge requests)))
+            (Contracts.guard (fun _ => agrees o)))
           encode) s o
     end.
 
@@ -360,15 +366,32 @@ Section Alternatives.
       incl pins r /\ implements s a b /\ realizes Wire s y /\
       exists o z, emit x a b = Some o /\ Contracts.run _ _ edits s o = Some z /\
         (forall test, In test requests -> test z = true) /\
-        Contracts.run _ _ encode s z = Some y.
+        agrees o z = true /\ Contracts.run _ _ encode s z = Some y.
   Proof.
     intros X W. unfold finish. destruct (emit x a b) as [o|] eqn:Eo; [|discriminate].
     destruct (selected_emission s x pins c r a b o X W Eo) as [P [M R]].
     rewrite Contracts.link_exact. intros [z [H Z]].
-    rewrite Contracts.guard_exact, Requests.discharge_exact in H.
-    destruct H as [D T]. split; [exact P|]. split; [exact M|]. split.
+    rewrite !Contracts.guard_exact, Requests.discharge_exact in H.
+    destruct H as [[D T] G']. split; [exact P|]. split; [exact M|]. split.
     - exact (Contracts.law _ _ encode s z y (Contracts.law _ _ edits s o z R D) Z).
-    - exists o,z. auto.
+    - exists o,z. auto 6.
+  Qed.
+
+  (* The wire may be an entirely different representation. Agreement
+     need only imply equality of the provider's chosen observation. *)
+  Theorem reported_output {D : Type}
+      (reported : artifact O -> D) (observe : artifact O -> option D)
+      (decode : artifact Wire -> option D)
+      (sound : forall o z, agrees o z = true -> observe z = Some (reported o))
+      (faithful : forall s z y, Contracts.run _ _ encode s z = Some y ->
+         decode y = observe z)
+      s x a b y : finish s x a b = Some y ->
+      exists o, emit x a b = Some o /\ decode y = Some (reported o).
+  Proof.
+    unfold finish. destruct (emit x a b) as [o|] eqn:H; [|discriminate].
+    rewrite Contracts.link_exact. intros [z [Z Enc]].
+    apply Contracts.guard_exact in Z as [_ G'].
+    exists o. split; [reflexivity|]. rewrite (faithful s z y Enc). now apply sound.
   Qed.
 End Alternatives.
 
@@ -433,6 +456,7 @@ Print Assumptions Backend.alternatives_sound.
 Print Assumptions Backend.selected_emission.
 Print Assumptions Backend.selected_joint.
 Print Assumptions Backend.selected_output.
+Print Assumptions Backend.reported_output.
 
 (* Edits can be registered at unrelated nominal ports. Link the entire
    source-ordered list before running even the first edit. Each action

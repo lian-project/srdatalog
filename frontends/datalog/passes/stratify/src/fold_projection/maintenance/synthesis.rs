@@ -206,6 +206,20 @@ impl Representations {
         self.0.problem.stored.len()
     }
 
+    /// Source declaration and column ordinals for a single unconstrained
+    /// projection, indexed before normalization. All inferred slots have
+    /// this form. Zero columns means presence, not an absent relation.
+    pub fn projection(&self, slot: usize) -> Option<(usize, &[usize])> {
+        let v = self.0.problem.stored.get(slot)?;
+        let [(relation, args)] = v.body.as_slice() else {
+            return None;
+        };
+        args.iter()
+            .copied()
+            .eq(0..args.len())
+            .then_some((*relation, &v.output))
+    }
+
     /// RepresentationSearch.normalize. The caller keeps the original
     /// positions even when two clauses are syntactically identical.
     pub fn normalize(

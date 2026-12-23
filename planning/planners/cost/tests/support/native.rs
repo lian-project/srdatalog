@@ -81,7 +81,12 @@ fn a_custom_graph_must_implement_the_selected_delivery() {
         round.holes[0].interface,
         cq_lang_datalog_round::HoleInterface::Push
     );
-    assert_eq!(result.serial[&0].basis, "application policy");
+    assert_eq!(result.stock().unwrap().serial[&0].basis, "application policy");
+    let json = serde_json::to_value(&result).unwrap();
+    assert_eq!(json["serial"]["0"]["delivery"], "push");
+    assert_eq!(json.get("parallel"), Some(&serde_json::Value::Null));
+    assert_eq!(json["maintenance"], serde_json::json!({}));
+    assert_eq!(json["scheduling"], serde_json::json!({}));
     let error = compile(ExecutionModel::Pull).err().unwrap();
     assert!(error.0.contains("disagrees with selected delivery"));
 }
@@ -185,49 +190,68 @@ fn a_private_plan_and_packet_use_the_same_checked_compiler_boundary() {
     let files = Fixture::new();
     let facts = evidence(&files);
     let input = program(&facts);
-    let mut rules = Library::standard().unwrap();
-    rules
-        .define("backend", |names, args| {
+    fn rules() -> Result<Library> {
+        let mut lib = Library::default();
+        lib.constant("push", ExecutionModel::Push)?;
+        lib.constant("pull", ExecutionModel::Pull)?;
+        lib.define("backend", |names, args| {
             Ok(Statement::constrain::<QueryExecution>(
                 *names.value::<ExecutionModel>(args)?,
             ))
-        })
-        .unwrap();
-    let mut operations = Library::default();
-    for (name, retain) in [("packet", false), ("retain", true)] {
-        operations
-            .pass(name, move |_, args| {
+        })?;
+        Ok(lib)
+    }
+    fn packets() -> Result<Library> {
+        let mut lib = Library::default();
+        for (name, retain) in [("packet", false), ("retain", true)] {
+            lib.pass(name, move |_, args| {
                 syn::parse2::<syn::parse::Nothing>(args)?;
                 Ok(move |_: &TargetContext, _: &mut Decisions| {
-                    Ok(
-                        Pass::<Rc<Single>, Packet, TargetContext, ExportError>::checked(
-                            |_, selected| Ok(*selected.0.first_key_value().unwrap().0),
-                            move |selected, variant| {
-                                Ok(Packet {
-                                    routes: Routes::Inline(Some(*variant)),
-                                    retained: retain.then_some(selected),
-                                })
-                            },
-                            |_, variant, packet| {
-                                if packet.routes.streams() != [*variant]
-                                    || packet
-                                        .retained
-                                        .as_ref()
-                                        .is_some_and(|owner| !owner.0.contains_key(variant))
-                                {
-                                    return Err(ExportError("unowned stream".into()));
-                                }
-                                Ok(())
-                            },
-                        ),
-                    )
+                    Ok(Pass::<Rc<Single>, Packet, TargetContext, ExportError>::checked(
+                        |_, selected| Ok(*selected.0.first_key_value().unwrap().0),
+                        move |selected, variant| {
+                            Ok(Packet {
+                                routes: Routes::Inline(Some(*variant)),
+                                retained: retain.then_some(selected),
+                            })
+                        },
+                        |_, variant, packet| {
+                            if packet.routes.streams() != [*variant]
+                                || packet.retained.as_ref().is_some_and(|owner| !owner.0.contains_key(variant))
+                            {
+                                return Err(ExportError("unowned stream".into()));
+                            }
+                            Ok(())
+                        },
+                    ))
                 })
-            })
-            .unwrap();
+            })?;
+        }
+        Ok(lib)
     }
-    let compile = |source| {
-        let (compiler, strategy) =
-            parse_with(register::<Application>(), source, &rules, &operations)?;
+    let package = formula::native::Package {
+        provider: register::<Application>(),
+        rules,
+        operations: packets,
+        print: |printer| printer.rule(|rule, out| {
+            out.push(match rule.plan.stock()?.serial[&rule.variant].execution_model {
+                ExecutionModel::Push => "backend(push)",
+                ExecutionModel::Pull => "backend(pull)",
+            });
+            Ok(())
+        }),
+    };
+    let link = |source: &str| MacroPlanner::link(
+        package, &facts, None, Default::default(), source, Default::default(),
+    );
+    assert!(link("require execution_model == push;").is_err());
+    assert!(link("route <- {a, b}; match route {
+        a => { backend(push); }
+        b => { require grain_size == 4; }
+    }").is_err());
+    assert!(link("generate(x) { p <- assemble_serial(x); return p; }").is_err());
+    let compile = |source: &str| {
+        let (_, compiler, strategy) = package.link(source, Default::default())?;
         let program = strategy
             .constrain(Default::default())
             .unwrap()
@@ -242,8 +266,8 @@ fn a_private_plan_and_packet_use_the_same_checked_compiler_boundary() {
         )
     };
     let result = compile("backend(push);").unwrap();
-    assert_eq!(result.serial[&0].execution_model, ExecutionModel::Push);
-    assert_eq!(result.serial[&0].basis, "single-route compiler");
+    assert_eq!(result.stock().unwrap().serial[&0].execution_model, ExecutionModel::Push);
+    assert_eq!(result.stock().unwrap().serial[&0].basis, "single-route compiler");
     let wrong = compile("backend(pull);").err().unwrap();
     assert!(wrong.0.contains("wrong application route"));
     let leaked = compile("generate(x) { p <- retain(x); return p; } backend(push);")
@@ -253,25 +277,25 @@ fn a_private_plan_and_packet_use_the_same_checked_compiler_boundary() {
 
     // The same private graph and vocabulary must work after a dependent
     // prefix, not just when an export is known at link time.
-    let (compiler, manual) =
-        parse_with(register::<Application>(), "backend(push);", &rules, &operations).unwrap();
-    let planner = MacroPlanner {
-        evidence: &facts, profile: None, space: Default::default(), library: rules, compiler,
-    };
+    let (planner, manual) = link("backend(push);").unwrap();
     let (joint, receipt) = planner.plan_exports(
         Search::pure(input.clone()), manual, Default::default(), Mode::Search { limit: 1 },
     ).unwrap();
     assert_eq!(joint.pipeline, result.pipeline);
-    assert_eq!(joint.serial[&0].basis, "single-route compiler");
-    let replay = planner.plan_exports(
-        Search::pure(input.clone()), planner.library.strategy("backend(push);").unwrap(),
-        Default::default(), Mode::Replay(receipt),
+    assert_eq!(joint.stock().unwrap().serial[&0].basis, "single-route compiler");
+    let saved = package.schedule(&input, &joint).unwrap();
+    assert!(saved.contains("backend(push)"), "{saved}");
+    assert!(formula::native::Package::from(Target::CpuPar).schedule(&input, &joint).is_err());
+    let (relinked, manual) = link(&saved).unwrap();
+    let replay = relinked.plan_exports(
+        Search::pure(input.clone()), manual, Default::default(), Mode::Replay(receipt),
     ).unwrap().0;
     assert_eq!(joint.pipeline, replay.pipeline);
     assert_eq!(emitted(), ["inline"; 3]);
 
     // Only a solved push route admits a dispatch table. A pull route
     // contributes one packet and no encoding site to the receipt.
+    let mut operations = packets().unwrap();
     operations
         .optimization::<Rc<Single>, Packet, TargetContext>("encode", |_, args| {
             syn::parse2::<syn::parse::Nothing>(args)?;
@@ -399,11 +423,11 @@ fn resolved_plans_cannot_cross_exports_or_constraint_sets() {
         formula::plan_constrained(&input, &facts, None, Default::default(), &pins, |env| {
             let error = manual(env, ExecutionModel::Push).err().unwrap();
             assert!(error.0.contains("execution_model constraint"));
-            let mut assembly = env.standard()?;
-            assembly.serial.clear();
-            Ok(assembly)
+            let mut code = env.standard()?;
+            code.assembly.rule_pipeline(0).print = Some(syn::parse_quote!(::cq_datalog::passes::print_push));
+            Ok(code)
         })
         .err()
         .unwrap();
-    assert!(invalid.0.contains("execution_model constraint"));
+    assert!(invalid.0.contains("emitted delivery"), "{invalid}");
 }

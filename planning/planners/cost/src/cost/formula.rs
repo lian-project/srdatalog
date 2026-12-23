@@ -15,16 +15,24 @@ use quote::{ToTokens, quote};
 use serde::Serialize;
 use std::{collections::BTreeMap, rc::Rc};
 
+#[cfg(feature = "stock")]
 pub mod device;
 pub mod emit;
 pub mod native;
 pub mod feedback;
+#[cfg(feature = "stock")]
 pub mod parallel;
+mod report;
+pub use report::{Column, PlanDetails, PlanReport, Tuning};
 pub mod schedule;
 pub mod tuning;
+#[cfg(feature = "stock")]
 pub use device::{MergePolicy, Recursion, GpuRulePlan};
+#[cfg(feature = "stock")]
 pub use parallel::{ParallelPlan, ParallelScan, Scan, ScanSettings, check_certificate};
-pub use tuning::{ExecutionModel, HostRates, ExpansionPolicy, Price, SerialPlan, PlanConstraints};
+#[cfg(feature = "stock")]
+pub use tuning::{ExecutionModel, HostRates, ExpansionPolicy, Price, SerialPlan};
+pub use tuning::PlanConstraints;
 pub use schedule::RuleConstraints;
 
 #[derive(Serialize)]
@@ -33,11 +41,9 @@ pub struct PhysicalPlan {
     /// Replayable named program, without source or an evidence attachment.
     pub pipeline: String,
     pub pipeline_hash: String,
-    pub tuning: PlanConstraints,
-    pub scheduling: BTreeMap<usize, GpuRulePlan>,
-    pub maintenance: BTreeMap<String, MergePolicy>,
-    pub parallel: Option<ParallelPlan>,
-    pub serial: BTreeMap<usize, SerialPlan>,
+    pub tuning: Tuning,
+    #[serde(flatten)]
+    pub details: PlanDetails,
 }
 
 /// One environment for the whole fork. `recorded` owns the target ABI;
@@ -78,27 +84,32 @@ impl<'a> LoweringContext<'a> {
 /// Routes are complete CQ programs indexed by Seminaive variant, never by
 /// the changing position of a rule among key and view holes.
 #[derive(Default)]
-pub struct CodegenPlan {
-    pub program: DatalogConfiguration,
+pub struct MacroAssembly {
+    /// Providers may retain the original outer packets until validation.
+    /// Only an edit to this configuration needs to make a private copy.
+    pub program: Rc<DatalogConfiguration>,
     pub routes: BTreeMap<usize, Configuration>,
-    /// Global device driver request: bit-vector closure, rounds, or a per-variant adaptive set.
-    pub sweep: Option<bool>,
-    pub scheduling: BTreeMap<usize, GpuRulePlan>,
-    pub maintenance: BTreeMap<String, MergePolicy>,
-    pub parallel: Option<ParallelPlan>,
-    pub serial: BTreeMap<usize, SerialPlan>,
+}
+
+/// Only the assembly is an edit port. Neither the provider's witness nor
+/// its final check can be replaced by a schedule operation.
+pub struct CodegenPlan {
+    pub assembly: MacroAssembly,
+    details: PlanDetails,
+    check: Box<dyn FnOnce(&PlanDetails, &MacroAssembly, usize) -> Result<()>>,
+}
+
+impl CodegenPlan {
+    pub fn details(&self) -> &PlanDetails { &self.details }
 }
 
 /// The projection for the existing `datalog!` ABI, not a required stage
 /// of the scheduling language. Only checked routes reach this boundary.
 pub struct MacroProgram {
     pub report: AdviceReport,
-    tuning: PlanConstraints,
+    tuning: Tuning,
     pipeline: String,
-    scheduling: BTreeMap<usize, GpuRulePlan>,
-    maintenance: BTreeMap<String, MergePolicy>,
-    parallel: Option<ParallelPlan>,
-    serial: BTreeMap<usize, SerialPlan>,
+    details: PlanDetails,
 }
 
 impl Residualize for MacroProgram {
@@ -111,15 +122,30 @@ impl Residualize for MacroProgram {
             pipeline_hash: cq_cost_model::record::sha256(&self.pipeline),
             tuning: self.tuning,
             pipeline: self.pipeline,
-            scheduling: self.scheduling,
-            maintenance: self.maintenance,
-            parallel: self.parallel,
-            serial: self.serial,
+            details: self.details,
         })
     }
 }
 
-impl CodegenPlan {
+impl MacroAssembly {
+    pub fn program_mut(&mut self) -> &mut DatalogConfiguration {
+        Rc::make_mut(&mut self.program)
+    }
+
+    /// Bind the selected decision and its postcondition together. A checker
+    /// can retain private evidence not needed by the printer or JSON report.
+    pub fn bind<T: PlanReport>(
+        self, report: T, check: impl FnOnce(&T, &Self, usize) -> Result<()> + 'static,
+    ) -> Result<CodegenPlan> {
+        Ok(CodegenPlan {
+            assembly: self,
+            details: PlanDetails::new(report)?,
+            check: Box::new(move |details, output, variants| {
+                check(details.get::<T>().expect("bound report type"), output, variants)
+            }),
+        })
+    }
+
     /// Copy the fallback only on the first edit to this particular branch.
     pub fn rule_pipeline(&mut self, variant: usize) -> &mut Configuration {
         self.routes
@@ -127,14 +153,20 @@ impl CodegenPlan {
             .or_insert_with(|| self.program.cq.clone().unwrap_or_default())
     }
 
-    fn prepare(mut self, report: AdviceReport, variants: usize, tuning: PlanConstraints) -> Result<MacroProgram> {
+    /// An override replaces the whole fallback, not just its nonempty fields.
+    pub fn queue(&self, variant: usize) -> Option<&Configuration> {
+        self.routes.get(&variant).or(self.program.cq.as_ref())
+    }
+
+    fn encode(self, variants: usize) -> Result<String> {
+        let mut program = Rc::unwrap_or_clone(self.program);
         if !self.routes.is_empty() {
             let mut entries = Vec::with_capacity(self.routes.len());
-            let terminals = self.program.terminals.clone().unwrap_or_default();
+            let terminals = program.terminals.clone().unwrap_or_default();
             let fallback =
-                cq_datalog_fork::resolve_cq(self.program.cq.clone().unwrap_or_default())?;
+                cq_datalog_fork::resolve_cq(program.cq.clone().unwrap_or_default())?;
             let abi = terminals.interface(&fallback)?;
-            for (variant, route) in std::mem::take(&mut self.routes) {
+            for (variant, route) in self.routes {
                 if variant >= variants {
                     return Err(error(format!("unknown route variant {variant}")));
                 }
@@ -150,8 +182,8 @@ impl CodegenPlan {
             let packet = quote!(routes = [#(#entries),*];);
             let mut defaults = DatalogConfiguration::defaults();
             for (owner, default) in [
-                (&mut self.program.storage, &mut defaults.storage),
-                (&mut self.program.fork, &mut defaults.fork),
+                (&mut program.storage, &mut defaults.storage),
+                (&mut program.fork, &mut defaults.fork),
             ] {
                 owner
                     .get_or_insert_with(|| default.take().unwrap())
@@ -161,15 +193,9 @@ impl CodegenPlan {
         }
         // Outcomes.assess: a malformed invocation must abort even when
         // another candidate is cheaper. Check the actual wire spelling.
-        let pipeline = self.program.to_token_stream().to_string();
+        let pipeline = program.to_token_stream().to_string();
         syn::parse_str::<DatalogConfiguration>(&pipeline)?.resolve_entry(false)?;
-        Ok(MacroProgram {
-            report, pipeline, tuning,
-            scheduling: self.scheduling,
-            maintenance: self.maintenance,
-            parallel: self.parallel,
-            serial: self.serial,
-        })
+        Ok(pipeline)
     }
 }
 
@@ -239,6 +265,7 @@ impl PlanningContext<'_, '_> {
         lower(&self.lowering(), select(self)?)
     }
 
+    #[cfg(feature = "stock")]
     pub fn standard(&self) -> Result<CodegenPlan> {
         native::Compiler::standard(self.input.configuration.target)?.compose(self)
     }
@@ -272,7 +299,7 @@ pub fn plan_constrained(
         },
     )?;
     schedule::Request::check(tuning, &assembly)?;
-    macro_plan(report, assembly, variants, Some(tuning), None)?.residualize()
+    macro_plan(report, assembly, variants, tuning.clone(), &schedule::Requests::default())?.residualize()
 }
 
 // Only this residualizer targets the named Datalog macro packet.
@@ -280,14 +307,16 @@ fn macro_plan(
     report: AdviceReport,
     assembly: CodegenPlan,
     variants: usize,
-    request: Option<&PlanConstraints>,
-    bound: Option<&str>,
+    constraints: PlanConstraints,
+    requests: &schedule::Requests,
 ) -> Result<MacroProgram> {
-    let mut tuning = request.cloned().unwrap_or_default();
-    if tuning.input_hash.is_none() {
-        tuning.input_hash = bound.map(str::to_owned);
-    }
-    assembly.prepare(report, variants, tuning)
+    let CodegenPlan { assembly, details, check } = assembly;
+    // ProviderV1.Backend.selected_output: agreement is required even when
+    // no user constraint observes this decision. No edits after this point.
+    check(&details, &assembly, variants)?;
+    let tuning = Tuning::new(constraints, &details, requests)?;
+    let pipeline = assembly.encode(variants)?;
+    Ok(MacroProgram { report, pipeline, tuning, details })
 }
 
 /// Stock and external residualizers consume exactly one checked solution.
@@ -368,7 +397,7 @@ impl Solution {
 // to generate its physical alternatives cannot escape the callback.
 fn solve_using<A>(
     solver: &Solver<'_>,
-    policy: Option<&dyn schedule::OrderPolicy>,
+    policy: Option<&dyn super::OrderPolicy>,
     finish: impl FnOnce(Solution, &Proposals<'_>) -> Result<A>,
 ) -> Result<A> {
     solver.solve(policy, |report, proposals, recorded, compiled| {
@@ -381,6 +410,7 @@ fn solve_using<A>(
     })
 }
 
+#[cfg(feature = "stock")]
 pub fn plan(
     input: &PlannerInput,
     evidence: &DatasetEvidence,
@@ -390,6 +420,7 @@ pub fn plan(
     schedule::Schedule::default().plan(input, evidence, profile, space)
 }
 
+#[cfg(feature = "stock")]
 pub fn gpu(
     input: &PlannerInput,
     evidence: &DatasetEvidence,
