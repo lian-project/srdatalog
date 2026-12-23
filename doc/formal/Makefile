@@ -18,8 +18,9 @@ optimization:
 unfolding:
 	@set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
 	CQ_ROCQ_UNFOLDING="$$dir/CompareUnfolding.v" CQ_ROCQ_SUBSTITUTION="$$dir/CompareSubstitution.v" \
+	    CQ_ROCQ_CALLERS="$$dir/CompareCallers.v" \
 	    cargo test --quiet --locked -p cq-datalog --test unfold; \
-	for file in "$$dir/CompareSubstitution.v" "$$dir/CompareUnfolding.v"; do \
+	for file in "$$dir/CompareSubstitution.v" "$$dir/CompareCallers.v" "$$dir/CompareUnfolding.v"; do \
 	    test -s "$$file"; \
 	    $${COQC:-coqc} -Q proofs/routes Routes -Q proofs/calculus Calculus "$$file"; \
 	done

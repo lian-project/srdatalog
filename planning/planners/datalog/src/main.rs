@@ -12,18 +12,21 @@ use proc_macro2::TokenStream;
 use quote::ToTokens;
 use std::{env, fs, path::Path, rc::Rc};
 
+mod choose;
 mod new_provider;
 
 const USAGE: &str = "cq-compile new-provider NAME [--out DIR] [--srdatalog CHECKOUT]
 cq-compile --inventory
-cq-compile (--source QUERY | --physical PHYSICAL) --graph GRAPH --out FILE [--bind SITE=ARM ...]
+cq-compile (--source QUERY | --physical PHYSICAL) --graph GRAPH --out FILE [--bind SITE=ARM ...] [--run PROFILE]
   --source: [--emit source|round|rust|plans|pipeline|program] (default round)
   plans, pipeline, program: --compiler-hash sha256:HEX [--target cpu|cpu-par|gpu]
   pipeline, program: [--schedule FILE] [--explore SITE ...] [--max-plans N | --anytime N | --replay-selection FILE]
   --anytime stops after N matching plans; cutoff_after in the selection marks an incomplete search.
             Reads the query's declared evidence; writes the selection JSON to stdout.
             program includes the selected source after the pipeline, for datalog! input.
-  All other modes replay exactly; supply every active binding.";
+  All other modes replay exactly; supply every active binding, or --choose to take the first option
+  of every other site. It writes the bindings to stdout.
+  --run: what QUERY printed with GPU_DATALOG_PROFILE=1. Orders the options of views::strides by cost.";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args().skip(1).peekable();
@@ -50,12 +53,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (mut source, mut graph, mut out) = (None, None, None);
     let (mut emit, mut hash, mut schedule, mut mode) = (None, None, None, None);
     let mut target = None;
+    let (mut run, mut choose) = (None, false);
     let mut pins = Pins::default();
     let mut sites = cq_cost::cost::formula::native::Exploration::default();
     while let Some(key) = args.next() {
         if key == "--help" || key == "-h" {
             println!("{USAGE}");
             return Ok(());
+        }
+        if key == "--choose" {
+            choose = true;
+            continue;
         }
         let value = args.next().ok_or(USAGE)?;
         match key.as_str() {
@@ -65,6 +73,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--graph" if graph.is_none() => graph = Some(value),
             "--out" if out.is_none() => out = Some(value),
             "--bind" => pins.bind(&value)?,
+            "--run" if run.is_none() => {
+                let parsed = cq_datalog_schedules::strides::Run::parse(&fs::read_to_string(value)?)?;
+                run = Some(Rc::new(parsed));
+            }
             "--explore" => sites.request(value)?,
             "--compiler-hash" if hash.is_none() => hash = Some(value),
             "--target" if target.is_none() => target = Some(match value.as_str() {
@@ -85,26 +97,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if (emit == Some("plans") || planning) != hash.is_some()
         || (target.is_some() && hash.is_none())
         || (!planning && (schedule.is_some() || mode.is_some() || !sites.is_empty()))
+        || (planning && choose)
     {
         return Err(USAGE.into());
     }
     let path = Path::new(out.as_deref().ok_or(USAGE)?);
     let graph = fs::read_to_string(graph.ok_or(USAGE)?)?;
     let compiler = Rc::new(host::compiler()?);
-    let lib = cq_datalog_schedules::with_compiler(Rc::clone(&compiler))?;
+    let lib = cq_datalog_schedules::with_run(Rc::clone(&compiler), run.clone())?;
+    let run = run.as_deref();
     let artifact = match source.ok_or(USAGE)? {
         Input::Datalog(file) if emit == Some("source") => {
             let tokens: TokenStream = fs::read_to_string(file)?.parse()?;
-            let program = lib.search::<_, source::Program, _>((), &graph, || Ok(tokens.clone()))?
-                .replay(&pins.into_bindings())?;
+            let plans = lib.search::<_, source::Program, _>((), &graph, || Ok(tokens.clone()))?;
+            let program = choose::resolve(plans, pins.into_bindings(), choose, run)?;
             program.check()?;
             program.into_token_stream()
         }
         Input::Datalog(file) if emit == Some("rust") => {
             let tokens: TokenStream = fs::read_to_string(file)?.parse()?;
-            lib.search::<_, syn::Expr, _>((), &graph, || Ok(tokens.clone()))?
-                .replay(&pins.into_bindings())?
-                .into_token_stream()
+            let plans = lib.search::<_, syn::Expr, _>((), &graph, || Ok(tokens.clone()))?;
+            choose::resolve(plans, pins.into_bindings(), choose, run)?.into_token_stream()
         }
         Input::Datalog(file) if planning || matches!(emit, None | Some("round" | "plans")) => {
             let source = fs::read_to_string(file)?;
@@ -138,7 +151,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     host::export(&compiler, &authored.to_token_stream().to_string(), &round, config.clone())
                 });
                 if emit == Some("plans") {
-                    let record = inputs.replay(&pins.into_bindings())?;
+                    let record = choose::resolve(inputs, pins.into_bindings(), choose, run)?;
                     record.check()?;
                     publish_new(path, record.to_stored()?.as_bytes())?;
                     println!("{}", record.input_hash);
@@ -167,19 +180,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 return Ok(());
             }
-            let program = rounds.replay(&pins.into_bindings())?;
+            let program = choose::resolve(rounds, pins.into_bindings(), choose, run)?;
             cq_lang_datalog_round::contract::check(&program)?;
             program.into_token_stream()
         }
         Input::Physical(file) if emit.is_none() => {
             let text = fs::read_to_string(file)?;
-            let program = lib
-                .search::<Realization, Realization, _>((), &graph, || {
-                    let physical = syn::parse_str(&text)?;
-                    let structures = cq_structure_selection::compile(&physical)?;
-                    Ok(Realization::new(physical, structures))
-                })?
-                .replay(&pins.into_bindings())?;
+            let plans = lib.search::<Realization, Realization, _>((), &graph, || {
+                let physical = syn::parse_str(&text)?;
+                let structures = cq_structure_selection::compile(&physical)?;
+                Ok(Realization::new(physical, structures))
+            })?;
+            let program = choose::resolve(plans, pins.into_bindings(), choose, run)?;
             program.check()?;
             program.into_token_stream()
         }

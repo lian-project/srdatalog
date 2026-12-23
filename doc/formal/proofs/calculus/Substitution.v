@@ -21,6 +21,8 @@ Section Substitution.
      other wildcards. A negative literal negates the entire existential. *)
   Definition fits (pat : list (option D)) (row : list D) :=
     Forall2 (fun o d => match o with Some v => v = d | None => True end) pat row.
+  (* A constraint is a test on its arguments. `let y = e(x)` is one, too: the
+     graph of the pure function e, with y as first argument. *)
   Inductive Kind := positive | frozen_negative | constraint.
   Record Atom := atom { kind : Kind; symbol : R; args : list (option Term) }.
   Variables (live frozen test : R -> list D -> Prop).
@@ -277,6 +279,49 @@ Section Substitution.
         now apply (C w _ _ U).
   Qed.
 
+  (* A producer may repeat an output variable: A(x,x) called as A(u,v). Drop
+     the second port, which restores distinct projections, and let the caller
+     read v as u. The dropped column imposes nothing else. *)
+  Definition equated (u v y : V) := if dec y v then u else y.
+  Definition rename_slot f s :=
+    match s with direct t => direct (rename_term f t) | compute xs op => compute (map f xs) op end.
+
+  Lemma rename_head f w h : map (output w) (map (rename_slot f) h) = map (output (restrict f w)) h.
+  Proof.
+    rewrite map_map. apply map_ext. intros [[x|d]|xs op]; cbn; try reflexivity.
+    now rewrite map_map.
+  Qed.
+
+  Theorem repeated_output ps qs x u v code scope K h : scoped scope K ->
+      In (inl x, Some u) (ps ++ qs) -> ~ In v (keys snd (ps ++ qs)) ->
+      let all := ps ++ (inl x, Some v) :: qs in
+      (invoke (produces all code) (map snd all) K h <->
+       invoke (produces (ps ++ qs) code) (map snd (ps ++ qs))
+         (fun rho => K (restrict (equated u v) rho)) (map (rename_slot (equated u v)) h)).
+  Proof.
+    intros C I N all. unfold invoke, produces.
+    assert (S : forall p, In p (ps ++ qs) -> In p all).
+    { intros p J. apply in_app_iff in J as [J|J]; apply in_or_app; [now left|right; now right]. }
+    split; intros [rho [row [A [[sigma [B <-]] T]]]].
+    - rewrite ports_iff in A. exists rho, (projected (ps ++ qs) sigma). split; [|split; [now exists sigma|]].
+      + apply ports_iff. intros t y J. exact (A t y (S _ J)).
+      + assert (E : forall y, rho y = restrict (equated u v) rho y).
+        { intro y. unfold restrict, equated. destruct (dec y v) as [->|]; [|reflexivity].
+          rewrite (A (inl x) v), (A (inl x) u); [reflexivity|exact (S _ I)|].
+          apply in_or_app. right. now left. }
+        rewrite rename_head, <- (head_frame h rho); [|intros y _; apply E].
+        apply (C rho); [intros y _; apply E|exact T].
+    - rewrite ports_iff in A. exists (restrict (equated u v) rho), (projected all sigma).
+      split; [|split; [now exists sigma|now rewrite <- rename_head]].
+      apply ports_iff. intros t y J. unfold restrict, equated. destruct (dec y v) as [->|Q].
+      + apply in_app_iff in J as [J|[J|J]].
+        * destruct N. apply (key_in snd _ (t, Some v)); [apply in_or_app; now left|reflexivity].
+        * injection J as <-. exact (A (inl x) u I).
+        * destruct N. apply (key_in snd _ (t, Some v)); [apply in_or_app; now right|reflexivity].
+      + apply A. apply in_app_iff in J as [J|[J|J]]; [apply in_or_app; now left| |apply in_or_app; now right].
+        injection J as _ J. now destruct Q.
+  Qed.
+
   (* Concrete splice at any position, with the closed-output check covering
      both sides, including negative atoms and constraints. *)
   Definition around pre post out : Continuation := fun rho row =>
@@ -330,6 +375,85 @@ Section Substitution.
   Proof.
     intro G. rewrite (unfold_occurrence _ _ _ _ _ _ (around_scoped pre post out) G).
     apply inlined_iff.
+  Qed.
+
+  (* The same splice for a repeated output: rename the caller, then splice
+     as if the call had only the ports that are left. *)
+  Theorem repeated_splice ps qs x u v fresh code pre post h out :
+      In (inl x, Some u) (ps ++ qs) -> ~ In v (keys snd (ps ++ qs)) ->
+      let all := ps ++ (inl x, Some v) :: qs in
+      let read := map (rename_atom (equated u v)) in
+      let h' := map (rename_slot (equated u v)) h in
+      admissible (ps ++ qs) fresh code (names (read pre ++ read post)) h' ->
+      (invoke (produces all code) (map snd all) (around pre post out) h <->
+       returns (splice (ps ++ qs) fresh code (read pre) (read post)) (map (forward (ps ++ qs)) h') out).
+  Proof.
+    intros I N all read h' G.
+    rewrite <- (splice_iff (ps ++ qs) fresh code (read pre) (read post) h' out G).
+    unfold all. rewrite (repeated_output ps qs x u v code _ _ h (around_scoped pre post out) I N).
+    unfold invoke, around, read. setoid_rewrite rename_body. reflexivity.
+  Qed.
+
+  (* A computed output cannot define an argument u the caller has bound
+     before the call. Receive it as a fresh w, and compare w with u. *)
+  Theorem apart_output ps qs t u w code scope K h : scoped scope K ->
+      ~ In w (u :: scope ++ keys snd (ps ++ qs) ++ flat_map reads h) ->
+      let all := fun x => ps ++ (t, Some x) :: qs in
+      (invoke (produces (all u) code) (map snd (all u)) K h <->
+       invoke (produces (all w) code) (map snd (all w)) (fun rho row => rho w = rho u /\ K rho row) h).
+  Proof.
+    intros C N all. unfold invoke, produces.
+    assert (F : u <> w /\ (forall y, In y scope -> y <> w) /\
+      (forall s y, In (s, Some y) (ps ++ qs) -> y <> w) /\
+      (forall y, In y (flat_map reads h) -> y <> w)).
+    { split; [intros ->; apply N; now left|]. split; [intros y I ->|split; [intros s y I ->|intros y I ->]];
+        apply N; right; apply in_or_app; [now left|right; apply in_or_app; left|right; apply in_or_app; now right].
+      exact (key_in snd _ (s, Some w) w I eq_refl). }
+    destruct F as [Du [Ds [Dp Dh]]].
+    assert (S : forall x s y, In (s, Some y) (all x) -> (s = t /\ y = x) \/ In (s, Some y) (ps ++ qs)).
+    { intros x s y I. apply in_app_iff in I as [I|[I|I]].
+      - right. apply in_or_app. now left.
+      - left. injection I as -> ->. now split.
+      - right. apply in_or_app. now right. }
+    assert (M : forall x, In (t, Some x) (all x)) by (intro x; apply in_or_app; right; now left).
+    assert (O : forall x p, In p (ps ++ qs) -> In p (all x)).
+    { intros x p I. apply in_app_iff in I as [I|I]; apply in_or_app; [now left|right; now right]. }
+    split; intros [rho [row [A [[sigma [B <-]] T]]]]; rewrite ports_iff in A.
+    - pose (tau := fun y => if dec y w then rho u else rho y).
+      assert (E : forall y, y <> w -> tau y = rho y).
+      { intros y D'. unfold tau. now destruct (dec y w). }
+      assert (W : tau w = rho u) by (unfold tau; now destruct (dec w w)).
+      exists tau, (projected (all w) sigma). split; [|split; [now exists sigma|split]].
+      + apply ports_iff. intros s y I. apply S in I as [[-> ->]|I].
+        * rewrite W. exact (A t u (M u)).
+        * rewrite (E y (Dp s y I)). exact (A s y (O u _ I)).
+      + now rewrite W, (E u Du).
+      + rewrite (head_frame h tau rho) by (intros y I; exact (E y (Dh y I))).
+        apply (C tau rho); [intros y I; exact (E y (Ds y I))|exact T].
+    - destruct T as [Q T]. exists rho, (projected (all u) sigma). split; [|split; [now exists sigma|exact T]].
+      apply ports_iff. intros s y I. apply S in I as [[-> ->]|I].
+      + rewrite <- Q. exact (A t w (M w)).
+      + exact (A s y (O w _ I)).
+  Qed.
+
+  Theorem apart_splice ps qs t u w e fresh code pre post h out :
+      (forall a b, test e [a; b] <-> a = b) ->
+      ~ In w (u :: names (pre ++ post) ++ keys snd (ps ++ qs) ++ flat_map reads h) ->
+      let all := fun x => ps ++ (t, Some x) :: qs in
+      let same := atom constraint e [Some (inl w); Some (inl u)] in
+      admissible (all w) fresh code (names (pre ++ same :: post)) h ->
+      (invoke (produces (all u) code) (map snd (all u)) (around pre post out) h <->
+       returns (splice (all w) fresh code pre (same :: post)) (map (forward (all w)) h) out).
+  Proof.
+    intros E N all same G. rewrite <- (splice_iff _ _ _ _ _ _ out G). unfold all.
+    rewrite (apart_output ps qs t u w code _ _ h (around_scoped pre post out) N).
+    assert (H : forall rho, satisfies rho same <-> rho w = rho u).
+    { intro rho. rewrite <- E. unfold satisfies, same. cbn. split.
+      - intros [row [M T]]. inversion M as [|? ? ? ? H1 M1]; subst. inversion M1 as [|? ? ? ? H2 M2]; subst.
+        inversion M2; subst. exact T.
+      - intro T. exists [rho w; rho u]. split; [repeat constructor|exact T]. }
+    unfold invoke, around, conjunction. setoid_rewrite Forall_cons_iff. setoid_rewrite H.
+    split; intros [rho [row [A [B T]]]]; exists rho, row; tauto.
   Qed.
 
   (* Distribute the call over all definitions. Each arm has its own head,
@@ -437,7 +561,11 @@ Print Assumptions rename_body.
 Print Assumptions restrict_match.
 Print Assumptions extend_match.
 Print Assumptions unfold_occurrence.
+Print Assumptions repeated_output.
 Print Assumptions splice_iff.
+Print Assumptions repeated_splice.
+Print Assumptions apart_output.
+Print Assumptions apart_splice.
 Print Assumptions unfold_alternatives.
 Print Assumptions unfold_rule.
 Print Assumptions ground_occurrence.

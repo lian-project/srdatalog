@@ -33,7 +33,9 @@ jobs:
             awk '$1 ~ /^cq-/ && $1 !~ /^cq-(stage-schedule|schedule|schedule-graph|stage|syntax|evidence)$/ { print "unexpected prefix dependency:", $1; exit 1 }'
           cargo tree --locked -p cq-schedule-graph --edges normal --prefix none --format '{p}' |
             awk '$1 ~ /^cq-/ && $1 != "cq-schedule" && $1 != "cq-schedule-graph" { print "unexpected graph dependency:", $1; exit 1 }'
-          CQ_APPLICATION_DIR="$RUNNER_TEMP" cargo test --locked -p cq-datalog-schedules --lib --test waves --test providers --test nested --test application
+          CQ_APPLICATION_DIR="$RUNNER_TEMP" cargo test --locked -p cq-datalog-schedules --lib --test waves --test providers --test nested --test application --test choose
+          cargo test --locked -p cq-lang-datalog-round --lib walk::tests
+          cargo test --locked -p datalog-ddisasm-full --lib --no-default-features
           cargo test --locked -p cq-cost --features device-replay --test export --test partition --test parallel_formula
           cargo test --locked -p cq-cost --test static_advice
       - name: Compare fully expanded Rust for identical implementations
@@ -44,7 +46,7 @@ jobs:
       - name: Run sequential and parallel programs
         run: |
           cargo run --locked -p cq-datalog --example reach
-          cargo test --locked -p cq-datalog --test execution --test per_hole
+          cargo test --locked -p cq-datalog --test execution --test per_hole --test unfold
           cargo test --locked -p cq-datalog-parallel --test parallel --test diagonal_closure --test runs
           cargo test --locked -p cq-datalog --all-features --test counters --test execution
       - name: Check generated consumers and the GPU compiler without a device
