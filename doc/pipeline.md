@@ -1476,6 +1476,84 @@ With $d$ definitions of which $r$ are recursive with one self-call each,
 one unrolling gives $d-r+rd$ rules. Merge several step relations into one
 first if there are many.
 
+#### Letting a run choose
+
+`views::strides` decides which recursive relations to eliminate and how many
+steps the others take, from one measured run. Save this graph as `auto.graph`:
+
+```text
+fn(tokens) {
+    src <- surface_if_let(tokens);
+    fast <- views::strides[s](src);
+    return fast;
+}
+```
+
+Run the **unchanged** program once on the GPU and keep what it prints to
+stderr. Then let the compiler choose:
+
+```sh
+GPU_DATALOG_PROFILE=1 ./program data 2> run.txt
+cq-compile --source query.dl --graph auto.graph --run run.txt --choose \
+  --emit source --out fast.dl > choice.json
+```
+
+For CodeQL SSA on one input it reports, among others:
+
+```text
+s.LiveEntry.unfold = eliminate  (eliminate 48.2 ms, keep 89.2 ms)
+s.LiveExit.steps = 2  (2 29.2 ms, 4 31.1 ms, 1 46.4 ms, 8 91.3 ms, 16 1161.2 ms)
+s.SDRR.steps = 8  (8 21.1 ms, 16 23.9 ms, 4 28.7 ms, 2 50.5 ms, 1 97.4 ms)
+s.LAR.steps = 1  (1 4.7 ms, 2 7.2 ms, 4 19.7 ms, 8 147.2 ms, 16 9392.3 ms)
+```
+
+`choice.json` holds the bindings. Pin any of them with `--bind`, for example
+`--bind s.SDRR.steps=16`. Supply all of them without `--run` and `--choose` to
+replay the choice. `views::strides[s, 32]` allows 32 steps; the default is 16.
+The sites and their options depend on the rules only, never on the run.
+
+**The price of a round.** A GPU round has a fixed cost, however few rows it
+derives. In the profiles of CodeQL SSA and Stage 1 it is close to three
+launches per relation (admission, merge, publication) and one per recursive
+rule. A launch costs as much as 284,000 rows of work, `partition.phase` times
+`partition.workers` for an RTX 6000 Ada. With $n$ measured rounds, $N$ final
+rows, $\delta$ derivations per row, $W$ rows read by the recursive joins, $b$
+base rules costing $B$ rows, $r$ recursive rules and $L$ rows per launch, $k$
+steps cost
+
+$$
+\left\lceil\frac{n}{k}\right\rceil(3+r^k)L
+ + W\sum_{j<k}\delta^j + N\delta^k + (B+bL)\sum_{i<k}r^i .
+$$
+
+The first term falls with $k$ and the others grow, the middle ones like a power
+of $k$ if rows are derived repeatedly. Eliminating a relation removes its share
+of every round. Its callers derive its rows again and lose its deduplication.
+
+A profile does not count $W$. It is the number of derived rows, unless the
+joins took much longer than writing those rows: then they read rows that a test
+dropped, and every further step would read them again.
+
+An option has a price only if every rule it changes reads **one** growing
+relation, and reads it first. The new rule then runs the old joins in turn, so
+their measured rows estimate its cost. The estimate uses averages: it is too low
+where the rows derived most often also join with the most rows. Consider Stage 1's
+`F(n,g,cc) :- FCCS(cs,g,_), FRS(cs,g,n,cc)`, where both helpers read `F`.
+Without them two copies of `F` meet on the configuration `g` alone. The answers
+stay the same, but on a large input the fixpoint took about 90 times as long.
+Such an option has no estimate and is never chosen for you. Pin it only
+together with a join order you have measured.
+
+The run must be of the same source. A run of another program with the same
+relation names cannot be told apart. The milliseconds use the profiled run's
+own launches, and only compare the options of one site. The price is neither a
+certificate nor part of the bound that ranks whole plans. All options have the
+same answers, so a wrong price costs time only. Time the chosen program before
+you keep it. `unfold` limits what is offered: a labelled recursive rule cannot
+become several rules, for example. Strides need a relation that is recursive by
+itself, with one recursive call per rule. On a CPU a round costs little, and
+this pass has nothing to save.
+
 #### Inlining a relation
 
 A relation that is not recursive is replaced everywhere. For example, one

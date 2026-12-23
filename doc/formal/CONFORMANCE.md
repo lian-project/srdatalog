@@ -640,6 +640,13 @@ and inlined per-key graphs are executed against the original rules on all
 512 graphs with three nodes, and chains of computed ranks on 8192 inputs.
 This is testing, not a proof of the Rust code.
 
+[`views::strides`](../../planning/planners/datalog/src/strides.rs) adds no
+rule. Every option it lists is this rewrite applied to named relations, zero
+or more times, so the answers rest on the argument above. Its price is an
+estimate from one run of the source and no premise of any rule. `in_turn`
+withholds the price where a rule joins two growing relations: the law covers
+those rules, but nothing measured estimates them.
+
 [ProjectionFold](proofs/calculus/ProjectionFold.v) treats the reverse
 direction: when can a consumer use an existing recursive relation instead
 of repeating its joins? `projection_fold_sound` checks equality of sets of
