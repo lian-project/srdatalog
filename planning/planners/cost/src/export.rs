@@ -498,24 +498,6 @@ pub trait CheckInput {
     fn check_against(&self, expected: &Identity) -> Result<()>;
     fn canonical_json(&self) -> Result<String>;
 }
-/// The parsed witness belongs to this borrow, never to an input_hash lookup.
-pub(crate) struct Recording<'a> {
-    input: &'a PlannerInput,
-    checked: std::cell::OnceCell<Result<Option<std::rc::Rc<round::Program>>>>,
-}
-
-impl<'a> Recording<'a> {
-    pub(crate) fn new(input: &'a PlannerInput) -> Self {
-        Self { input, checked: Default::default() }
-    }
-
-    pub(crate) fn input(&self) -> &'a PlannerInput { self.input }
-
-    pub(crate) fn validate(&self) -> Result<Option<&std::rc::Rc<round::Program>>> {
-        self.checked.get_or_init(|| validate(self.input).map(|p| p.map(std::rc::Rc::new)))
-            .as_ref().map(Option::as_ref).map_err(Clone::clone)
-    }
-}
 
 /// Recheck full IR and every projection, without rerunning any producer.
 pub(crate) fn validate(input: &PlannerInput) -> Result<Option<round::Program>> {

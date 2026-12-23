@@ -346,6 +346,17 @@ def joint_selection(work, outputs, compiler, backend):
     if 'more than 7 plans' not in reject(pipeline, *first, '--max-plans', '7'):
         raise SystemExit('Joint plan limit did not cover all three stages')
     best = select('best.rs', *first, '--max-plans', '8')
+    if 'without an eligible incumbent' not in reject(pipeline, *first, '--anytime', '0'):
+        raise SystemExit('Budget zero is not an infeasibility result')
+    reject(pipeline, *first, '--anytime', '1', '--max-plans', '8')
+    early = select('early.rs', *first, '--anytime', '1')
+    (work / 'early.json').write_text(json.dumps(early))
+    if early.pop('cutoff_after', None) != 1:
+        raise SystemExit('Joint cutoff lost its incomplete status')
+    reject(pipeline, '--replay-selection', 'early.json', '--anytime', '1')
+    if (select('early-replay.rs', '--replay-selection', 'early.json') != early
+            or (work / 'early-replay.rs').read_bytes() != (work / 'early.rs').read_bytes()):
+        raise SystemExit('Cutoff incumbent did not replay exactly')
     # The guide already pins the seed in each rule arm. Reopening its
     # singleton creates no choice; open a recursive variant instead.
     fixed = select('fixed.rs', *first, '--explore', 'delivery:0', '--max-plans', '8')
@@ -385,6 +396,20 @@ def joint_selection(work, outputs, compiler, backend):
     subprocess.run([outputs['cq-cost'], 'plan', '--plans', 'plans.json', '--evidence', 'facts.json',
                     '--schedule', 'strategy.dl', '--out', 'report.json', '--pipeline', 'separate.rs'],
                    cwd=work, check=True)
+    standalone = [outputs['cq-cost'], 'plan', '--plans', 'plans.json', '--evidence', 'facts.json',
+                  '--schedule', 'strategy.dl']
+    stopped = subprocess.run([*standalone, '--anytime', '1', '--save-selection', 'short.json',
+                              '--out', 'short-report.json', '--pipeline', 'short.rs'],
+                             cwd=work, capture_output=True, check=True)
+    if (json.loads((work / 'short.json').read_text()).get('cutoff_after') != 1
+            or b'stopped after 1' not in stopped.stderr):
+        raise SystemExit('Standalone cutoff was not reported')
+    subprocess.run([*standalone, '--replay-selection', 'short.json', '--out', 'exact-report.json',
+                    '--pipeline', 'exact.rs'], cwd=work, check=True)
+    if (work / 'short.rs').read_bytes() != (work / 'exact.rs').read_bytes():
+        raise SystemExit('Standalone cutoff changed on replay')
+    reject(standalone, '--pipeline', 'unused.rs', '--anytime', '1', '--replay-selection', 'short.json')
+    reject(standalone, '--pipeline', 'unused.rs', '--max-plans', '2', '--anytime', '1')
     packet = (work / 'partial.rs').read_text()
     if packet != (work / 'separate.rs').read_text() or 'only' not in packet:
         raise SystemExit('Stock projection lost the selected filter placement')

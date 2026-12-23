@@ -64,6 +64,20 @@ impl Fresh {
     }
 }
 
+/// `LiveColumns.columns`: retain exactly the first-binding ordinals read
+/// by at least one continuation. IDs from `width` on are bound later.
+/// This projects a single witness; it never authorizes deduplication.
+pub fn live_columns(width: usize, reads: impl Iterator<Item = usize>) -> Vec<usize> {
+    let mut columns = vec![usize::MAX; width];
+    for i in reads {
+        if i < width {
+            columns[i] = i;
+        }
+    }
+    columns.retain(|&i| i != usize::MAX);
+    columns
+}
+
 /// First column of each distinct variable, in written order.
 pub fn columns(atom: &Atom) -> Vec<usize> {
     let mut seen = BTreeSet::new();

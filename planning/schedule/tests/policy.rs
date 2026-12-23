@@ -1,5 +1,5 @@
 use cq_schedule::{
-    policy::{Alternatives, Mode, PlanError, Residualize, Work, plan, plan_with_receipt},
+    policy::{Alternatives, Mode, PlanError, Progress, Residualize, Work, anytime, plan, plan_with_receipt},
     symbolic::{Bindings, Error, Expression, Search, Space},
 };
 use std::{cell::Cell, fmt::Write};
@@ -239,6 +239,59 @@ fn dependent_budget_counts_only_matching_terminals_before_assessment() {
         Residualize::residualize,
     );
     assert_eq!(absent, Err(PlanError::Empty));
+}
+
+#[test]
+fn anytime_stops_without_forcing_an_overflow_witness() {
+    for limit in 0..=4 {
+        let visited = Cell::new(0);
+        let result = anytime(
+            branches().then(|w| {
+                visited.set(visited.get() + 1);
+                Ok(w)
+            }).constrain(Bindings::new()),
+            limit,
+            |w| Ok(w.0 > 4),
+            |w| { assert_ne!(w.0, 4); Ok(w.0) },
+            |w| Ok(w.0),
+        ).unwrap();
+        assert_eq!(visited.get(), limit.min(3));
+        assert_eq!(result.complete, limit > 3);
+        if limit < 2 {
+            assert_eq!(result.incumbent, None);
+        } else {
+            let (b, width) = result.incumbent.unwrap();
+            assert_eq!(width, if limit == 2 { 32 } else { 8 });
+            assert_eq!(branches().replay(&b).unwrap().0, width);
+        }
+    }
+    let empty = anytime(widths(None), 3, |_| Ok(false), |_| Ok(0), Residualize::residualize);
+    assert_eq!(empty, Ok(Progress { complete: true, incumbent: None }));
+    for limit in 0..=3 {
+        let result = anytime(widths(None), limit, |_| Ok(true), |_| Ok(0), |w| Ok(w.0)).unwrap();
+        assert_eq!(result.complete, limit > 2);
+        // Host proposals visit canonical label order: "32" before "8".
+        assert_eq!(result.incumbent.map(|(_, w)| w), (limit > 0).then_some(32));
+    }
+}
+
+#[test]
+fn anytime_never_falls_back_after_a_reached_error() {
+    let invalid = || sizes().bind(|w| {
+        if w.0 == 8 { Search::invalid("broken domain") } else { Search::pure(w) }
+    }).constrain(Bindings::new());
+    let first = anytime(invalid(), 1, |_| Ok(true), |_| Ok(0), |w| Ok(w.0)).unwrap();
+    assert_eq!(first.incumbent.unwrap().1, 32);
+    let reached = anytime(invalid(), 2, |_| Ok(true), |_| Ok(0), |w| Ok(w.0));
+    assert_eq!(reached, Err(PlanError::Search(Error::Binding("broken domain".into()))));
+    let failed = anytime(widths(None), 2, |_| Ok(true),
+        |w| if w.0 == 8 { Err("price") } else { Ok(0) }, |w| Ok(w.0));
+    assert_eq!(failed, Err(PlanError::Search(Error::Evaluation("price"))));
+    let failed = anytime(widths(None), 2,
+        |w| if w.0 == 8 { Err("predicate") } else { Ok(true) }, |_| Ok(0), |w| Ok(w.0));
+    assert_eq!(failed, Err(PlanError::Search(Error::Evaluation("predicate"))));
+    let failed = anytime(widths(None), 2, |_| Ok(true), |w| Ok(w.0), Residualize::residualize);
+    assert_eq!(failed, Err(PlanError::Residual("unrepresentable width")));
 }
 
 #[test]

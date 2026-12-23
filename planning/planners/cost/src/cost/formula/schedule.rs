@@ -325,7 +325,7 @@ impl Schedule {
         transform: impl FnOnce(A) -> Result<B>,
     ) -> Result<(cq_cost_model::AdviceReport, B)> {
         self.check_input::<A>(input)?;
-        let analysis = super::Analysis::new(crate::export::Recording::new(input), evidence, profile, space);
+        let analysis = super::Analysis::new(super::Recording::new(input), evidence, profile, space);
         let (solution, output) = super::solve_with(
             &analysis.session(),
             super::Inputs::Linked(self),
@@ -377,7 +377,7 @@ impl Schedule {
         space: Space,
         compose: impl FnOnce(&PlanningContext<'_, '_>) -> Result<CodegenPlan>,
     ) -> Result<MacroProgram> {
-        let analysis = super::Analysis::new(crate::export::Recording::new(input), evidence, profile, space);
+        let analysis = super::Analysis::new(super::Recording::new(input), evidence, profile, space);
         self.prepare_in(&analysis.session(), compose)
     }
 
@@ -389,7 +389,7 @@ impl Schedule {
         let input = session.input();
         self.check_input::<CodegenPlan>(input)?;
         let (solution, assembly) = super::solve_with(session, super::Inputs::Linked(self), compose)?;
-        let variants = solution.compiled.1.storage.seminaive.variants.len();
+        let variants = solution.compiled.planned.storage.seminaive.variants.len();
         self.finish_macro(input, solution.report, variants, assembly)
     }
 

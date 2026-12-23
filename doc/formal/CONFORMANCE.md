@@ -706,6 +706,20 @@ duplicate clauses and their owner IDs. The parser, identification of
 opaque unchanged context and translation into numbered clauses remain
 trusted. Neither the partition nor abstract projections occur in the
 final program operator.
+[LiveCounts](proofs/calculus/LiveCounts.v) relates the discovery counter
+in [factor.rs](../../frontends/datalog/passes/stratify/src/factor.rs) to
+that liveness check. Count named argument positions, not atoms. Entering
+the first use adds one live variable; entering the last removes one.
+Both events can occur at the same position. `push_many` and `pop_many`
+preserve the invariant in both directions. `selected_live` identifies a
+nonzero counter with a binding used in the rest of the clause or its head.
+[LiveColumns](proofs/calculus/LiveColumns.v) proves in `caller_read`
+that injective renaming lets every caller use the template's occurrence
+counts. `factor_columns` relates the ordered result to `ViewExtension.required`.
+`make projection-fold` also compares the **ordered** emitted helper heads
+against those computed by Rocq. This assumes dense first-use numbering;
+the independent expansion check still has to recover a valid renaming.
+
 `fewer_callers` proves monotonicity of the required columns under caller
 inclusion for fixed templates. The planner validates the selected positions
 and grouping directly. Standalone validation without a receipt may backtrack
@@ -895,6 +909,33 @@ the collection of groups. Given a partition of the occurrences,
 alongside shared groups. A consumer counting candidates needs the
 stronger `epoch_bag` premise. Stale snapshots and changed owners have
 explicit counterexamples.
+
+[LiveColumns](proofs/calculus/LiveColumns.v) derives the cut for a sequence
+of pure probes. Each reads leading keys and binds a consecutive block of
+fresh IDs. A head reads its fields in order, possibly with repetitions.
+Keep the head and probe inputs whose IDs precede the cut, in first-binding
+order. `row_exact` characterizes agreement on this **one row**; `least`
+separates every missing column over unrestricted Boolean rows. The
+implementation is [live_columns](../../frontends/datalog/support/src/lib.rs),
+also used for private set relations. `reads_suffice` propagates agreement
+through every probe; `cut` gives an executable unpacking and `shared_bag`
+instantiates `MaterializationPlan.shared` with tagged outputs. The
+[GPU checker](../../backends/gpu/datalog/src/shared.rs) obtains the width
+by counting fresh payloads. `make witnesses` compares its projection
+against Rocq on 100 combinations of cuts and heads, including a probe
+with no payload. These are host tests. Physical lookup, codec correctness,
+the snapshot and faithful lowering are premises, not consequences.
+
+[WitnessObservation](proofs/calculus/WitnessObservation.v) distinguishes
+this row layout from information about a **collection** of witnesses.
+`independent_iff_marginals` says that arbitrary independent continuations
+distinguish exactly the per-sink projections, each as a bag or a set.
+The pairs `(0,0),(1,1)` and `(0,1),(1,0)` agree on both single-column
+bags but not on the joint bag. Adding a sink reading both invalidates
+that equivalence. `dedup_iff` permits deduplicating a shared buffer for
+all such continuations exactly when no sink observes multiplicity or
+the buffer already has no duplicates. This is not a necessity claim
+about a particular suffix that can discard its input.
 
 `cached_admission` allows a final set projector to omit a key already
 emitted for this owner, either in this successful attempt or in a previous
@@ -1195,6 +1236,19 @@ Rust only needs to observe that the count exceeds the limit, not compute
 the whole cardinality. Neither theorem bounds domain discovery, checks
 Rust closures or reasons about failure to link a graph.
 
+**Anytime selection.** `policy::anytime` uses `prefix`, not `scan` or
+`preflight`. At zero it does not enter the traversal. Otherwise `rank_matching`
+unwinds **after** assessing the last allowed match; the static interpreter
+takes the same prefix of `Space::candidates`. `prefix_spec` and `anytime_spec`
+identify the accumulator, error precedence and completion bit with selection
+on `firstn` after restriction. `completed` recovers full selection only
+when the end was observed. `no_incumbent` excludes eligible rows only in
+that prefix. `anytime_agreement` and `anytime_minimal` give exact validated
+replay (unique keys) and prefix optimality. `improves` compares successful
+incumbents for nested prefixes of the same traversal and ranking, not
+elapsed times or distinct evidence. The Rust emitter can still fail; a
+cutoff flag neither certifies an emitter nor suppresses a reached error.
+
 [ScheduleExample](proofs/calculus/ScheduleExample.v) models the maximum
 wave width of a particular recursive program. `make -C doc/formal linker`
 also runs the [parsed Rust schedule](../../planning/planners/datalog/examples/support/outcomes.rs)
@@ -1203,7 +1257,8 @@ fork, dependent batching and a width check. It compares exact replay,
 validated replay and selection to Rocq for 25 binding maps, including an invalid prefix,
 a late checked failure, an ineligible result, a tie and non-prefix pins.
 The same comparison runs all 25 pin maps at limits 0 through 7 against
-`BoundedSelection.search` (200 judgments). Successful Rust outputs are
+`BoundedSelection.search` and `BoundedSelection.anytime` (200 judgments
+each, including the completion bit for the latter). Successful Rust outputs are
 compared as whole Round programs against directly specified schedules.
 Rocq compares receipts, failures and width, not the internal representation
 of those Round programs.
@@ -1985,6 +2040,53 @@ disallowed identity. No bounded arithmetic or order-dependent fee is used.
 The reference table enumerates `|states| × 2^m` states for `m` catalog
 entries, not a recommended allocation strategy for production.
 
+#### Contextual comparison for local alternatives
+
+[ObservationDemand.v](proofs/calculus/ObservationDemand.v) fixes the goal
+and treats `Observation::then` and `pair` as deterministic, left-to-right
+queries returning a value or an error. `then_demand` pulls a consumer's
+relation back through the intermediate result. `pair_sufficient` needs the
+right query only where the left succeeds. Independent consumers, in
+contrast, require both answers separately (`shared_rewriting_iff`).
+`strict_refinement` shows why adding a consumer can invalidate a memo key.
+These are conditions on the providers, not an inference of purity or
+sufficiency from Rust types.
+
+[WorkDominance.v](proofs/calculus/WorkDominance.v) characterizes a comparison
+over **all** additional work `w`. For total nonnegative build fees,
+`total(p + w) < total(q + w)` for every `w` iff the local work of `p` plus
+the fees of `keys(p) − keys(q)` is less than the local work of `q`.
+`strictly_dominates_separating` constructs a counterexample when the test
+fails: provide exactly the builds of `q`. The non-strict version gives a
+preorder compatible with composition. No such claim is made for resource
+eviction, order-dependent fees, peak memory, parallel span or wall time.
+
+[Pruning.v](proofs/calculus/Pruning.v) connects that result to
+[`Alternatives::select_with_shared_work`](../../planning/schedule/src/policy.rs).
+`test` models a successful `Work::strictly_dominates` check plus equal
+observations. Unavailable fees on extra keys and unrepresentable local work
+do not authorize removal. Nonnegative partial sums reaching the later
+local work cannot yield a strict improvement, including when they overflow.
+`cheaper_completion` proves the one direction needed for partial prices:
+each priced omitted completion has a cheaper priced survivor. `pruned_scan`
+uses an earlier survivor, not an arbitrary representative. `winner`
+preserves the exact prefix and suffix selected by `Planning.scan`, even
+with an unknown incumbent. Its suffix function depends only on the view;
+each suffix witness includes its work. `through_view` compares against an
+unpruned consumer of **full artifacts** given `Determinacy.implements` on
+reachable offers. It needs a concrete rewriting, not merely the existence
+of a determining view. Rust computes the union by borrowing
+the two sets. It must use stable equality, deterministic fees and an
+infallible suffix generator. All reached prefix observations still run in
+order. The theorem concerns successful observations and local exhaustive
+ranking, not search receipts or errors in arbitrary callbacks.
+
+`make -C doc/formal pruning` compares Rust observations, retained prefixes
+and ranked completions with Rocq on finite fixtures. Adding `u64::MAX − limit`
+to each prefix moves the finite bound to Rust's overflow boundary without
+changing the differences between priced candidates. This is a differential
+check, not extraction or a proof of the Rust implementation.
+
 [SharedOrder.v](proofs/calculus/SharedOrder.v) specializes the result to
 positive CQ orders. A key is a provider identity and a list of bound
 source columns. The caller must distinguish different physical providers.
@@ -2460,7 +2562,7 @@ and `replay` and `selection` preserve the receipt interpretation and bounded
 result, including cutoff and assessment errors. This is not a theorem
 about substituting the cheapest implementation of a subquery.
 
-In Rust, [`Recording`](../../planning/planners/cost/src/export.rs) retains
+In Rust, [`Recording`](../../planning/planners/cost/src/cost.rs) retains
 the Round only after reconstructing and comparing the full export.
 [`Session`](../../planning/planners/cost/src/cost.rs) fixes that borrow,
 evidence, profile, target and valuation space. Only the original question
@@ -2472,6 +2574,31 @@ deterministic preparation, not pointer identity or an injective digest.
 The [cursor tests](../../planning/planners/cost/tests/support/provider.rs)
 compare complete reports and residuals against isolated solves and reject
 a changed projection with the same claimed hash. This is not extraction.
+
+[`ProductionMemo.v`](proofs/calculus/ProductionMemo.v) considers a separate
+one-entry memo **inside** a validated recording. `criterion` gives the
+necessary and sufficient condition for returning a cached success to any
+client: equal keys must preserve every successful compiler answer, including
+whether compilation fails. `factorization` discharges this condition if the
+compiler reads only the key in that recording. `consecutive` describes
+replacement and eviction on failure. `substitution` covers adaptive requests;
+`replay` and `selection` preserve interpretation and both strict and anytime
+selection. No price or winner is memoized.
+
+In [`Production::compile`](../../planning/planners/cost/src/cost/advice.rs)
+the fixed argument is the original Round, including specialization and
+driver. The varying argument is the entire ordered `Vec<RulePlan>` (rule,
+delta selector, read phases, intersection sites and admission placement).
+The memo retains the resulting Round and, on demand, its provisioned indexes.
+Report validation and directive round-trip precede a report lookup. The
+solver checks each report's demands and admission against the result;
+the provider's replay guard, target lowering and solution identity are not
+cached. A rejected compilation clears the entry, not a rejection by a later
+consumer. This assumes deterministic compilation and structural observations
+of directives and programs, not object addresses or source spans. Rust tests
+cover different read phases, a surviving winner after eviction and distinct
+backend decisions with identical directives. The proof does not verify the
+Rust compiler, `RulePlan` equality or a cost-based pruning rule.
 
 [`Search::scoped`](../../planning/schedule/src/symbolic/search.rs) introduces
 no node in the tree: `Scope::run` uses the enclosing request, path and
@@ -2633,9 +2760,35 @@ given nonempty, duplicate-free demands within the schema, adjacent inclusion
 suffices. Stable partition of the remaining columns at each step produces a
 permutation that leads with every requested set. `frozen_prefix` proves that
 excluding just the last demand from the original order recovers the residual.
-`make -C doc/formal column-order` compares `demand_order` with executable
-`refine` for 341 assignments of up to four columns to three demands or the
-remaining payload. This is finite agreement, not a proof of the Rust code.
+
+**What information does layout selection need?** Fix a read, its schema
+and a valid chain of nonempty keys. For each permutation of the columns,
+ask whether all keys lead it. [PrefixProjection.v](proofs/calculus/PrefixProjection.v)
+exhibits an executable rewriting: discard the full-schema key. This preserves
+both every answer and the exact stable order `refine` constructs, including
+ties inside a group of columns. [PrefixSeparation.v](proofs/calculus/PrefixSeparation.v)
+proves necessity for each remaining key. If a proper prefix of length `m`
+is not required, swapping the columns at positions `m−1` and `m` changes
+that prefix set without changing any other length.
+
+[LayoutObservation.v](proofs/calculus/LayoutObservation.v) combines these
+results. `exact_interface` identifies equality of all acceptance answers
+with equality of the sets of proper keys, ignoring duplicates and column
+order within each key. `demand` says **any** view determines those answers
+iff it determines these sets. This is an information minimum, not a space
+or time bound. Restricting the available layouts may need less information.
+The argument does not erase a lookup from the replay record or a build
+from the cost model.
+
+In [Storage](../../frontends/datalog/passes/storage/src/lib.rs), `Prefixes`
+borrows the proper keys in ascending length order. Source ordinals have
+already been checked and deduplicated. Incomparable proper keys are an
+error, not an empty view. `check_layout_spec` justifies testing membership
+of each leading column on a permutation. `make -C doc/formal column-order`
+compares the view, stable order and acceptance of the original order with
+Rocq for 341 assignments of up to four columns to three demands or the
+remaining payload. This is finite agreement, not a proof of Rust sorting,
+binary search or the producer of the requirements.
 
 The same partition puts available columns first for ordinary reads and
 grouping columns first for factored deltas. Only the former are bound keys.

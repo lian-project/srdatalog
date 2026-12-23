@@ -5,7 +5,6 @@ use std::{cell::OnceCell, rc::Rc};
 use cq_cost_model::record::{ExportError, PlannerInput, Result, Target};
 use cq_evidence::DatasetEvidence;
 use cq_lang_datalog_round as round;
-use crate::export::Recording;
 
 pub mod advice;
 pub mod estimate;
@@ -25,11 +24,30 @@ pub(crate) fn dataset<'a>(input: &'a PlannerInput, evidence: &'a DatasetEvidence
     })
 }
 
-/// Only immutable facts and the checked recording may cross policy branches.
-/// Proposals, demands, exclusions and production witnesses belong to a solve.
+/// The validated witness and its compilation memo belong to this borrow,
+/// never to an input_hash lookup. A revaluation creates another Recording.
+pub(crate) struct Recording<'a> {
+    input: &'a PlannerInput,
+    checked: OnceCell<Result<Option<advice::Production>>>,
+}
+
+impl<'a> Recording<'a> {
+    pub(crate) fn new(input: &'a PlannerInput) -> Self {
+        Self { input, checked: OnceCell::new() }
+    }
+
+    fn input(&self) -> &'a PlannerInput { self.input }
+
+    fn validate(&self) -> Result<Option<&advice::Production>> {
+        self.checked.get_or_init(|| crate::export::validate(self.input).map(|p| p.map(advice::Production::new)))
+            .as_ref().map(Option::as_ref).map_err(Clone::clone)
+    }
+}
+
+/// Proposals, demands, exclusions and solution identities belong to a solve.
 struct Prepared<'a> {
     model: Model<'a>,
-    recorded: Option<Rc<round::Program>>,
+    production: Option<&'a advice::Production>,
 }
 
 /// The model borrows its synthesized statistics. Keep their storage in
@@ -59,17 +77,18 @@ impl<'a> Analysis<'a> {
 
     fn prepare(&self) -> Result<Prepared<'_>> {
         let input = self.record.input();
-        let recorded = self.record.validate()?.cloned();
+        let production = self.record.validate()?;
+        let recorded = production.map(|p| &p.original);
         let evidence = self.evidence;
         let dataset = dataset(input, evidence)?;
         let synthesized = self.profile.map(|profile| {
             self.history.get_or_init(|| {
-                let program = recorded.as_ref().ok_or_else(|| error("derived-relation estimates need a recorded Datalog Round"))?;
+                let program = recorded.ok_or_else(|| error("derived-relation estimates need a recorded Datalog Round"))?;
                 cq_cost_model::estimate::synthesize(input, evidence, profile, estimate::project(program, evidence)?)
             }).as_ref().map_err(Clone::clone)
         }).transpose()?;
         let mut model = Model::new(dataset, self.target, self.space, self.profile.zip(synthesized))?;
-        if let Some(program) = &recorded {
+        if let Some(program) = recorded {
             let source = &program.storage.seminaive.strata.source;
             if source.declared_evidence.is_some() {
                 let measured = synthesized.map_or(evidence, |extended| &extended.evidence);
@@ -79,7 +98,7 @@ impl<'a> Analysis<'a> {
                 })?;
             }
         }
-        Ok(Prepared { model, recorded })
+        Ok(Prepared { model, production })
     }
 }
 
@@ -169,14 +188,14 @@ impl Solver<'_> {
     fn solve<T>(
         &self,
         policy: Option<&dyn formula::schedule::OrderPolicy>,
-        finish: impl FnOnce(AdviceReport, &cq_cost_model::Proposals<'_>, Option<&Rc<round::Program>>, Option<advice::Compiled>) -> Result<T>,
+        finish: impl FnOnce(AdviceReport, &cq_cost_model::Proposals<'_>, Option<&Rc<round::Program>>, Option<Rc<advice::Compiled>>) -> Result<T>,
     ) -> Result<T> {
         let input = self.analysis.record.input();
         let mut search = self.requirements.search();
         let mut finish = Some(finish);
         let mut attempt = |prepared: &Prepared<'_>| {
             let model = &prepared.model;
-            let recorded = prepared.recorded.as_ref();
+            let recorded = prepared.production.map(|p| &p.original);
             // Rebuild recommendations on revaluation, not on repricing.
             // Eligibility, pins, adoption and actual layouts stay here.
             let mut proposals = match policy {
@@ -202,9 +221,9 @@ impl Solver<'_> {
                     }
                 }
                 advice::record_admission_constraints(input, recorded.map(Rc::as_ref), &mut report)?;
-            let Some(program) = recorded else { break (report, None) };
+            let Some(production) = prepared.production else { break (report, None) };
             let changed: Vec<usize> = (0..report.holes.len()).filter(|&at| report.holes[at].decision == Decision::Changed).collect();
-            let compiled = match advice::compile_report(input, program, &report) {
+            let compiled = match production.compile_report(input, &report) {
                 Ok(Ok(compiled)) => compiled,
                 outcome => {
                     // Attribute the rejection to the holes production rejects alone.
@@ -224,7 +243,7 @@ impl Solver<'_> {
                     continue;
                 }
             };
-            let actual = advice::provisions(&compiled.1);
+            let actual = compiled.provisions();
             let mut gap = false;
             for &at in &changed {
                 let plan = &report.holes[at].candidates[report.holes[at].selected].plan;
@@ -238,7 +257,7 @@ impl Solver<'_> {
             }
                 if !gap { break (report, Some(compiled)); }
             };
-            let (text, validation) = advice::render(input, &report, compiled.as_ref())?;
+            let (text, validation) = advice::render(input, &report, compiled.as_deref())?;
             report.advice = text;
             report.validation = validation;
             let finish = finish.take().expect("only the accepted solution is lowered");

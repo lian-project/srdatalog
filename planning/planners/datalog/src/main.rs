@@ -19,7 +19,8 @@ cq-compile --inventory
 cq-compile (--source QUERY | --physical PHYSICAL) --graph GRAPH --out FILE [--bind SITE=ARM ...]
   --source: [--emit source|round|rust|plans|pipeline|program] (default round)
   plans, pipeline, program: --compiler-hash sha256:HEX [--target cpu|cpu-par|gpu]
-  pipeline, program: [--schedule FILE] [--explore SITE ...] [--max-plans N | --replay-selection FILE]
+  pipeline, program: [--schedule FILE] [--explore SITE ...] [--max-plans N | --anytime N | --replay-selection FILE]
+  --anytime stops after N matching plans; cutoff_after in the selection marks an incomplete search.
             Reads the query's declared evidence; writes the selection JSON to stdout.
             program includes the selected source after the pipeline, for datalog! input.
   All other modes replay exactly; supply every active binding.";
@@ -47,7 +48,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Physical(String),
     }
     let (mut source, mut graph, mut out) = (None, None, None);
-    let (mut emit, mut hash, mut schedule, mut limit, mut replay) = (None, None, None, None, None);
+    let (mut emit, mut hash, mut schedule, mut mode) = (None, None, None, None);
     let mut target = None;
     let mut pins = Pins::default();
     let mut sites = cq_cost::cost::formula::native::Exploration::default();
@@ -73,8 +74,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 _ => return Err(USAGE.into()),
             }),
             "--schedule" if schedule.is_none() => schedule = Some(value),
-            "--max-plans" if limit.is_none() && replay.is_none() => limit = Some(value.parse()?),
-            "--replay-selection" if replay.is_none() && limit.is_none() => replay = Some(value),
+            "--max-plans" if mode.is_none() => mode = Some(Mode::Search { limit: value.parse()? }),
+            "--anytime" if mode.is_none() => mode = Some(Mode::Anytime { limit: value.parse()? }),
+            "--replay-selection" if mode.is_none() => mode = Some(Mode::Replay(serde_json::from_slice(&fs::read(value)?)?)),
             _ => return Err(format!("unknown, conflicting or duplicate option {key}\n{USAGE}").into()),
         }
     }
@@ -82,7 +84,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let planning = matches!(emit, Some("pipeline" | "program"));
     if (emit == Some("plans") || planning) != hash.is_some()
         || (target.is_some() && hash.is_none())
-        || (!planning && (schedule.is_some() || limit.is_some() || replay.is_some() || !sites.is_empty()))
+        || (!planning && (schedule.is_some() || mode.is_some() || !sites.is_empty()))
     {
         return Err(USAGE.into());
     }
@@ -141,10 +143,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     publish_new(path, record.to_stored()?.as_bytes())?;
                     println!("{}", record.input_hash);
                 } else {
-                    let mode = match replay {
-                        Some(file) => Mode::Replay(serde_json::from_slice(&fs::read(file)?)?),
-                        None => Mode::Search { limit: limit.unwrap_or(selection::DEFAULT_MAX_PLANS) },
-                    };
+                    let mode = mode.unwrap_or(Mode::Search { limit: selection::DEFAULT_MAX_PLANS });
                     let manual = schedule.map(fs::read_to_string).transpose()?.unwrap_or_default();
                     let evidence = query.as_ref().unwrap().declared_evidence.as_ref()
                         .ok_or("planning requires declared_evidence")?;
@@ -152,6 +151,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         target, &evidence.document, None, Default::default(), &manual, sites,
                     )?;
                     let ((plan, input), receipt) = planner.plan_with_input(inputs, strategy, pins, mode)?;
+                    if let Some(n) = receipt.cutoff_after {
+                        eprintln!("cq-compile: search stopped after {n} matching plans; returning the best checked so far");
+                    }
                     let json = serde_json::to_string_pretty(&receipt)?;
                     let mut packet = plan.pipeline;
                     if emit == Some("program") {

@@ -137,6 +137,26 @@ impl<A, B, S, E> Observation<A, B, S, E> {
     }
 }
 
+impl<A: 'static, B: 'static, S: 'static, E: 'static> Observation<A, B, S, E> {
+    /// `ObservationDemand.obs_then`: the consumer sees only the checked
+    /// intermediate value, never the original artifact.
+    pub fn then<C: 'static>(self, next: Observation<B, C, S, E>) -> Observation<A, C, S, E> {
+        Observation(Box::new(move |goal, input| {
+            let value = self.run(goal, input)?;
+            next.run(goal, &value)
+        }))
+    }
+
+    /// `ObservationDemand.obs_pair`: share the input, not its ownership.
+    /// A failed observation or validation stops the pair at the first error.
+    pub fn pair<C: 'static>(self, right: Observation<A, C, S, E>) -> Observation<A, (B, C), S, E> {
+        Observation(Box::new(move |goal, input| {
+            let left = self.run(goal, input)?;
+            Ok((left, right.run(goal, input)?))
+        }))
+    }
+}
+
 impl<A: 'static, S: 'static, E: 'static> Pass<A, A, S, E> {
     /// Move through an artifact unchanged, but only if it satisfies a
     /// predicate. The predicate can restrict a result independently of

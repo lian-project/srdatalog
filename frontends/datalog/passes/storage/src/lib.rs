@@ -67,7 +67,7 @@ fn build(
     analyze: &cq_datalog_fork::demands::Analysis<'_>,
 ) -> syn::Result<Program> {
     let analysis = seminaive::contract::check(source)?;
-    let written = storage(source, &analysis, &BTreeMap::new())?;
+    let written = storage(source, &analysis, BTreeMap::new())?;
     let mut demands: BTreeMap<_, Vec<Vec<usize>>> = BTreeMap::new();
     for demand in cq_datalog_fork::lookups_using(&written, args, analyze)? {
         demands
@@ -75,7 +75,7 @@ fn build(
             .or_default()
             .push(demand.columns);
     }
-    storage(source, &analysis, &demands)
+    storage(source, &analysis, demands)
 }
 /// Formal rule CK-DL-Storage: independent data-refinement correspondence.
 /// Target admission checks its embedded Seminaive source; equality admits the input too.
@@ -96,27 +96,36 @@ fn check_admitted(source: &seminaive::Program, target: &Program) -> syn::Result<
 fn storage(
     source: &seminaive::Program,
     analysis: &seminaive::Analysis,
-    demands: &BTreeMap<(usize, usize), Vec<Vec<usize>>>,
+    mut demands: BTreeMap<(usize, usize), Vec<Vec<usize>>>,
 ) -> syn::Result<Program> {
-    let occurrences = bind(source, demands)?;
+    for keys in demands.values_mut() {
+        keys.sort_unstable_by_key(Vec::len);
+    }
+    let occurrences = bind(source, &demands)?;
     let (layouts, delta_layouts, canonical, reads) = choose_layouts(source, analysis, &occurrences);
     let mut recorded: Vec<Demand> = Vec::new();
-    for read in &reads {
-        for columns in demands.get(&(read.variant, read.position)).into_iter().flatten() {
-            let relation = if read.kind == "direct" {
-                &source.strata.source.declarations[read.index].name
-            } else if read.kind == "delta" {
-                &delta_layouts[read.index].relation
-            } else {
-                &layouts[read.index].relation
-            };
+    // Replay observes every lookup, even those irrelevant to ordering.
+    // Each group came from this same occurrence walk; only its binding
+    // may have changed. Both the groups and reads are in occurrence order.
+    let mut bindings = reads.iter();
+    for (occurrence, keys) in demands {
+        let read = bindings.find(|r| (r.variant, r.position) == occurrence)
+            .expect("demand from a checked occurrence");
+        let relation = if read.kind == "direct" {
+            &source.strata.source.declarations[read.index].name
+        } else if read.kind == "delta" {
+            &delta_layouts[read.index].relation
+        } else {
+            &layouts[read.index].relation
+        };
+        for columns in keys {
             recorded.push(Demand {
                 variant: read.variant,
                 position: read.position,
                 kind: read.kind.clone(),
                 index: read.index,
                 relation: relation.clone(),
-                columns: columns.clone(),
+                columns,
             });
         }
     }
@@ -228,14 +237,33 @@ struct Occurrence<'a> {
     delta: bool,
     binding: Binding,
 }
+/// PrefixProjection.proper. Round has already resolved source names to
+/// distinct ordinals in this schema. With keys sorted by size, the proper
+/// subsets form a slice. The omitted full key leads every permutation.
+#[derive(Clone, Copy)]
+struct Prefixes<'a>(&'a [Vec<usize>]);
+
+impl<'a> Prefixes<'a> {
+    fn new(keys: &'a [Vec<usize>], width: usize) -> Option<Self> {
+        let proper = &keys[..keys.partition_point(|key| key.len() < width)];
+        proper.windows(2).all(|pair| {
+            pair[0].iter().all(|column| pair[1].binary_search(column).is_ok())
+        }).then_some(Self(proper))
+    }
+
+    fn accepts(self, columns: &[usize]) -> bool {
+        self.0.iter().all(|key| leads(columns, &[key.as_slice()]))
+    }
+}
+
 /// LookupDemand.refine: freeze each leading set, then split the residual
 /// columns. By nesting, the last set alone describes all frozen columns.
 /// Read from the original order, so no intermediate layout is needed.
-fn demand_order(own: &[usize], chain: &[&[usize]]) -> Vec<usize> {
-    let Some((&last, earlier)) = chain.split_last() else { return own.to_vec() };
+fn demand_order(own: &[usize], Prefixes(chain): Prefixes<'_>) -> Vec<usize> {
+    let Some((last, earlier)) = chain.split_last() else { return own.to_vec() };
     let mut order = Vec::with_capacity(own.len());
     let mut frozen: &[usize] = &[];
-    for &demand in earlier {
+    for demand in earlier {
         // Only the last split needs to materialize its payload.
         order.extend(own.iter().copied().filter(|col| {
             demand.binary_search(col).is_ok() && frozen.binary_search(col).is_err()
@@ -257,7 +285,7 @@ fn nested_column_orders() {
     let path = std::env::var_os("CQ_ROCQ_COLUMNS");
     let mut proof = String::new();
     if path.is_some() {
-        proof.push_str("From Calculus Require Import LookupDemand.\nFrom Stdlib Require Import List.\nImport ListNotations.\n");
+        proof.push_str("From Calculus Require Import LookupDemand PrefixProjection LayoutObservation.\nFrom Stdlib Require Import List.\nImport ListNotations.\n");
     }
     // First demand containing each column (3 = never). Allow missing
     // bands, including empty demands before normalization and repeated keys.
@@ -269,15 +297,22 @@ fn nested_column_orders() {
                 .map(|level| (0..n).filter(|&i| rank(i) <= level).collect())
                 .filter(|key: &Vec<_>| !key.is_empty())
                 .collect();
-            let chain: Vec<_> = keys.iter().map(Vec::as_slice).collect();
-            let order = demand_order(&own, &chain);
+            let prefixes = Prefixes::new(&keys, n).unwrap();
+            let order = demand_order(&own, prefixes);
             let mut expected = own.clone();
             expected.sort_by_key(|&i| rank(i));
             assert_eq!(order, expected);
-            assert!(leads(&order, &chain));
+            let all: Vec<_> = keys.iter().map(Vec::as_slice).collect();
+            assert!(leads(&order, &all));
+            let accepted = prefixes.accepts(&own);
+            assert_eq!(accepted, leads(&own, &all));
+            assert!(prefixes.accepts(&order));
             if path.is_some() {
-                let example = format!("refine {keys:?} {own:?} = {order:?}").replace(',', ";");
-                writeln!(proof, "Example columns_{n}_{code} : {example}. Proof. reflexivity. Qed.").unwrap();
+                let cuts = prefixes.0;
+                let example = format!(
+                    "proper {n} {keys:?} = {cuts:?} /\\ refine {keys:?} {own:?} = {order:?} /\\ check_layout {own:?} {keys:?} = {accepted}"
+                ).replace(',', ";");
+                writeln!(proof, "Example columns_{n}_{code} : {example}. Proof. repeat split. Qed.").unwrap();
             }
         }
     }
@@ -310,7 +345,7 @@ fn bind<'a>(
     let mut orders: BTreeMap<(bool, String), Vec<Vec<usize>>> = BTreeMap::new();
     // Occurrences to rebind, with their sorted lookups and whether the atom
     // repeats a variable.
-    let mut pending: Vec<(usize, Vec<&[usize]>, bool)> = Vec::new();
+    let mut pending: Vec<(usize, Prefixes<'_>, bool)> = Vec::new();
     for (variant_index, variant) in ordered {
         let query = &source.strata.source.rules[variant.rule];
         walk(query, variant, |position, entry, item, bound| {
@@ -318,24 +353,17 @@ fn bind<'a>(
                 return Ok(());
             };
             let delta = variant.reads_delta(entry);
-            let mut chain: Vec<&[usize]> = demands
-                .get(&(variant_index, position))
-                .into_iter()
-                .flatten()
-                .map(Vec::as_slice)
-                .collect();
-            chain.sort_by_key(|demand| demand.len());
-            ensure(
-                chain.windows(2).all(|pair| {
-                    pair[0].iter().all(|column| pair[1].binary_search(column).is_ok())
-                }),
-                atom,
-                "DL-DemandLayout: the lookups of one occurrence must be nested key sets",
-            )?;
             let (columns, key, factored) = read_columns(variant, position, atom, bound);
+            let keys = demands.get(&(variant_index, position)).map(Vec::as_slice).unwrap_or_default();
+            let prefixes = Prefixes::new(keys, columns.len()).ok_or_else(|| {
+                syn::Error::new_spanned(
+                    atom,
+                    "DL-DemandLayout: the lookups of one occurrence must be nested key sets",
+                )
+            })?;
             let binding = if source.strata.source.guard(&atom.relation) {
                 Binding::Guard
-            } else if leads(&columns, &chain) {
+            } else if prefixes.accepts(&columns) {
                 if delta && position == 0 && key == 0 && !factored {
                     Binding::Direct
                 } else {
@@ -357,7 +385,7 @@ fn bind<'a>(
                 let repeated = !atom
                     .variables()
                     .all(|variable| names.insert(symbol_name(variable)));
-                pending.push((occurrences.len(), chain, repeated));
+                pending.push((occurrences.len(), prefixes, repeated));
                 // Rebound below; its written-order layout until then.
                 Binding::Layout { columns, key }
             };
@@ -371,7 +399,7 @@ fn bind<'a>(
             Ok(())
         })?;
     }
-    for (index, chain, repeated) in pending {
+    for (index, prefixes, repeated) in pending {
         let occurrence = &mut occurrences[index];
         let Binding::Layout { columns: own, key } = &occurrence.binding else {
             unreachable!("pending occurrences start from their written-order layout")
@@ -380,10 +408,10 @@ fn bind<'a>(
         let kept = orders
             .entry((occurrence.delta, symbol_name(occurrence.relation)))
             .or_default();
-        let order = match kept.iter().find(|order| !repeated && leads(order, &chain)) {
+        let order = match kept.iter().find(|order| !repeated && prefixes.accepts(order)) {
             Some(order) => order.clone(),
             None => {
-                let order = demand_order(own, &chain);
+                let order = demand_order(own, prefixes);
                 kept.push(order.clone());
                 order
             }

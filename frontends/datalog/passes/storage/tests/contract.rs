@@ -721,20 +721,34 @@ fn selected_requirements_are_checked_in_source_coordinates() {
         Out(*a,*b) :- Pair(a,b);
     }).unwrap();
     let inc = cq_datalog_seminaive::compile(&source).unwrap();
+    let report = |occurrences, occurrence, keys: &[&[&str]]| {
+        Ok(Some(Requirements {
+            occurrences,
+            lookups: keys.iter().map(|columns| Lookup {
+                occurrence,
+                columns: columns.iter().map(|s| syn::parse_str(s).unwrap()).collect(),
+            }).collect(),
+        }))
+    };
     let bind = |occurrences, occurrence, keys: &[&[&str]]| {
-        cq_datalog_storage::compile_using(&inc, quote::quote!(), &|_| {
-            Ok(Some(Requirements {
-                occurrences,
-                lookups: keys.iter().map(|columns| Lookup {
-                    occurrence,
-                    columns: columns.iter().map(|s| syn::parse_str(s).unwrap()).collect(),
-                }).collect(),
-            }))
-        })
+        cq_datalog_storage::compile_using(&inc, quote::quote!(), &|_| report(occurrences, occurrence, keys))
     };
     let result = bind(1, 0, &[&["b"], &["b", "a"], &["b"]]).unwrap();
     assert_eq!(result.demands.len(), 2);
     assert_eq!(result.reads[0].columns, [1, 0]);
+    // A full key does not distinguish permutations. The final compiler
+    // still has to find it in the recording for this exact occurrence.
+    let proper = bind(1, 0, &[&["b"]]).unwrap();
+    assert_eq!(proper.layouts, result.layouts);
+    assert_eq!(proper.reads, result.reads);
+    let replay = |storage: &Program| {
+        cq_datalog_fork::compile_using(storage, quote::quote!(), &|_| report(1, 0, &[&["a", "b"]]))
+    };
+    replay(&result).unwrap();
+    assert!(replay(&proper).unwrap_err().to_string().contains("CK-DL-LookupDemand"));
+    let full = bind(1, 0, &[&["a", "b"]]).unwrap();
+    assert_eq!(full.layouts, bind(1, 0, &[]).unwrap().layouts);
+    assert_ne!(full.reads[0].columns, proper.reads[0].columns);
     assert!(bind(2, 0, &[&["a"]]).is_err());
     assert!(bind(1, 1, &[&["a"]]).is_err());
     assert!(bind(1, 0, &[&["not_a_column"]]).is_err());
