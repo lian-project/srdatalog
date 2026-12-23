@@ -58,6 +58,79 @@ fn borrowed_bits_do_not_leak_through_reordered_guards_or_cycles() {
 }
 
 #[test]
+fn guarded_walks_publish_intermediates_and_revisit_old_rows_on_new_edges() {
+    // Reaching 800 adds an edge out of 5, long after 5 left the frontier.
+    // A second seed first appears at 700. The branch and cycle share a suffix.
+    let seeds = vec![(0u32, 11u32, 1u32, -5i32), (0, 12, 2, 3)];
+    let mut edges: Vec<_> = (0u32..1200).map(|i| (i, 13u32, i + 1)).collect();
+    edges.extend([
+        (500, 17, 2000),
+        (2000, 18, 510),
+        (710, 19, 709),
+        (501, 20, 510),
+    ]);
+    let delayed = vec![(800u32, 5u32, 3000u32)];
+    let starts = vec![(700u32, 8u32, 14u32, 1u32, -5i32)];
+    let stops = vec![(-5i32, 1u32, 901u32)];
+    let killed = vec![(2u32, 710u32)];
+    let (reached, seen) = cq_datalog::datalog! {
+        pipeline {
+            seminaive = ::cq_datalog::passes::seminaive(driver(delta_first););
+            storage_rewrites = [::cq_gpu_datalog::device_storage];
+            cq = pipeline {
+                physical = [::cq_gpu_sequence::capture_constants];
+                structures = [::cq_gpu_datalog::bind_inputs, ::cq_gpu_sequence::bind_runs];
+                sequence = ::mini_linq::passes::sequence;
+                stage = ::cq_gpu_sequence::stage;
+                decompose = [::cq_gpu_sequence::decompose];
+                grade = ::cq_gpu_sequence::machine_grade;
+                print = ::cq_gpu_sequence::translate_arena;
+            };
+            terminals = [::cq_gpu_sequence::translate_arena => batch];
+            round = [::cq_gpu_datalog::bind_round(binding = 5, head_cursor)];
+            print = ::cq_gpu_datalog::print_rounds;
+        }
+        struct Walks;
+        relation Seed(p:u32,u:u32,r:u32,s:i32) = (&seeds);
+        relation Base(p:u32,e:u32,q:u32) = (&edges);
+        relation Delay(trigger:u32,p:u32,q:u32) = (&delayed);
+        relation Start(trigger:u32,p:u32,u:u32,r:u32,s:i32) = (&starts);
+        relation Stop(s:i32,r:u32,p:u32) = (&stops);
+        relation Kill(r:u32,p:u32) = (&killed);
+        relation Edge(p:u32,e:u32,q:u32);
+        relation Live(p:u32,u:u32,r:u32,s:i32);
+        relation Used(u:u32,p:u32);
+        output Live, Used;
+        Edge(*p,*e,*q) :- Base(p,e,q);
+        Edge(*p,*a,*q) :- Live(a,_,_,_), Delay(a,p,q);
+        Live(*p,*u,*r,*s) :- Seed(p,u,r,s);
+        Live(*p,*u,*r,*s) :- Live(a,_,_,_), Start(a,p,u,r,s);
+        Live(*q,*u,*r,*s) :- Live(p,u,r,s), Edge(p,_,q), !Stop(s,r,p), !Kill(r,p);
+        Used(*u,*p) :- Live(p,u,_,_);
+    };
+    let mut expected = Vec::new();
+    for (first, u, r, s, end) in [(0, 11, 1, -5, 901), (0, 12, 2, 3, 710), (8, 14, 1, -5, 901)] {
+        expected.extend((first..=end).map(|p| (p, u, r, s)));
+        expected.push((2000, u, r, s));
+        if first <= 5 {
+            expected.push((3000, u, r, s));
+        }
+    }
+    expected.sort_unstable();
+    let mut actual = reached.collect::<Vec<_>>();
+    actual.sort_unstable();
+    assert_eq!(actual, expected);
+    let mut uses = seen.collect::<Vec<_>>();
+    uses.sort_unstable();
+    let mut projected = expected
+        .iter()
+        .map(|&(p, u, _, _)| (u, p))
+        .collect::<Vec<_>>();
+    projected.sort_unstable();
+    assert_eq!(uses, projected);
+}
+
+#[test]
 fn resident_edges_follow_the_database_not_the_call_site() {
     // Same shape, different rows. Each pass changes the frontier, including
     // empty then nonempty. Both directions require distinct physical orders.

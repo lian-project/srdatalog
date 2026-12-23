@@ -55,6 +55,7 @@ pub mod propagation;
 mod planning;
 pub use correspondence::check_storage;
 pub mod schedule;
+pub mod walk;
 pub use schedule::Schedule;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Relation {

@@ -441,6 +441,7 @@ fn publication_code(
     transaction: &round::Publication,
     phase: &str,
     small_cut: bool,
+    walk: Option<&TokenStream>,
 ) -> syn::Result<AdmissionCode> {
     let context = &program.context;
     let i = transaction.relation;
@@ -524,6 +525,7 @@ fn publication_code(
     };
     let publish = quote!({
         #report
+         #walk
         if ::gpu_relational_runtime::profiling() {
             ::gpu_relational_runtime::profile_enter(&__cq_gpu_pool, #index_in_stratum, "orders", #relation_name);
         }
@@ -1576,7 +1578,7 @@ fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<
             // sorted and distinct. Replay the ordinary seed transaction from
             // its publication boundary, including delta and filtered views.
             let publish = publication_code(program, &full_states, &holes, index,
-                &stratum.publication[0], round::schedule::SEED, false)?.publish;
+                 &stratum.publication[0], round::schedule::SEED, false, None)?.publish;
             strata.push(run_stratum(quote!(
                 let __cq_gpu_round = 0usize;
                 let #fresh = ::gpu_datalog_runtime::cycle::diagonal(&#state, &#edge)?;
@@ -1604,9 +1606,37 @@ fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<
             initial.extend(quote!(let mut #saved = #host.clone();));
             advance.extend(quote!(let #old = ::core::mem::replace(&mut #saved, #host.clone());));
         }
-        let (seed_groups, seed) = phase(program, &full_states, index, round::schedule::SEED, &holes, &shared_epochs, heads, &private, &owner_private, &gates, &old_reads, &lanes, None)?;
+         let mut walks = BTreeMap::new();
+         let mut walk_setup = TokenStream::new();
+         if automatic && !observes_witnesses && !hooks.single_profile
+             && !matches!(hooks.recursion, Some(Recursion::Rounds))
+             && cq_datalog_optimizations::sweep(program, index).is_none()
+             && round::cycle::recognize(program, index).is_none()
+         {
+             for &relation in &stratum.members {
+                 let Some((variant, shape)) = round::walk::eligible(program, index, relation) else { continue };
+                 if selected.is_some_and(|variants| !variants.contains(&variant)) { continue; }
+                 let Some(rule) = stratum.steps.iter().find(|s| s.variant == variant) else { continue };
+                 if resume_passes.contains_key(&rule.hole) || balanced_holes.contains(&rule.hole)
+                     || factored.contains(&rule.hole) { continue; }
+                 matched += 1;
+                 // An explicit adaptive choice may decline to ordinary rounds
+                 // when the terminal or its value representation is not a set.
+                 if !set_writers.contains(&rule.hole)
+                     || shared_sinks.contains_key(&rule.hole)
+                     || !program.holes[rule.hole].pipeline.passes.last()
+                         .is_some_and(|p| p.path == syn::parse_quote!(::cq_gpu_sequence::translate_arena))
+                     || [relation, shape.edge].into_iter().chain(shape.guards.iter().map(|g| g.relation))
+                         .any(|i| device.relations[i].input.columns.iter().any(|c| c.codec.is_some()))
+                 { continue; }
+                 let policy = local("walk", relation);
+                 walk_setup.extend(quote!(let mut #policy = ::gpu_datalog_runtime::walk::Walk::default();));
+                 walks.insert(relation, walk_publication(context, relation, &shape, &policy));
+             }
+         }
+         let (seed_groups, seed) = phase(program, &full_states, index, round::schedule::SEED, &holes, &shared_epochs, heads, &private, &owner_private, &gates, &old_reads, &lanes, None, &BTreeMap::new())?;
         let seed = quote!(#initial #seed_runner(#[inline] || -> ::gpu_relational_runtime::Result<()> { #seed Ok(()) })?;);
-        let (step_groups, step) = phase(program, &full_states, index, round::schedule::STEP, &holes, &shared_epochs, heads, &private, &owner_private, &gates, &old_reads, &lanes, hooks.single_profile.then_some(&required))?;
+         let (step_groups, step) = phase(program, &full_states, index, round::schedule::STEP, &holes, &shared_epochs, heads, &private, &owner_private, &gates, &old_reads, &lanes, hooks.single_profile.then_some(&required), &walks)?;
         let step = quote!(#step_runner(#[inline] || -> ::gpu_relational_runtime::Result<()> { #advance #step Ok(()) })?;);
         let lengths = stratum
             .termination
@@ -1727,6 +1757,7 @@ fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<
             #(#arenas)*
             #(#keys)*
             #seed_groups #step_groups
+             #walk_setup
             let mut __cq_gpu_round = 0usize;
             #seed
             #rounds
@@ -2077,13 +2108,57 @@ fn head_attempts(
     })
 }
 
+/// Add only proven consequences to the ordinary fresh set. No separate
+/// delta: every consumer (including a pivot on a newly arrived edge) must
+/// see the same intermediate points, in all recorded layout orders.
+fn walk_publication(
+    ctx: &RoundContext,
+    relation: usize,
+    shape: &round::walk::Walk,
+    policy: &Ident,
+) -> TokenStream {
+    let canonical = |i: usize| ctx.relations[i].providers.canonical_layout();
+    let layout = &ctx.layouts[canonical(relation)];
+    let rows = &layout.host;
+    let field = |column: usize| layout.columns.iter().position(|&c| c == column).unwrap();
+    let point = field(shape.point);
+    let edge = ctx
+        .layouts
+        .iter()
+        .find(|l| l.relation == shape.edge && l.columns.first() == Some(&shape.from))
+        .expect("eligible walk has a point-first full edge layout");
+    let to = edge.columns.iter().position(|&c| c == shape.to).unwrap();
+    let edges = &edge.host;
+    let guards = shape.guards.iter().map(|guard| {
+         let layout = &ctx.layouts[canonical(guard.relation)];
+         let columns = layout.columns.iter().map(|&c| field(guard.columns[c]));
+         let positive = guard.positive;
+         let host = &layout.host;
+         quote!(::gpu_datalog_runtime::walk::guard(&__cq_gpu_pool, &#host, &[#(#columns),*], #positive)?)
+     });
+    let state = local("layout", canonical(relation));
+    let fresh = local("fresh", relation);
+    let size = local("admit_input_len", relation);
+    let name = ctx.relations[relation].declaration.name.to_string();
+    quote! {
+        let budget = #policy.budget(__cq_gpu_round, #fresh.len(), #size, #edges.len());
+        let #fresh = if budget == 0 { #fresh } else {
+            let guards = [#(#guards),*];
+            // SAFETY: `fresh` was resolved by this canonical state and the
+            // checked mappings above use the current publication's fields.
+            unsafe { #policy.expand(&#state, &#rows, #fresh, #point, &#edges, #to,
+                &guards, budget, #name, __cq_gpu_round)? }
+        };
+    }
+}
+
 fn phase(
     program: &Program,
     full_states: &FullStates,
     index: usize,
     phase: &str,
     holes: &[TokenStream],
-    shared: &BTreeMap<(usize,&str,usize),SharedEpoch>,
+    shared: &BTreeMap<(usize, &str, usize), SharedEpoch>,
     heads: &BTreeSet<usize>,
     private: &BTreeSet<usize>,
     owner_private: &BTreeSet<usize>,
@@ -2091,6 +2166,7 @@ fn phase(
     old_reads: &BTreeMap<usize, usize>,
     lanes: &BTreeMap<usize, usize>,
     profile_inputs: Option<&[BTreeMap<(bool, usize), &Ident>]>,
+    walks: &BTreeMap<usize, TokenStream>,
 ) -> syn::Result<(TokenStream, TokenStream)> {
     let context = &program.context;
     let device = device(program);
@@ -2456,10 +2532,10 @@ fn phase(
         let distinct = txns.iter().map(canon).collect::<BTreeSet<_>>().len() == txns.len();
         if txns.len() == 1 || !distinct {
             for txn in txns {
-                steps.push(publication_code(program, full_states, holes, index, txn, phase, cut_relation.is_some())?.serial);
+                 steps.push(publication_code(program, full_states, holes, index, txn, phase, cut_relation.is_some(), walks.get(&txn.relation))?.serial);
             }
         } else {
-            let code = txns.iter().map(|p| publication_code(program, full_states, holes, index, p, phase, false))
+             let code = txns.iter().map(|p| publication_code(program, full_states, holes, index, p, phase, false, walks.get(&p.relation)))
                 .collect::<syn::Result<Vec<_>>>()?;
             let width = code.len();
             let prepare = code.iter().map(|p| &p.prepare);
@@ -2536,7 +2612,7 @@ pub(crate) fn publication_code_for_tests(
         let function = format_ident!("__cq_gpu_hole_{}", i);
         quote!(#function(&mut *__cq_gpu_arena))
     }).collect();
-    publication_code(program, full_states, &holes, 0, transaction, round::schedule::STEP, false)
+    publication_code(program, full_states, &holes, 0, transaction, round::schedule::STEP, false, None)
         .expect("checked publication")
         .publish
 }

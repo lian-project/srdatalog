@@ -107,6 +107,17 @@ whole-graph closure where legal. In a binary with closure candidates,
 and `partition` requests immediate partitioned bit-vector closure. Leave it unset to
 measure the compiled policy. Keep the expansion sharing settings identical.
 
+For linear propagation with tests at the **departing** point, the adaptive
+driver can also walk several edges from newly admitted rows before publishing
+them. It needs an existing full index starting with the edge source. It checks
+the projected guards at each hop, stops at duplicate work and publishes every
+intermediate. Ordinary delta rules still cover branches, later edges and new
+seeds. Observed rounds and explicit ordinary schedules keep their original
+execution. The hop budget adapts to frontier width and previous gains. Set
+`GPU_DATALOG_WALK=0` to compare against ordinary propagation without disabling
+other closure strategies. `GPU_DATALOG_TRACE_ROUNDS=1` reports the attempted
+budget, input rows and additional admissions under `gpu_datalog_walk`.
+
 `print_rounds(resume_passes("rule@delta", ...))` selects bounded, two-launch
 expansion for those generated rule versions (`GPU-ResumePasses`), instead
 of asking idle blocks to poll for work. The first launch saves unfinished
