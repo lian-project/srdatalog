@@ -4,12 +4,33 @@
 #![recursion_limit = "4096"]
 #![allow(non_snake_case, unused_variables)]
 
-#[cfg_attr(cq_plan_slots, cq_datalog::plan_template(cq_datalog::datalog, gpu, [blocks.$name]))]
+#[cfg(not(feature = "counts"))]
+pub use datalog_codeql_blocks::Blocks as Output;
+#[cfg(feature = "counts")]
+pub type Output = [(&'static str, usize); 9];
+
 macro_rules! plan {
-    ($name:ident, {$($decl:tt)*}, {$($walk:tt)*}, {$($reach:tt)*}) => {
+    ($($args:tt)*) => {
+        #[cfg(not(feature = "counts"))]
+        emit_plan!([], $($args)*);
+        #[cfg(feature = "counts")]
+        emit_plan!([(counts)], $($args)*);
+    };
+}
+
+#[cfg_attr(cq_plan_slots, cq_datalog::plan_template(cq_datalog::datalog, gpu, [blocks.$name]))]
+macro_rules! emit_plan {
+    ([$($options:tt)*], $name:ident, {$($decl:tt)*}, {$($walk:tt)*}, {$($reach:tt)*}) => {
         pub mod $name {
-        use datalog_codeql_blocks::{Blocks, Graph};
-        pub fn run(graph: Graph) -> Blocks {
+        use super::Output;
+        use datalog_codeql_blocks::Graph;
+
+        #[cfg(not(feature = "counts"))]
+        pub fn run(graph: Graph) -> Output {
+            run_borrowed(&graph)
+        }
+
+        pub fn run_borrowed(graph: &Graph) -> Output {
             let (Primitive, PEdge, Member, Edge, Length, Reached, Loop, Reachable, Unreachable) = cq_datalog::datalog! {
                 pipeline {
                     seminaive = ::cq_datalog::passes::seminaive(driver(delta_first););
@@ -25,7 +46,7 @@ macro_rules! plan {
                     };
                     terminals = [::cq_gpu_sequence::translate_arena => batch];
                     round = [::cq_gpu_datalog::bind_round(binding = 5, head_cursor)];
-                    print = ::cq_gpu_datalog::print_rounds;
+                    print = ::cq_gpu_datalog::print_rounds $($options)*;
                 }
                 struct CppBlocks;
                 relation Node(n:u32) = (graph.nodes);
@@ -107,7 +128,20 @@ macro_rules! plan {
                 $($reach)*
                 Reachable(n) :- Node(n), !Incoming(n), !Outgoing(n);
             };
-            Blocks {
+            #[cfg(feature = "counts")]
+            let out = [
+                ("primitiveMembers", Primitive),
+                ("primitiveEdges", PEdge),
+                ("members", Member),
+                ("edges", Edge),
+                ("lengths", Length),
+                ("reachableBlocks", Reached),
+                ("loopBlocks", Loop),
+                ("reachableNodes", Reachable),
+                ("unreachableNodes", Unreachable),
+            ];
+            #[cfg(not(feature = "counts"))]
+            let out = Output {
                 primitive_members: Primitive.map(|r| [r.0,r.1,r.2]).collect(),
                 primitive_edges: PEdge.map(|r| [r.0,r.1]).collect(),
                 members: Member.map(|r| [r.0,r.1,r.2]).collect(),
@@ -117,7 +151,8 @@ macro_rules! plan {
                 loop_blocks: Loop.map(|r| [r.0]).collect(),
                 reachable_nodes: Reachable.map(|r| [r.0]).collect(),
                 unreachable_nodes: Unreachable.map(|r| [r.0]).collect(),
-            }
+            };
+            out
         }
         }
     };

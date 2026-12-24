@@ -9,6 +9,9 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[features]
+counts = []
+
 [dependencies]
 datalog-codeql-blocks = { path = ".." }
 cq-datalog = { path = "../../../frontends/datalog/facade/cq-datalog" }
