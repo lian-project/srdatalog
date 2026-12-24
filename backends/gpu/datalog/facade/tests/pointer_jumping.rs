@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 type Pair = (u32, u32);
 
 macro_rules! reach {
-    ($seeds:expr, $edges:expr, {$($declare:tt)*}, [$($outputs:ident),+], {$($reader:tt)*}) => {
+    ($seeds:expr, $edges:expr, {$($declare:tt)*}, [$($outputs:ident),+], {$($reader:tt)*} $(, $mode:ident)?) => {
         cq_datalog::datalog! {
             pipeline {
                 seminaive = ::cq_datalog::passes::seminaive(driver(delta_first););
@@ -23,7 +23,7 @@ macro_rules! reach {
                 };
                 terminals = [::cq_gpu_sequence::translate_arena => batch];
                 round = [::cq_gpu_datalog::bind_round(binding = 5, head_cursor)];
-                print = ::cq_gpu_datalog::print_rounds;
+                print = ::cq_gpu_datalog::print_rounds $(($mode))?;
             }
             struct Paths;
             relation Seed(k:u32,x:u32) = ($seeds);
@@ -82,6 +82,11 @@ fn check(case: &str, seeds: &[Pair], edges: &[Pair], declined: usize) {
     assert_eq!(rows, expected, "{case}: read");
     assert_eq!(seen, points, "{case}: read");
     assert_eq!(gpu_datalog_runtime::bitvector_closure::declines() - before, 2 * declined, "{case}: read");
+    let count: usize = reach!(seeds, edges, {}, [Reach], {}, counts);
+    assert_eq!(count, expected.len(), "{case}: count returned");
+    let counts: (usize, usize) = reach!(seeds, edges, { relation Seen(x:u32); }, [Reach, Seen],
+        { Seen(*x) :- Reach(_, x); }, counts);
+    assert_eq!(counts, (expected.len(), points.len()), "{case}: count published");
 }
 
 #[test]

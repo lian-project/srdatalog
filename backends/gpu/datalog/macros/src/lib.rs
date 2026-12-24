@@ -27,6 +27,7 @@ pub fn device_storage(input: TokenStream) -> TokenStream {
 /// `work_sharing` allows the listed versions to retain eligible expansion pools.
 /// An empty list requests private expansion throughout. Cooperative witness
 /// chains retain their pools, and resume-pass versions use separate descriptors.
+/// `counts` returns a `usize` per output instead of downloading its rows.
 /// `resident("Edge", ...)` binds immutable numeric EDB declarations to borrowed
 /// `ResidentInput` handles. Other inputs and all derived relations stay fresh.
 /// Without a list the ordinary structural selection applies. An allowlisted
@@ -45,9 +46,10 @@ fn hooks(args: proc_macro2::TokenStream) -> syn::Result<cq_gpu_datalog_core::pri
         let mut hooks = cq_gpu_datalog_core::print::HoleHooks::default();
         while !input.is_empty() {
             let name: syn::Ident = input.parse()?;
-            if name == "single_profile" {
-                if std::mem::replace(&mut hooks.single_profile, true) {
-                    return Err(syn::Error::new_spanned(name, "duplicate single_profile"));
+            if name == "single_profile" || name == "counts" {
+                let flag = if name == "counts" { &mut hooks.counts } else { &mut hooks.single_profile };
+                if std::mem::replace(flag, true) {
+                    return Err(syn::Error::new_spanned(&name, format!("duplicate {name}")));
                 }
                 if !input.is_empty() {
                     input.parse::<syn::Token![,]>()?;
@@ -86,7 +88,7 @@ fn hooks(args: proc_macro2::TokenStream) -> syn::Result<cq_gpu_datalog_core::pri
                 continue;
             }
             if name != "resume_passes" && name != "observe" && name != "balance_expansions" && name != "work_sharing" && name != "resident" {
-                return Err(syn::Error::new_spanned(name, "expected resume_passes(...), balance_expansions(...), work_sharing(...), resident(...), observe(...), single_profile or recursion(bitvector_closure)"));
+                return Err(syn::Error::new_spanned(name, "expected resume_passes(...), balance_expansions(...), work_sharing(...), resident(...), observe(...), counts, single_profile or recursion(bitvector_closure)"));
             }
             let content;
             syn::parenthesized!(content in input);
@@ -170,6 +172,13 @@ mod tests {
         assert_eq!(parsed.resume_passes.get("B@seed"), Some(&3));
         assert!(hooks(r#"resume_passes("A@0" => watch)"#.parse().unwrap()).is_err());
         assert!(hooks(r#"resume_passes("A@0" => 1)"#.parse().unwrap()).is_err());
+    }
+
+    #[test]
+    fn counts_can_be_combined_with_scheduling_but_not_repeated() {
+        let parsed = hooks("counts, work_sharing(), single_profile".parse().unwrap()).unwrap();
+        assert!(parsed.counts && parsed.single_profile);
+        assert!(hooks("counts, recursion(rounds), counts".parse().unwrap()).is_err());
     }
 
     #[test]

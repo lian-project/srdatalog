@@ -121,6 +121,12 @@ execution. The hop budget adapts to frontier width and previous gains. Set
 other closure strategies. `GPU_DATALOG_TRACE_ROUNDS=1` reports the attempted
 budget, input rows and additional admissions under `gpu_datalog_walk`.
 
+`print_rounds(counts)` returns one `usize` per declared output, in declaration
+order (a scalar for one output, a tuple for several). It waits for final writes
+but does not download answer rows. Use it to compare cardinalities, not to
+establish tuple equality. With `GPU_DATALOG_PHASES=1`, compare `fixpoint`
+between plans; `output` no longer includes answer transfer and decoding.
+
 `print_rounds(resume_passes("rule@delta", ...))` selects bounded, two-launch
 expansion for those generated rule versions (`GPU-ResumePasses`), instead
 of asking idle blocks to poll for work. The first launch saves unfinished

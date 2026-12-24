@@ -754,6 +754,8 @@ pub enum Recursion {
 pub struct HoleHooks {
     /// Time isolated step writers without changing their checked execution strategy.
     pub single_profile: bool,
+    /// Return final relation sizes instead of materializing host tuples.
+    pub counts: bool,
     /// Borrow immutable publications across invocations of this declaration.
     pub resident: BTreeSet<String>,
     /// Requests GPU-ResumePasses from the generated terminal for each
@@ -1788,6 +1790,18 @@ fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<
         let relation = &context.relations[output.relation];
         let canonical = &context.layouts[relation.providers.canonical.expect("WF-DL-Storage: a non-view relation has a canonical layout")];
         let host = &canonical.host;
+        let whole = returned_rows.get(&output.relation);
+        if hooks.counts {
+            // A taken pointer jump returns the entire answer, including seeds.
+            let count = match whole {
+                Some(returned) => quote!(match &#returned {
+                    Some(rows) => rows.len(),
+                    None => #host.len(),
+                }),
+                None => quote!(#host.len()),
+            };
+            return (count, quote!(usize));
+        }
         let at = &device.relations[output.relation].output_permutation;
         let row_types = relation.declaration.columns.iter().map(|declared| &declared.ty);
         let ty = quote!(::std::vec::IntoIter<(#(#row_types,)*)>);
@@ -1805,7 +1819,7 @@ fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<
         let runner = program_runner();
         // DECODE P: invert canonical radix key fields only at final output.
         let committed = quote!(#host.publish_rows(&mut __cq_gpu_output, |__cq_gpu_row| (#(#fields,)*))?);
-        let rows = match returned_rows.get(&output.relation) {
+        let rows = match whole {
             // DL-PointerJumping: a taken closure holds the whole relation.
             Some(returned) => quote!(match &#returned {
                 // DECODE P: the same field inversion, for rows that never entered a sorted run.
@@ -1824,6 +1838,21 @@ fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<
         (outputs[0].clone(), output_types[0].clone())
     } else {
         (quote!((#(#outputs,)*)), quote!((#(#output_types,)*)))
+    };
+    let publish = if hooks.counts {
+        quote! {
+            // No blocking copy to wait for the last writer when phase timing is off.
+            if ::std::env::var_os("GPU_DATALOG_PHASES").is_none() {
+                __cq_gpu_pool.stream().synchronize()?;
+            }
+            let __cq_gpu_result = #result;
+        }
+    } else {
+        quote! {
+            let mut __cq_gpu_output = ::gpu_datalog_runtime::output::staging(&__cq_gpu_pool);
+            let __cq_gpu_result = #result;
+            ::std::mem::drop(__cq_gpu_output);
+        }
     };
     let relation_count = context.relations.len();
     let indices = (0..relation_count).collect::<Vec<_>>();
@@ -1901,9 +1930,7 @@ fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<
             if __cq_gpu_trace_memory { #(#census)* }
             ::gpu_relational_runtime::phases::mark(&__cq_gpu_pool, "fixpoint")?;
             ::gpu_relational_runtime::trace_work("fixpoint");
-            let mut __cq_gpu_output = ::gpu_datalog_runtime::output::staging(&__cq_gpu_pool);
-            let __cq_gpu_result = #result;
-            ::std::mem::drop(__cq_gpu_output);
+            #publish
             ::gpu_relational_runtime::phases::mark(&__cq_gpu_pool, "output")?;
             Ok(__cq_gpu_result)
         })().expect("GPU Datalog execution failed")
