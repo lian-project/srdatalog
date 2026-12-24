@@ -77,7 +77,8 @@
     }
   ],
   "derived_inputs": {
-    "live_shortcut": "transparent fallthrough paths from L0367 for L1018 and L1201"
+    "live_shortcut": "transparent fallthrough paths from L0367 for L1018 and L1201",
+    "segment_cover": "inclusive address-code ranges and prefix maximum data_segment end for L1118, L1132, L1150 and L1165"
   },
   "inputs": {
     "adjusts_stack_in_block": "adjusts_stack_in_block.facts",
