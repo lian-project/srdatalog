@@ -1510,14 +1510,21 @@ fn(tokens) {
 }
 ```
 
-Run the **unchanged** program once on the GPU and keep what it prints to
-stderr. Then let the compiler choose:
+Run the **unchanged** program once on the GPU with ordinary rounds and keep
+what it prints to stderr. Then let the compiler choose:
 
 ```sh
-GPU_DATALOG_PROFILE=1 ./program data 2> run.txt
+GPU_DATALOG_SWEEP=0 GPU_DATALOG_PROFILE=1 ./program data 2> run.txt
 cq-compile --source query.dl --graph auto.graph --run run.txt --choose \
   --emit source --out fast.dl > choice.json
 ```
+
+A GPU walk can already cover several edges in one round. If a profile includes
+a `walk` phase, the chooser leaves that entire stratum unpriced: its relations
+share the shortened loop. Other strata still get choices, and pins still work.
+Older profiles did not mark walks; collect a fresh ordinary run if in doubt.
+Time the unchanged and rewritten programs with the override removed. Unrolling
+a single-edge rule into a multi-edge rule can make it ineligible for a walk.
 
 For CodeQL SSA on one input it reports, among others:
 

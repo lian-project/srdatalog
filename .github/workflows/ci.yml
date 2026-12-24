@@ -29,7 +29,9 @@ jobs:
           cargo test --locked -p cq-schedule
           cargo test --locked -p cq-schedule-graph --test private --test backend --test representation
           cargo test --locked -p cq-stage-schedule --test packages
-          CQ_APPLICATION_DIR="$RUNNER_TEMP" cargo test --locked -p cq-datalog-schedules --lib --test waves --test providers --test nested --test application
+          CQ_APPLICATION_DIR="$RUNNER_TEMP" cargo test --locked -p cq-datalog-schedules --lib --test waves --test providers --test nested --test application --test choose
+          cargo test --locked -p cq-lang-datalog-round --lib walk::tests
+          cargo test --locked -p datalog-ddisasm-full --lib --no-default-features
           cargo test --locked -p cq-cost --features device-replay --test export --test partition --test parallel_formula
           cargo test --locked -p cq-cost --test static_advice --test providers
           cargo test --locked -p cq-cost --no-default-features --features providers --test providers
@@ -41,7 +43,7 @@ jobs:
       - name: Run sequential and parallel programs
         run: |
           cargo run --locked -p cq-datalog --example reach
-          cargo test --locked -p cq-datalog --test execution --test per_hole
+          cargo test --locked -p cq-datalog --test execution --test per_hole --test unfold
           cargo test --locked -p cq-datalog-parallel --test parallel --test diagonal_closure --test runs
           cargo test --locked -p cq-datalog --all-features --test counters --test execution
       - name: Check generated consumers and the GPU compiler without a device

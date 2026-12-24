@@ -83,6 +83,11 @@ impl Run {
     pub fn parse(report: &str) -> Result<Self> {
         let mut records = BTreeMap::new();
         for line in report.lines() {
+            // An optional phase (notably a walk) may disappear on the next run.
+            if line == "gpu_datalog_begin_profile" {
+                records.clear();
+                continue;
+            }
             let Some(line) = line.strip_prefix("gpu_datalog_profile\t") else {
                 continue;
             };
@@ -128,7 +133,7 @@ impl Run {
         })
     }
 
-    /// The facts of each recursive relation, and the seconds of one launch.
+    /// The facts of ordinary recursive strata, and the seconds of one launch.
     pub fn recursions(&self, source: &Program) -> (BTreeMap<String, Recursion>, Option<f64>) {
         // Rule records carry the rule's label if it has one.
         let heads: BTreeMap<_, _> = (source.rules.iter().zip(&source.labels))
@@ -150,7 +155,16 @@ impl Run {
             appended: Record,
         }
         let mut seen: BTreeMap<String, Seen> = BTreeMap::new();
-        for ([_, phase, name, step], record) in &self.records {
+        // A walk admits intermediate points before publication. All relations
+        // in that loop share its compressed round count, not just the walker.
+        let accelerated: BTreeSet<_> = self.records.keys()
+            .filter(|[_, phase, _, _]| phase == "walk")
+            .map(|[stratum, ..]| stratum)
+            .collect();
+        for ([stratum, phase, name, step], record) in &self.records {
+            if accelerated.contains(stratum) {
+                continue;
+            }
             if phase == "holes" {
                 let Some((label, version)) = name.split_once('@') else {
                     continue;
@@ -710,6 +724,23 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_walk_excludes_its_whole_loop_but_not_other_loops_or_later_runs() {
+        let ordinary = report(&[
+            ("Near", "Near", 400, 1_000_000, 1_000_000, 100.0, 50.0),
+            ("Far", "Far", 400, 1_300_000, 1_000_000, 100.0, 0.0),
+            ("Chain", "Start", 1000, 2_000_000, 2_000_000, 100.0, 100.0),
+        ]).replace("stratum=1\t", "stratum=0\t");
+        let walked = format!("{ordinary}gpu_datalog_profile\tstratum=0\tphase=walk\trelation=Far\tstep=\tseconds=0.002\tcount=7\trows=0\tbasis=context_wall\n");
+        let run = Rc::new(Run::parse(&walked).unwrap());
+        let (choices, _) = plan(Some(Rc::clone(&run)), &[]);
+        assert_eq!(choices["s.Near.unfold"], "keep");
+        assert!(run.quotes()["s.Near.unfold"].arms.iter().all(|a| a.work.is_none()));
+        assert_eq!(choices["s.Chain.steps"], "16");
+        let last = Run::parse(&format!("{walked}gpu_datalog_begin_profile\n{ordinary}")).unwrap();
+        assert_eq!(plan(Some(Rc::new(last)), &[]).0["s.Near.unfold"], "eliminate");
     }
 
     #[test]

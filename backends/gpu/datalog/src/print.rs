@@ -536,7 +536,7 @@ fn publication_code(
     };
     let publish = quote!({
         #report
-         #walk
+        #walk
         if ::gpu_relational_runtime::profiling() {
             ::gpu_relational_runtime::profile_enter(&__cq_gpu_pool, #index_in_stratum, "orders", #relation_name);
         }
@@ -1627,37 +1627,37 @@ fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<
             initial.extend(quote!(let mut #saved = #host.clone();));
             advance.extend(quote!(let #old = ::core::mem::replace(&mut #saved, #host.clone());));
         }
-         let mut walks = BTreeMap::new();
-         let mut walk_setup = TokenStream::new();
-         if automatic && !observes_witnesses && !hooks.single_profile
-             && !matches!(hooks.recursion, Some(Recursion::Rounds))
-             && cq_datalog_optimizations::sweep(program, index).is_none()
-             && round::cycle::recognize(program, index).is_none()
-         {
-             for &relation in &stratum.members {
-                 let Some((variant, shape)) = round::walk::eligible(program, index, relation) else { continue };
-                 if selected.is_some_and(|variants| !variants.contains(&variant)) { continue; }
-                 let Some(rule) = stratum.steps.iter().find(|s| s.variant == variant) else { continue };
-                 if resume_passes.contains_key(&rule.hole) || balanced_holes.contains(&rule.hole)
-                     || factored.contains(&rule.hole) { continue; }
-                 matched += 1;
-                 // An explicit adaptive choice may decline to ordinary rounds
-                 // when the terminal or its value representation is not a set.
-                 if !set_writers.contains(&rule.hole)
-                     || shared_sinks.contains_key(&rule.hole)
-                     || !program.holes[rule.hole].pipeline.passes.last()
-                         .is_some_and(|p| p.path == syn::parse_quote!(::cq_gpu_sequence::translate_arena))
-                     || [relation, shape.edge].into_iter().chain(shape.guards.iter().map(|g| g.relation))
-                         .any(|i| device.relations[i].input.columns.iter().any(|c| c.codec.is_some()))
-                 { continue; }
-                 let policy = local("walk", relation);
-                 walk_setup.extend(quote!(let mut #policy = ::gpu_datalog_runtime::walk::Walk::default();));
-                 walks.insert(relation, walk_publication(context, relation, &shape, &policy));
-             }
-         }
-         let (seed_groups, seed) = phase(program, &full_states, index, round::schedule::SEED, &holes, &shared_epochs, heads, &private, &owner_private, &gates, &rooms, &old_reads, &lanes, None, &BTreeMap::new())?;
+        let mut walks = BTreeMap::new();
+        let mut walk_setup = TokenStream::new();
+        if automatic && !observes_witnesses && !hooks.single_profile
+            && !matches!(hooks.recursion, Some(Recursion::Rounds))
+            && cq_datalog_optimizations::sweep(program, index).is_none()
+            && round::cycle::recognize(program, index).is_none()
+        {
+            for &relation in &stratum.members {
+                let Some((variant, shape)) = round::walk::eligible(program, index, relation) else { continue };
+                if selected.is_some_and(|variants| !variants.contains(&variant)) { continue; }
+                let Some(rule) = stratum.steps.iter().find(|s| s.variant == variant) else { continue };
+                if resume_passes.contains_key(&rule.hole) || balanced_holes.contains(&rule.hole)
+                    || factored.contains(&rule.hole) { continue; }
+                matched += 1;
+                // An explicit adaptive choice may decline to ordinary rounds
+                // when the terminal or its value representation is not a set.
+                if !set_writers.contains(&rule.hole)
+                    || shared_sinks.contains_key(&rule.hole)
+                    || !program.holes[rule.hole].pipeline.passes.last()
+                        .is_some_and(|p| p.path == syn::parse_quote!(::cq_gpu_sequence::translate_arena))
+                    || [relation, shape.edge].into_iter().chain(shape.guards.iter().map(|g| g.relation))
+                        .any(|i| device.relations[i].input.columns.iter().any(|c| c.codec.is_some()))
+                { continue; }
+                let policy = local("walk", relation);
+                walk_setup.extend(quote!(let mut #policy = ::gpu_datalog_runtime::walk::Walk::default();));
+                walks.insert(relation, walk_publication(context, index, relation, &shape, &policy));
+            }
+        }
+        let (seed_groups, seed) = phase(program, &full_states, index, round::schedule::SEED, &holes, &shared_epochs, heads, &private, &owner_private, &gates, &rooms, &old_reads, &lanes, None, &BTreeMap::new())?;
         let seed = quote!(#initial #seed_runner(#[inline] || -> ::gpu_relational_runtime::Result<()> { #seed Ok(()) })?;);
-         let (step_groups, step) = phase(program, &full_states, index, round::schedule::STEP, &holes, &shared_epochs, heads, &private, &owner_private, &gates, &rooms, &old_reads, &lanes, hooks.single_profile.then_some(&required), &walks)?;
+        let (step_groups, step) = phase(program, &full_states, index, round::schedule::STEP, &holes, &shared_epochs, heads, &private, &owner_private, &gates, &rooms, &old_reads, &lanes, hooks.single_profile.then_some(&required), &walks)?;
         let step = quote!(#step_runner(#[inline] || -> ::gpu_relational_runtime::Result<()> { #advance #step Ok(()) })?;);
         let lengths = stratum
             .termination
@@ -1778,7 +1778,7 @@ fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<
             #(#arenas)*
             #(#keys)*
             #seed_groups #step_groups
-             #walk_setup
+            #walk_setup
             let mut __cq_gpu_round = 0usize;
             #seed
             #rounds
@@ -1895,6 +1895,7 @@ fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<
             #(#strata)*
             #single_finish
             if ::gpu_relational_runtime::profiling() {
+                ::std::eprintln!("gpu_datalog_begin_profile");
                 ::gpu_relational_runtime::profile_report(&__cq_gpu_pool);
             }
             if __cq_gpu_trace_memory { #(#census)* }
@@ -2245,6 +2246,7 @@ fn head_attempts(
 /// see the same intermediate points, in all recorded layout orders.
 fn walk_publication(
     ctx: &RoundContext,
+    stratum: usize,
     relation: usize,
     shape: &round::walk::Walk,
     policy: &Ident,
@@ -2262,12 +2264,12 @@ fn walk_publication(
     let to = edge.columns.iter().position(|&c| c == shape.to).unwrap();
     let edges = &edge.host;
     let guards = shape.guards.iter().map(|guard| {
-         let layout = &ctx.layouts[canonical(guard.relation)];
-         let columns = layout.columns.iter().map(|&c| field(guard.columns[c]));
-         let positive = guard.positive;
-         let host = &layout.host;
-         quote!(::gpu_datalog_runtime::walk::guard(&__cq_gpu_pool, &#host, &[#(#columns),*], #positive)?)
-     });
+        let layout = &ctx.layouts[canonical(guard.relation)];
+        let columns = layout.columns.iter().map(|&c| field(guard.columns[c]));
+        let positive = guard.positive;
+        let host = &layout.host;
+        quote!(::gpu_datalog_runtime::walk::guard(&__cq_gpu_pool, &#host, &[#(#columns),*], #positive)?)
+    });
     let state = local("layout", canonical(relation));
     let fresh = local("fresh", relation);
     let size = local("admit_input_len", relation);
@@ -2275,6 +2277,9 @@ fn walk_publication(
     quote! {
         let budget = #policy.budget(__cq_gpu_round, #fresh.len(), #size, #edges.len());
         let #fresh = if budget == 0 { #fresh } else {
+            if ::gpu_relational_runtime::profiling() {
+                ::gpu_relational_runtime::profile_enter(&__cq_gpu_pool, #stratum, "walk", #name);
+            }
             let guards = [#(#guards),*];
             // SAFETY: `fresh` was resolved by this canonical state and the
             // checked mappings above use the current publication's fields.

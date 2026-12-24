@@ -118,6 +118,21 @@ fn a_run_chooses_and_the_choice_replays_without_it() {
 }
 
 #[test]
+fn a_walk_is_not_priced_as_a_single_step() {
+    let dir = Fixture::new();
+    let walked = profile() + "gpu_datalog_profile\tstratum=0\tphase=walk\trelation=Reach\tstep=\tseconds=0.002\tcount=7\trows=0\tbasis=context_wall\n";
+    fs::write(dir.0.join("walked.txt"), walked).unwrap();
+    let (steps, _, unchanged) = dir.choose("same.dl", &["--run", "walked.txt", "--choose"]);
+    assert_eq!(steps, "1");
+    assert_eq!(unchanged.matches("Edge (").count(), 2);
+    let (_, _, pinned) = dir.choose(
+        "pinned.dl",
+        &["--run", "walked.txt", "--choose", "--bind", "s.Reach.steps=2"],
+    );
+    assert_eq!(pinned.matches("Edge (").count(), 4);
+}
+
+#[test]
 fn open_sites_and_plan_searches_are_refused() {
     let dir = Fixture::new();
     let hash = format!("sha256:{}", "0".repeat(64));
