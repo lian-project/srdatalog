@@ -137,6 +137,29 @@ fn gpu_fixture(
     (input, evidence, plain)
 }
 
+/// Device storage records how a first launch gets its room. A plan keeps it.
+#[test]
+fn a_plan_keeps_the_recorded_first_launch_policy() {
+    use cq_cost::cost::formula::schedule::Library;
+    let p = program();
+    let db = Database::from([
+        ("Base", Rows::from([vec![0, 1]])), ("E", Rows::from([vec![1, 2]])), ("F", Rows::from([vec![2, 3]])),
+    ]);
+    for policy in ["inputs", "count"] {
+        let (input, evidence, plain) = gpu_fixture(&p, &db, |s| s.replace("i64", "i32"), |seed| {
+            let policy = syn::Ident::new(policy, proc_macro2::Span::call_site());
+            seed.storage_rewrites.as_mut().unwrap()[1] =
+                syn::parse_quote!(::cq_gpu_datalog::device_storage(ratio(8), first_launch(#policy)));
+        });
+        #[cfg(feature = "device-replay")]
+        cq_cost::cost::formula::native::Compiler::standard(Target::Gpu).unwrap().check_incumbent(&input).unwrap();
+        let plan = Library::standard().unwrap().compile(&input, "").unwrap()
+            .plan(&input, &evidence, None, Default::default()).unwrap();
+        let round = device_round(&plain, syn::parse_str(&plan.pipeline).unwrap()).unwrap();
+        assert_eq!(round.storage.device.unwrap().scratch.first_launch, policy);
+    }
+}
+
 #[test]
 fn split_device_root_is_required_and_emitted_once() {
     use cq_cost::cost::formula::{self, schedule::Library};

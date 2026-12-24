@@ -208,7 +208,8 @@ pub(in super::super) fn device_route(
             overrides.push(quote!(#name => #r));
         }
     }
-    let storage = quote!(ratio(#ratio), ratios(#(#overrides),*), symbols(#(#symbols),*));
+    let first_launch = &device.scratch.first_launch;
+    let storage = quote!(ratio(#ratio), ratios(#(#overrides),*), symbols(#(#symbols),*), first_launch(#first_launch));
     p.storage_rewrites = Some(vec![
         syn::parse_quote!(::cq_datalog_canonical::canonical(ordered)),
         syn::parse_quote!(::cq_gpu_datalog::device_storage(#storage)),

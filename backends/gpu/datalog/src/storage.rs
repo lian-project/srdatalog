@@ -99,6 +99,12 @@ struct Advice {
     symbols: Symbols,
     ratio: usize,
     ratios: Vec<(Ident, usize)>,
+    first_launch: Ident,
+}
+
+/// The policies a first launch may record.
+fn first_launch(policy: &Ident) -> bool {
+    policy == "inputs" || policy == "count"
 }
 
 fn parse_ratio(input: syn::parse::ParseStream<'_>) -> syn::Result<usize> {
@@ -114,7 +120,9 @@ impl syn::parse::Parse for Advice {
             symbols: Symbols::default(),
             ratio: 4,
             ratios: Vec::new(),
+            first_launch: syn::parse_quote!(inputs),
         };
+        let mut seen_first_launch = false;
         let mut seen_symbols = false;
         let mut seen_ratio = false;
         let mut seen_ratios = false;
@@ -146,10 +154,16 @@ impl syn::parse::Parse for Advice {
                     }
                     seen_ratios = true;
                 }
+                "first_launch" if !seen_first_launch => {
+                    advice.first_launch = content.parse()?;
+                    ensure(first_launch(&advice.first_launch) && content.is_empty(), &advice.first_launch,
+                        "expected first_launch(inputs) or first_launch(count)")?;
+                    seen_first_launch = true;
+                }
                 _ => {
                     return Err(syn::Error::new_spanned(
                         name,
-                        "expected unique symbols(...), ratio(...) or ratios(Rel => n, ...) advice",
+                        "expected unique symbols(...), ratio(...), ratios(Rel => n, ...) or first_launch(...) advice",
                     ));
                 }
             }
@@ -638,7 +652,7 @@ fn append(layouts: &mut Vec<storage::Layout>, relation: &Ident, columns: Vec<usi
 /// bulk-maintained full-key `RadixLayout` set, and every
 /// relation, layout and negative key set records its state and initializers.
 fn realize(source: &Program, advice: Advice) -> syn::Result<Program> {
-    let Advice { symbols, ratio, ratios } = advice;
+    let Advice { symbols, ratio, ratios, first_launch } = advice;
     let analysis = storage::contract::check(source)?;
     let declarations = &source.seminaive.strata.source.declarations;
     let mut relations = declarations.iter().map(|declaration| {
@@ -807,6 +821,7 @@ fn realize(source: &Program, advice: Advice) -> syn::Result<Program> {
         scratch: DeviceScratch {
             arenas: syn::parse_quote!(component),
             release: syn::parse_quote!(component),
+            first_launch,
         },
     });
     Ok(target)
@@ -918,6 +933,11 @@ pub fn check_device(program: &Program) -> syn::Result<()> {
         advice.scratch.arenas == "component" && advice.scratch.release == "component",
         program,
         "device scratch must be component scoped",
+    )?;
+    ensure(
+        first_launch(&advice.scratch.first_launch),
+        &advice.scratch.first_launch,
+        "a first launch gets room from its `inputs` or can only `count`",
     )?;
     let token = program
         .tokens
@@ -2324,6 +2344,7 @@ mod tests {
             |d| d.relations[0].output_permutation.clear(),
             |d| d.relations[2].relation_order = usize::MAX,
             |d| d.scratch.release = syn::parse_quote!(never),
+            |d| d.scratch.first_launch = syn::parse_quote!(guess),
             |d| {
                 d.negations.pop();
             },

@@ -828,8 +828,15 @@ fn private_replay_proof_follows_staged_scalars_and_relational_lookups() {
 }
 
 fn printed(program: cq_lang_datalog_round::seminaive::Program) -> String {
+    printed_with(program, quote!(), quote!())
+}
+
+/// Print with device storage `advice` and extra `bind_round` arguments.
+fn printed_with(
+    program: cq_lang_datalog_round::seminaive::Program, advice: proc_macro2::TokenStream, bind: proc_macro2::TokenStream,
+) -> String {
     let host = cq_datalog_storage::compile(&program).unwrap();
-    let device = storage::compile(&host).unwrap();
+    let device = storage::compile_with(&host, advice).unwrap();
     let mut pipeline = cq_datalog_fork::default_pipeline();
     pipeline.passes.last_mut().unwrap().path = syn::parse_quote!(::consumer::output);
     let binding = pipeline.passes.len() - 1;
@@ -837,7 +844,7 @@ fn printed(program: cq_lang_datalog_round::seminaive::Program) -> String {
     let round = cq_datalog_fork::compile_with(&device, quote! {
         cq = #pipeline; lower = 2; terminals = [::consumer::output => batch];
     }).unwrap();
-    let bound = crate::bindings::compile_with(&round, quote!(binding = #binding)).unwrap();
+    let bound = crate::bindings::compile_with(&round, quote!(binding = #binding #bind)).unwrap();
     print::compile_with(&bound, &print::HoleHooks::default()).unwrap().to_token_stream().to_string()
 }
 
@@ -871,19 +878,37 @@ fn replay_proof_writers_join_the_cut_without_adding_lane_members() {
     // A's pure writers lane A; B (constraint writers only) gets no lane.
     assert!(source.contains(&quote!(::gpu_relational_runtime::Lanes::new(&__cq_gpu_pool, 1usize)).to_string()), "{source}");
     // A's seed and both steps and B's step are private; B's constraint seed
-    // (one call, no hint) is not. A's constraint step joins the cut on A's
+    // (one call, no count) is not. A's constraint step joins the cut on A's
     // owner arena: it neither moves onto the lane nor leaves the cut.
     assert_eq!(source.matches(&quote!(private; &mut *__cq_gpu_arena).to_string()).count(), 4, "{source}");
     assert_eq!(source.matches(&quote!(__cq_gpu_arena_owner_1.begin_private).to_string()).count(), 1, "{source}");
     assert_eq!(source.matches(&quote!(__cq_gpu_arena_owner_1.finish_private).to_string()).count(), 1, "{source}");
 }
 
-/// GPU-ReservePrevious has no count before the first launch: a writer then
-/// gets room from its inputs. Parts that share no variable multiply; a computed
-/// value joins parts, a negated atom or a constant does not. A step asks only in
-/// its first round.
+/// Every estimate in `source`, as the reads that can grow in each part: `n` for
+/// an input's rows, `0` beside the rows of a delta that joins other inputs.
+fn estimates(source: &str) -> Vec<String> {
+    let mut found: Vec<_> = source.match_indices(":: first_launch :: rows (& [").map(|(at, call)| {
+        let mut depth = 0i32;
+        let body = &source[at + call.len()..];
+        let end = body.find(|c| { depth += i32::from(c == '[') - i32::from(c == ']'); depth < 0 }).unwrap();
+        body[..end].split("[..]").filter_map(|part| part.split_once("& [")).map(|(_, part)| {
+            part.trim().trim_end_matches(']').split(',')
+                .map(|rows| if rows.contains(". len ()") { "n" } else { rows.trim().trim_end_matches("usize") })
+                .collect::<Vec<_>>().join("+")
+        }).collect::<Vec<_>>().join(" * ")
+    }).collect();
+    found.sort();
+    found
+}
+
+/// `first_launch { inputs }`: a writer without a count gets room from the reads
+/// that can add rows. Parts that share no variable multiply. A computed value
+/// joins the parts it links, an equality its two sides; a value that is only
+/// returned, a negated atom or a constant joins nothing. A step's part grows
+/// from its delta.
 #[test]
-fn first_launches_get_room_from_their_inputs() {
+fn first_launches_are_sized_by_the_reads_that_can_grow() {
     let source = printed(syn::parse_quote! {
         struct Room;
         relation E(x:i32,y:i32) = (edges);
@@ -894,42 +919,140 @@ fn first_launches_get_room_from_their_inputs() {
         relation Product(x:i32,g:i32);
         relation Linked(x:i32,g:i32);
         relation Path(x:i32,y:i32);
-        output Copy, Join, Product, Linked, Path;
+        relation Far(x:i32,g:i32);
+        relation Sum(x:i32,g:i32,s:i32);
+        relation Same(x:i32,g:i32);
+        output Copy, Join, Product, Linked, Path, Far, Sum, Same;
         Copy(*x) :- N(x);
         Join(*x,*z) :- E(x,y), G(y,z);
         Product(*x,*g) :- N(x), G(g,7), !E(x,g);
         Linked(*x,*g) :- N(x), let y: i32 = *x + 1, G(g,y);
         Path(*x,*y) :- E(x,y);
         Path(*x,*z) :- Path(x,y), E(y,z);
-        strata { component [Copy]; component [Join]; component [Product]; component [Linked]; component [Path]; }
+        Far(*x,*g) :- E(x,g);
+        Far(*x,*g) :- Far(x,_), N(g);
+        Sum(*x,*g,*s) :- N(x), G(g,8), let s: i32 = *x + *g;
+        Same(*x,*g) :- N(x), G(g,y), where x == y;
+        strata { component [Copy]; component [Join]; component [Product]; component [Linked]; component [Path];
+            component [Far]; component [Sum]; component [Same]; }
         seminaive { scheme seminaive_covering;
             delta Copy = RecentCopy; delta Join = RecentJoin; delta Product = RecentProduct;
-            delta Linked = RecentLinked; delta Path = RecentPath;
+            delta Linked = RecentLinked; delta Path = RecentPath; delta Far = RecentFar;
+            delta Sum = RecentSum; delta Same = RecentSame;
             variant 0 seed { Copy(*x) :- N(x); }
             variant 1 seed { Join(*x,*z) :- E(x,y), G(y,z); }
             variant 2 seed { Product(*x,*g) :- N(x), G(g,7), !E(x,g); }
             variant 3 seed { Linked(*x,*g) :- N(x), let y: i32 = *x + 1, G(g,y); }
             variant 4 seed { Path(*x,*y) :- E(x,y); }
             variant 5 delta 0 { Path(*x,*z) :- RecentPath(x,y), E(y,z); }
+            variant 6 seed { Far(*x,*g) :- E(x,g); }
+            variant 7 delta 0 { Far(*x,*g) :- RecentFar(x,_), N(g); }
+            variant 8 seed { Sum(*x,*g,*s) :- N(x), G(g,8), let s: i32 = *x + *g; }
+            variant 9 seed { Same(*x,*g) :- N(x), G(g,y), where x == y; }
         }
     });
-    let rooms: Vec<_> = source.match_indices(":: gpu_datalog_runtime :: first_rows (&").map(|(at, call)| {
-        let rest = &source[at + call.len()..];
-        // How many inputs each part reads.
-        let mut depth = 0i32;
-        let end = rest.find(|c| { depth += i32::from(c == '(') - i32::from(c == ')'); depth < 0 }).unwrap();
-        rest[..end].split("[..]").map(|part| part.matches(". len ()").count()).filter(|&n| n != 0).collect::<Vec<_>>()
-    }).collect();
-    let count = |shape: &[usize]| rooms.iter().filter(|room| room[..] == *shape).count();
-    assert_eq!(count(&[1, 1]), 1, "Product: {rooms:?}");
-    assert_eq!(count(&[1]), 3, "Copy, Path's seed and the keys of !E, which add no row: {rooms:?}");
-    assert_eq!(count(&[2]), 3, "Join, Linked and Path's step: {rooms:?}");
-    let asks = |guard: &str| source.matches(guard).count();
-    assert_eq!(asks("if __cq_gpu_round == 1 { :: gpu_datalog_runtime :: first_room")
-        + asks("if __cq_gpu_round == 1 && "), 1, "{source}");
-    // Every relation gives a large guess back after its seed and its first step.
-    assert_eq!(asks("if __cq_gpu_round == 1 { :: gpu_datalog_runtime :: return_room"), 5, "{source}");
-    assert_eq!(asks("if true { :: gpu_datalog_runtime :: return_room"), 5, "{source}");
+    let expected = [
+        "n", "n", "n", "n", // Copy, the keys of !E, and the seeds of Path and Far
+        "n * n", "n * n", "n * n", // Product, Sum, and the step of Far
+        "n+0", // the step of Path: its delta joined with an input
+        "n+n", "n+n", "n+n", // Join, Linked and Same
+    ];
+    assert_eq!(estimates(&source), expected, "{source}");
+}
+
+/// The recorded DL-Fanout decides which reads count: with a key on `T`, a node
+/// has one type and the join returns at most one row per node.
+#[test]
+fn a_recorded_key_bounds_a_first_launch() {
+    let estimate = |evidence: proc_macro2::TokenStream| estimates(&printed(syn::parse_quote! {
+        struct Keyed;
+        relation N(x:i32) = (nodes);
+        relation T(x:i32,t:i32) = (types);
+        relation Typed(x:i32,t:i32);
+        #evidence
+        output Typed;
+        Typed(*x,*t) :- N(x), T(x,t);
+        strata { component [Typed]; }
+        seminaive { scheme seminaive_covering;
+            delta Typed = RecentTyped;
+            variant 0 seed { Typed(*x,*t) :- N(x), T(x,t); }
+        }
+    }));
+    assert_eq!(estimate(quote!()), ["n+n"]);
+    assert_eq!(estimate(quote!(evidence from "test: T has one t per x" { key T [x]; })), ["n"]);
+}
+
+/// `A` starts `B`, and only `B` lets the step of `A` run.
+fn late_program() -> cq_lang_datalog_round::seminaive::Program {
+    syn::parse_quote! {
+        struct Late;
+        relation E(x:i32,y:i32) = (edges);
+        relation A(x:i32,y:i32);
+        relation B(x:i32,y:i32);
+        output A, B;
+        A(*x,*y) :- E(x,y), !E(y,x);
+        B(*x,*z) :- A(x,y), E(y,z);
+        A(*x,*z) :- B(x,y), E(y,z);
+        A(*x,*z) :- A(x,y), E(z,y);
+        strata { component [A,B]; }
+        seminaive { scheme seminaive_covering;
+            delta A = RecentA; delta B = RecentB;
+            variant 0 seed { A(*x,*y) :- E(x,y), !E(y,x); }
+            variant 1 delta 0 { B(*x,*z) :- RecentA(x,y), E(y,z); }
+            variant 2 delta 0 { A(*x,*z) :- RecentB(x,y), E(y,z); }
+            variant 3 delta 0 { A(*x,*z) :- RecentA(x,y), E(z,y); }
+        }
+    }
+}
+
+/// The text between the first `from` in `source` and the next `to`.
+fn between<'a>(source: &'a str, from: &str, to: &str) -> &'a str {
+    let rest = &source[source.find(from).unwrap_or_else(|| panic!("no `{from}` in {source}"))..];
+    &rest[..rest.find(to).unwrap_or_else(|| panic!("no `{to}` after `{from}` in {source}"))]
+}
+
+/// A private writer asks for room when it is live for the first time, in
+/// whatever round that is, on the arena it then writes to, and before it opens
+/// its lease. The recorded policy can refuse all of it.
+#[test]
+fn a_late_private_writer_gets_room_and_the_policy_can_refuse_it() {
+    let source = printed(late_program());
+    // One flag per writer, declared before the rounds that share it.
+    let waiting = source.find("let mut __cq_gpu_step_waiting = :: gpu_datalog_runtime :: first_launch :: Waiting :: new (3usize").unwrap();
+    assert!(waiting < source.find("while").unwrap(), "{source}");
+    for writer in 0..3 {
+        // `if live && first(k) { reserve(index, &mut ARENA, ..) } ARENA.begin_private(..)`
+        let first = format!("& & __cq_gpu_step_waiting . first ({writer}usize) {{").replace("& &", "&&");
+        let asked = between(&source, &first, "begin_private");
+        let guard = source[..source.find(&first).unwrap()].rsplit("if ").next().unwrap();
+        assert!(guard.trim().starts_with("__cq_gpu_enabled_"), "a writer without input keeps waiting: {guard}");
+        let arena = between(asked, "& mut __cq_gpu_arena", ",").trim_start_matches("& mut ").trim().to_owned();
+        assert!(asked.trim_end().ends_with(&format!("{arena} .")), "room and lease differ: {asked}");
+    }
+    // Each epoch that can give room settles it after its publications.
+    assert!(source.contains("__cq_gpu_step_waiting . settle") && source.contains("__cq_gpu_seed_waiting . settle"), "{source}");
+
+    let refused = printed_with(late_program(), quote!(first_launch(count)), quote!());
+    assert!(!refused.contains("first_launch") && !refused.contains("_waiting"), "{refused}");
+}
+
+/// Writers of a grouped head share one cursor. The head asks when any live
+/// writer is new, for the rows of all live ones, before it opens its lease.
+#[test]
+fn a_late_writer_of_a_grouped_head_gets_room_beside_the_others() {
+    let source = printed_with(late_program(), quote!(), quote!(, head_cursor));
+    // `A` has two step writers. No `||` may skip the flag of the second one.
+    let asked = between(&source, "let mut __cq_gpu_new_1 = false", "begin_head");
+    let step = &source[source.find("__cq_gpu_new_1 |= __cq_gpu_step_waiting").unwrap()..];
+    let step = &step[..step.find("begin_head").unwrap()];
+    assert_eq!(step.matches("__cq_gpu_new_1 |= __cq_gpu_step_waiting . first").count(), 2, "{step}");
+    assert_eq!(step.matches(":: first_launch :: rows").count(), 2, "{step}");
+    assert_eq!(step.matches("__cq_gpu_step_waiting . reserve").count(), 1, "{step}");
+    assert!(step.contains("if __cq_gpu_new_1 {"), "{step}");
+    for room in [asked, step] {
+        let arena = between(room, "& mut __cq_gpu_arena", ",").trim_start_matches("& mut ").trim().to_owned();
+        assert!(room.trim_end().ends_with(&format!("{arena} .")), "room and lease differ: {room}");
+    }
 }
 
 /// The small-round shortcut admits directly from the lease of a head's only

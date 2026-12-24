@@ -23,15 +23,15 @@ and CUDA toolkit requirements. Run from `backends/gpu` with that environment
 active. Replace `sm_89` with the architecture of the target GPU.
 
 ```sh
-cargo oxide test --arch sm_89 -- --release -p gpu-datalog-runtime --test union_project --test first_room
+cargo oxide test --arch sm_89 -- --release -p gpu-datalog-runtime --test union_project --test first_launch
 cargo oxide test --arch sm_89 -- --release -p cq-gpu-datalog --test propagation
 ```
 
 The [propagation fixture](datalog/facade/tests/propagation.rs) exercises the
 round printer. The [union projection fixture](datalog-runtime/tests/union_project.rs)
 compares the output against exact signed tuple sets. The
-[first-room fixture](datalog-runtime/tests/first_room.rs) checks the space a
-writer gets before it has a count, and that a partial attempt is never
+[first-launch fixture](datalog-runtime/tests/first_launch.rs) checks the room a
+writer gets before it has a count, and shows why a partial attempt must never be
 admitted. Run GPU tests serially.
 
 [Pipeline](#whole-program-gpu-datalog) · [Counters](#lookupexpand-child-counters) ·
@@ -221,6 +221,14 @@ terminals receive the ordinary arena argument. The printer rejects missing
 owners and altered binding records.
 `device_storage(ratio(8))` overrides the geometric maintenance ratio; omission
 records four. The ratio is printed in Storage and passed to every run state.
+A writer that has not run yet has no count to size its output by. Storage
+records `first_launch { inputs }`: its room is estimated from the sizes of its
+inputs. `device_storage(first_launch(count))` records `count` instead. Then
+nothing is reserved, and a writer that finds no idle room in its arena counts
+its output and runs again. Results are the same.
+`GPU_DATALOG_TRACE_KERNELS=1` prints each estimate and the room it got as
+`gpu_datalog_first_launch` (a view reserves in every round it changes). This
+trace also makes private writers read back at once.
 
 Device Storage records every provider, initializer, layout state, candidate
 container, arena and scratch policy; the printer composes only those records.

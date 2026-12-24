@@ -12,63 +12,7 @@ pub mod union_project;
 #[cfg(feature = "single-profile")]
 pub mod single;
 
-use gpu_relational_runtime::{CandidateArena, Packing};
-
-/// Rows to reserve for a writer that has never run. `parts` holds the rows of
-/// its positive inputs, one slice per part of the body; parts share no
-/// variable, so their results multiply.
-///
-/// A part that reads one input returns at most its rows, unless the body expands
-/// values. A join has no such bound: twice its largest input is a guess. Either
-/// way a launch that needs more is counted and replayed (GPU-ReservePrevious).
-pub fn first_rows(parts: &[&[usize]]) -> usize {
-    parts.iter().fold(1, |rows, part| {
-        let largest = part.iter().copied().max().unwrap_or(0);
-        rows.saturating_mul(if part.len() > 1 { largest.saturating_mul(2) } else { largest })
-    })
-}
-
-/// Largest slot a candidate arena keeps for reuse; it drops a larger one at once.
-const LARGEST_SLOT: usize = 1 << 30;
-/// Small joins may fan out freely within the arena's own speculative budget.
-const SMALLEST_SLOT: usize = 8 << 20;
-/// [`return_room`] leaves an arena this much idle room for the next rounds.
-const KEPT_ROOM: usize = 128 << 20;
-
-/// Leave one idle slot of about `rows` rows in `arena`, so the next writer does
-/// not start with room for nothing and launch once only to count its output.
-///
-/// This is advice: it changes no result, and without the memory the writer
-/// starts as it did before. All `writers` that launch together hold their slots
-/// until they are admitted, so they share a quarter of the free memory. One
-/// slot takes at most a sixteenth of the device, as the pair index does.
-pub fn first_room(arena: &mut CandidateArena, packing: &Packing, rows: usize, writers: usize)
-    -> gpu_relational_runtime::Result<()>
-{
-    if rows == 0 { return Ok(()); }
-    let row = packing.word_bits() as usize / 8;
-    let mut bytes = rows.saturating_mul(row).min(LARGEST_SLOT);
-    if bytes > SMALLEST_SLOT {
-        arena.pool().context().bind_to_thread()?;
-        let (mut free, mut total) = (0, 0);
-        // SAFETY: both out-pointers are live locals.
-        if unsafe { cuda_core::sys::cuMemGetInfo_v2(&mut free, &mut total) } != 0 { return Ok(()); }
-        bytes = bytes.min(total / 16).min(free / 4 / writers.max(1));
-    }
-    // A writer without a count takes the smallest idle slot: leave no other.
-    arena.release_unused();
-    match arena.reserve(packing.clone(), bytes.max(SMALLEST_SLOT) / row) {
-        // Device-columns reports exhaustion with this public diagnostic.
-        Err(error) if error.to_string().starts_with("CQ_GPU_VRAM_EXCEEDED") => Ok(()),
-        slot => slot.map(drop),
-    }
-}
-
-/// Give a large guess back after its round. From then on the arena reserves by
-/// the counts it has seen.
-pub fn return_room(arena: &mut CandidateArena) {
-    if arena.allocated_bytes() - arena.in_use_bytes() > KEPT_ROOM { arena.release_unused(); }
-}
+pub mod first_launch;
 
 /// A group of pure writers appending to the same unpublished u32 cursor.
 /// A trial can replace a projected union with its ordinary enumeration.
@@ -107,18 +51,7 @@ impl HeadAttempt {
 
 #[cfg(test)]
 mod tests {
-    use super::{HeadAttempt, first_rows};
-
-    #[test]
-    fn a_first_launch_reserves_a_bound_or_twice_the_largest_input() {
-        assert_eq!(first_rows(&[&[7]]), 7); // a projection adds no row
-        assert_eq!(first_rows(&[&[7, 100]]), 200);
-        assert_eq!(first_rows(&[&[7], &[100]]), 700); // a product
-        assert_eq!(first_rows(&[&[3], &[7, 100]]), 600);
-        assert_eq!(first_rows(&[&[7], &[0]]), 0);
-        assert_eq!(first_rows(&[]), 1); // a fact
-        assert_eq!(first_rows(&[&[usize::MAX], &[2, 3]]), usize::MAX);
-    }
+    use super::HeadAttempt;
 
     #[test]
     fn cumulative_overflow_discards_the_trial_but_never_accepts_a_wrapped_count() {

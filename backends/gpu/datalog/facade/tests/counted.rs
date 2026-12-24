@@ -123,6 +123,75 @@ fn shared_projections_keep_zero_collisions_and_replayed_rows() {
     assert!(seen.into_iter().eq(expected));
 }
 
+// Under both recorded policies for a writer that has no count yet.
+macro_rules! late_writer { ($name:ident, $policy:ident $(, $cursor:ident)?) => {
+fn $name(start: &Vec<(u32,)>, edge: &Vec<(u32, u32)>, gate: &Vec<(u32,)>, wide: &Vec<(u32, u32)>) -> [Vec<(u32, u32)>; 2] {
+    let (first, late) = cq_datalog::datalog! {
+        pipeline {
+            seminaive = ::cq_datalog::passes::seminaive(driver(delta_first););
+            storage_rewrites = [::cq_datalog_canonical::canonical(ordered), ::cq_gpu_datalog::device_storage(first_launch($policy))];
+            cq = pipeline {
+                physical = [::cq_gpu_sequence::capture_constants];
+                structures = [::cq_gpu_datalog::bind_inputs, ::cq_gpu_sequence::bind_runs, ::cq_gpu_sequence::select_catalog];
+                sequence = ::mini_linq::passes::sequence;
+                decompose = [::cq_gpu_sequence::decompose, ::cq_gpu_sequence::output(reserve_previous), ::cq_gpu_sequence::roots(spread)];
+                stage = ::cq_gpu_sequence::stage;
+                grade = ::cq_gpu_sequence::machine_grade;
+                print = ::cq_gpu_sequence::translate_arena;
+            };
+            terminals = [::cq_gpu_sequence::translate_arena => batch];
+            round = [::cq_gpu_datalog::bind_round(binding = 5 $(, $cursor)?)];
+            print = ::cq_gpu_datalog::print_rounds;
+        }
+        struct LateWriter;
+        relation Start(x: u32) = (start);
+        relation Edge(x: u32, y: u32) = (edge);
+        relation Gate(x: u32) = (gate);
+        relation Wide(x: u32, y: u32) = (wide);
+        relation First(x: u32);
+        relation Mid(x: u32);
+        relation Late(x: u32, y: u32);
+        output First, Late;
+        First(*x) :- Start(x);
+        First(*y) :- First(x), Edge(x, y);
+        Mid(*x) :- First(x), Gate(x);
+        Late(*x, *y) :- Mid(x), Wide(x, y);
+        First(*x) :- Late(x, (7u32));
+    };
+    let mut rows = [first.map(|(x,)| (x, x)).collect::<Vec<_>>(), late.collect()];
+    rows.iter_mut().for_each(|rows| rows.sort_unstable());
+    rows
+}
+} }
+late_writer!(late_with_room, inputs);
+late_writer!(late_counting, count);
+late_writer!(late_grouped_with_room, inputs, head_cursor);
+late_writer!(late_grouped_counting, count, head_cursor);
+
+/// `Mid` is empty until `First` reaches 3, so `Late` has no input before the
+/// fourth round. Both policies return the same rows, whether its result fits
+/// the room or outgrows it. Room saves readbacks: a launch that only counts is
+/// read back and launched again.
+#[test]
+fn a_writer_that_starts_late_launches_once_when_it_has_room() {
+    let start = vec![(1u32,)];
+    let edge = vec![(1u32, 2u32), (2, 3), (3, 4)];
+    let gate = vec![(3u32,)];
+    for rows in [5_000u32, 1_200_000] {
+        let wide: Vec<_> = (0..rows).map(|y| (3u32, y)).collect();
+        for [with_room, counting] in [[late_with_room, late_counting], [late_grouped_with_room, late_grouped_counting]] {
+            let [room, count] = [with_room, counting].map(|evaluate| {
+                let before = gpu_relational_runtime::readback_count();
+                let [first, late] = evaluate(&start, &edge, &gate, &wide);
+                assert_eq!(first, [(1, 1), (2, 2), (3, 3), (4, 4)]);
+                assert_eq!(late, wide);
+                gpu_relational_runtime::readback_count() - before
+            });
+            assert!(room < count, "{room} readbacks with room, {count} without ({rows} rows)");
+        }
+    }
+}
+
 fn expected(starts: u32, edge: &[(u32, u32, u32)]) -> Answer {
     let mut children: BTreeMap<u32, Vec<(u32, u32)>> = BTreeMap::new();
     for &(x, y, k) in edge {

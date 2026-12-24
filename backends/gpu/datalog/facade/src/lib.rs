@@ -25,6 +25,8 @@
 //! sets optional codecs and geometric run-maintenance ratios (at least two).
 //! Unlisted relations use `ratio`, defaulting to four. Subtree views share
 //! their base's runs; only independently maintained relations can be named.
+//! `first_launch(count)` turns off the room a writer gets from the sizes of its
+//! inputs before it has a count of its own; the default is `first_launch(inputs)`.
 //!
 //! Closed inputs and codec values for rule expressions are prepared before SCC
 //! entry. At expansion, GPU Datalog checks authored expressions and the selected

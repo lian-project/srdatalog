@@ -2296,7 +2296,8 @@ construction, not occurrence construction with a uniqueness assumption.
 The canonical layout is an ordinary such layout; there is no separate accepted
 state. It also records each negative key set's provider and state, each
 relation's packing, candidate container and arena, and the scratch policy
-(component-scoped arenas, scratch released after each component).
+(component-scoped arenas, scratch released after each component, and the
+first-launch policy \code{inputs} or \code{count}).
 IDB delta and NEW are relation-order radix views; NEW is recorded as
 \code{fresh\_run}: built directly from admission's \code{SortedBatch}, so its declared
 empty \code{next\_init} is checked but never printed. It requires every column
@@ -2467,14 +2468,21 @@ produced and merges the rest, so the transient is one portion plus the
 distinct rows so far; a bag of at most one portion is one such step. An
 arena keeps a slot for the next round only up to a fixed size; a larger slot
 belongs to its batch and is freed when admission has consumed it, while the
-hole's count hint is kept. A writer that has never run has no count. Its arena
-first receives an idle slot sized from the rows of its inputs: their number for
-a body with one input, a product for body parts that share no variable, and
-twice the largest input, a guess, for a join. The slot is advice. A launch that
-needs more is counted and replayed against the unchanged inputs, as is one that
-got no slot for lack of memory. Writers that launch together share a quarter of
-the free memory, and an arena returns a large idle slot after its first round.
-Publication then follows the recorded operations:
+hole's count hint is kept. A writer that has never run has no count, in
+whatever round it first finds its inputs nonempty. Under the recorded policy
+\code{first\_launch \{ inputs \}} its arena first receives an idle slot sized
+from the reads that can add rows (\textsc{DL-Fanout}). One such read bounds the
+result; parts of the body that share no variable multiply; for two or more reads
+in one part, twice the largest is a guess, and a step's part grows from its
+delta. A grouped head gets room for all its live writers when one of them is
+new. A view or a negative key set has an arena of its own per run, so each run is
+a first launch. The slot is advice. A launch that needs more is counted and
+replayed against the unchanged inputs, as is one that got no slot for lack of
+memory. Writers that launch together share a quarter of the free memory, and the
+arenas of a stratum return large room once its epoch is admitted. Under
+\code{first\_launch \{ count \}} nothing is reserved: a first launch has the
+idle slot its arena still holds, often none, and then counts and runs again. A
+shared sink sizes its own output. Publication then follows the recorded operations:
 \code{full\_layouts} appends fresh to every full layout's state, the canonical
 one included, sharing the \code{SortedBatch} when the layout's order equals
 the canonical order and otherwise permuting and sorting it (unique and

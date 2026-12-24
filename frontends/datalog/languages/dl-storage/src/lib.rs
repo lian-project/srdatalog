@@ -156,11 +156,14 @@ pub struct DeviceState {
 }
 /// Scratch lifetimes: `arenas` names the scope owning candidate arenas and
 /// `release` the boundary after which cached scratch and unused pool storage
-/// return to the device.
+/// return to the device. `first_launch` says how a writer without a count gets
+/// room: estimated from its `inputs`, or not at all, so that it may have to
+/// `count` its output first and run again.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceScratch {
     pub arenas: Ident,
     pub release: Ident,
+    pub first_launch: Ident,
 }
 record!(DeviceStorage {
     providers: Vec<Declaration>,
@@ -217,7 +220,8 @@ record!(DeviceState {
 });
 record!(DeviceScratch {
     arenas: Ident,
-    release: Ident
+    release: Ident,
+    first_launch: Ident
 });
 /// Concrete providers for one relation, indexed by source declaration order.
 #[derive(Clone, Debug, PartialEq, Eq)]
