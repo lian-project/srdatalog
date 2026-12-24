@@ -814,10 +814,10 @@ mod union_project_kernels {
                              marks: *mut u32) {
         unsafe {
             let first = *start as usize;
-            // A dense stripe has no shared marks to contend on. Split long
-            // lists just as for an interned representative's membership.
-            let workers = if marks.is_null() { 4 } else { 1 };
-            up_take_jobs(jobs.add(first), *end as usize - first, offset, length, frag, words, bits, marks, workers)
+            // One warp per list, with or without marks. Four of them, as for a
+            // representative's membership, only help a list of more than 32
+            // fragments; on a shorter one three read the job and skip it.
+            up_take_jobs(jobs.add(first), *end as usize - first, offset, length, frag, words, bits, marks, 1)
         }
     }
 
