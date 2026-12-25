@@ -994,12 +994,17 @@ fn inputs(fanout: impl Fn(i64) -> (Vec<i64>, i64)) -> Database {
     BTreeMap::from([("Base", (0..300).map(|a| vec![a, a % 50]).collect::<Rows>()), ("E", e), ("F", f)])
 }
 
+fn hub() -> Database {
+    // Key 0 reaches 50 `m`s of 200 `c`s each: 10,000 rows under each of its
+    // six roots, against 2 under every other root.
+    inputs(|b| if b == 0 { ((100..150).collect(), 200) } else { (vec![200 + b], 1) })
+}
+
+fn uniform() -> Database { inputs(|b| (vec![200 + b, 300 + b], 2)) }
+
 #[test]
 fn a_hub_below_the_delta_is_cut() {
-    // Key 0 reaches 50 `m`s of 200 `c`s each: 10,000 rows under each of its
-    // six roots, against 2 under every other root. Delta first, then a
-    // phase per level divides it.
-    let decided = steady(&inputs(|b| if b == 0 { ((100..150).collect(), 200) } else { (vec![200 + b], 1) }));
+    let decided = steady(&hub());
     assert_eq!(decided.order.before, 0, "{:?}", decided.order.order);
     let cuts = decided.cuts.expect("a target that divides work and known sequences decide cuts");
     assert!(!cuts.at.is_empty(), "{cuts:?}");
@@ -1007,10 +1012,55 @@ fn a_hub_below_the_delta_is_cut() {
 
 #[test]
 fn uniform_levels_are_not_cut() {
-    let decided = steady(&inputs(|b| (vec![200 + b, 300 + b], 2)));
+    let decided = steady(&uniform());
     assert_eq!(decided.order.before, 0, "{:?}", decided.order.order);
     let cuts = decided.cuts.expect("a target that divides work and known sequences decide cuts");
     assert!(cuts.at.is_empty(), "{cuts:?}");
+}
+
+#[test]
+fn gpu_splits_the_priced_hub_below_delta_but_not_uniform_levels() {
+    use cq_cost::cost::formula;
+    let p = program();
+    for (db, split) in [(hub(), true), (uniform(), false)] {
+        // Keep the payload eligible for factoring if the joint order and
+        // partition search selects it. Neither root nor split is pinned.
+        let (input, evidence, plain) = gpu_input_with(&p, &db, |s|
+            s.replace("i64", "i32").replace("R(*a, *c)", "R(a, c)"));
+        let mut evidence = with_statistics(&input, evidence, &p.semi_naive(&db));
+        let selected = formula::gpu(&input, &evidence, None).unwrap();
+        let step = selected.report.holes.iter().find(|h| matches!(h.origin,
+            Origin::Rule { variant: 1, seed: false, .. })).unwrap();
+        assert_eq!(step.basis, cq_cost_model::Basis::Measured);
+        assert_eq!(step.candidates[step.selected].plan.order, [0, 1, 2]);
+        let rule = &selected.stock().unwrap().scheduling[&1];
+        assert!(rule.declared_cost.is_some() && rule.spread_cost.is_some());
+        assert_eq!(rule.suggested_cuts.as_slice(), if split { &[1][..] } else { &[] });
+        assert_eq!(rule.split_levels, split);
+        device_round(&plain, syn::parse_str(&selected.pipeline).unwrap()).unwrap();
+
+        #[cfg(feature = "device-replay")]
+        {
+            use formula::{native::{self, Gpu, PlanSearch}, schedule::Library};
+            use cq_schedule::symbolic::Search;
+            use cq_schedule_graph::Backend;
+            let rules = Library::standard().unwrap();
+            let builder = PlanSearch::<Gpu>::new(&native::device_operations().unwrap(), Gpu::GRAPH).unwrap();
+            let replay = builder.search(Search::pure(input.clone()), &evidence, None, Default::default(),
+                &rules, rules.strategy("").unwrap()).replay(&Default::default()).unwrap();
+            assert_eq!(replay.program().expansion.splits.contains(&1), rule.split_levels);
+        }
+
+        if !split {
+            // Keep the measured degrees but remove the cascade witness.
+            // No split here is unpriced, unlike the uniform winner above.
+            evidence.sequences.clear();
+            let missing = formula::gpu(&input, &evidence, None).unwrap();
+            let rule = &missing.stock().unwrap().scheduling[&1];
+            assert!(!rule.split_levels && rule.suggested_cuts.is_empty());
+            assert!(rule.declared_cost.is_none() && rule.spread_cost.is_none());
+        }
+    }
 }
 
 #[test]
