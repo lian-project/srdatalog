@@ -32,6 +32,7 @@
 
 mod generated;
 mod liveness;
+mod segments;
 pub use generated::*;
 
 pub use cq_word;
