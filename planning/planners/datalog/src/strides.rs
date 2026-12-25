@@ -155,10 +155,11 @@ impl Run {
             appended: Record,
         }
         let mut seen: BTreeMap<String, Seen> = BTreeMap::new();
-        // A walk admits intermediate points before publication. All relations
-        // in that loop share its compressed round count, not just the walker.
+        // Walks and distance prefixes publish intermediate points. Every
+        // relation in the loop shares the resulting round count, so none
+        // supplies a one-step baseline (even for launch-time calibration).
         let accelerated: BTreeSet<_> = self.records.keys()
-            .filter(|[_, phase, _, _]| phase == "walk")
+            .filter(|[_, phase, _, _]| matches!(phase.as_str(), "walk" | "prefix"))
             .map(|[stratum, ..]| stratum)
             .collect();
         for ([stratum, phase, name, step], record) in &self.records {
@@ -727,20 +728,22 @@ mod tests {
     }
 
     #[test]
-    fn a_walk_excludes_its_whole_loop_but_not_other_loops_or_later_runs() {
+    fn acceleration_excludes_its_whole_loop_but_not_other_loops_or_later_runs() {
         let ordinary = report(&[
             ("Near", "Near", 400, 1_000_000, 1_000_000, 100.0, 50.0),
             ("Far", "Far", 400, 1_300_000, 1_000_000, 100.0, 0.0),
             ("Chain", "Start", 1000, 2_000_000, 2_000_000, 100.0, 100.0),
         ]).replace("stratum=1\t", "stratum=0\t");
-        let walked = format!("{ordinary}gpu_datalog_profile\tstratum=0\tphase=walk\trelation=Far\tstep=\tseconds=0.002\tcount=7\trows=0\tbasis=context_wall\n");
-        let run = Rc::new(Run::parse(&walked).unwrap());
-        let (choices, _) = plan(Some(Rc::clone(&run)), &[]);
-        assert_eq!(choices["s.Near.unfold"], "keep");
-        assert!(run.quotes()["s.Near.unfold"].arms.iter().all(|a| a.work.is_none()));
-        assert_eq!(choices["s.Chain.steps"], "16");
-        let last = Run::parse(&format!("{walked}gpu_datalog_begin_profile\n{ordinary}")).unwrap();
-        assert_eq!(plan(Some(Rc::new(last)), &[]).0["s.Near.unfold"], "eliminate");
+        for phase in ["walk", "prefix"] {
+            let accelerated = format!("{ordinary}gpu_datalog_profile\tstratum=0\tphase={phase}\trelation=Far\tstep=\tseconds=0.002\tcount=7\trows=0\tbasis=context_wall\n");
+            let run = Rc::new(Run::parse(&accelerated).unwrap());
+            let (choices, _) = plan(Some(Rc::clone(&run)), &[]);
+            assert_eq!(choices["s.Near.unfold"], "keep");
+            assert!(run.quotes()["s.Near.unfold"].arms.iter().all(|a| a.work.is_none()));
+            assert_eq!(choices["s.Chain.steps"], "16");
+            let last = Run::parse(&format!("{accelerated}gpu_datalog_begin_profile\n{ordinary}")).unwrap();
+            assert_eq!(plan(Some(Rc::new(last)), &[]).0["s.Near.unfold"], "eliminate");
+        }
     }
 
     #[test]

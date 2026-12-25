@@ -1519,10 +1519,11 @@ cq-compile --source query.dl --graph auto.graph --run run.txt --choose \
   --emit source --out fast.dl > choice.json
 ```
 
-A GPU walk can already cover several edges in one round. If a profile includes
-a `walk` phase, the chooser leaves that entire stratum unpriced: its relations
-share the shortened loop. Other strata still get choices, and pins still work.
-Older profiles did not mark walks; collect a fresh ordinary run if in doubt.
+GPU walks and distance prefixes can already cover several steps in one round.
+If a profile includes a `walk` or `prefix` phase, the chooser leaves that
+entire stratum unpriced: its relations share the shortened loop. Other strata
+still get choices, and pins still work. Older profiles did not mark walks;
+collect a fresh ordinary run if in doubt.
 Time the unchanged and rewritten programs with the override removed. Unrolling
 a single-edge rule into a multi-edge rule can make it ineligible for a walk.
 

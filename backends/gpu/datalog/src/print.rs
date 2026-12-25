@@ -14,6 +14,8 @@ use quote::{ToTokens, format_ident, quote};
 use std::collections::{BTreeMap, BTreeSet};
 use syn::{Ident, Type};
 
+mod expansion;
+
 fn local(kind: &str, index: usize) -> Ident {
     format_ident!("__cq_gpu_{}_{}", kind, index)
 }
@@ -1637,7 +1639,46 @@ fn print(program: &Program, hooks: &HoleHooks, standalone: bool) -> syn::Result<
             && round::cycle::recognize(program, index).is_none()
         {
             for &relation in &stratum.members {
-                let Some((variant, shape)) = round::walk::eligible(program, index, relation) else { continue };
+                if let Some(plan) = round::expansion::eligible(program, index, relation) {
+                    if selected.is_some_and(|variants| !variants.contains(&plan.variant)) { continue; }
+                    let first = plan.branches[0].hole;
+                    let scheduled = |h: &usize| resume_passes.contains_key(h)
+                        || balanced_holes.contains(h) || factored.contains(h);
+                    if scheduled(&first) { continue; }
+                    matched += 1;
+                    let branches = plan.branches.iter().filter(|b| {
+                        let h = b.hole;
+                        // This is an independent one-witness probe, not an
+                        // arena replay. Affine lets need the scalar proof.
+                        !scheduled(&h) && crate::bindings::replay_safe(&program.holes[h].cq)
+                            && !shared_sinks.contains_key(&h)
+                            && program.holes[h].pipeline.passes.last()
+                                .is_some_and(|p| p.path == syn::parse_quote!(::cq_gpu_sequence::translate_arena))
+                    });
+                    if let Some((setup, publish)) = expansion::lower(program, index, relation, branches, &rule_inputs) {
+                        walk_setup.extend(setup);
+                        walks.insert(relation, publish);
+                    }
+                    continue;
+                }
+                let walk = round::walk::eligible(program, index, relation);
+                if selected.is_none() && walk.is_none() {
+                    if let Some(variant) = round::expansion::chain(program, index, relation) {
+                        let hole = stratum.steps.iter().find(|s| s.variant == variant).unwrap().hole;
+                        if set_writers.contains(&hole) && !resume_passes.contains_key(&hole)
+                            && !balanced_holes.contains(&hole) && !factored.contains(&hole)
+                            && !shared_sinks.contains_key(&hole) && crate::bindings::replay_safe(&program.holes[hole].cq)
+                            && program.holes[hole].pipeline.passes.last()
+                                .is_some_and(|p| p.path == syn::parse_quote!(::cq_gpu_sequence::translate_arena))
+                        {
+                            if let Some((setup, publish)) = expansion::chain(program, index, relation, variant, &rule_inputs) {
+                                walk_setup.extend(setup);
+                                walks.insert(relation, publish);
+                            }
+                        }
+                    }
+                }
+                let Some((variant, shape)) = walk else { continue };
                 if selected.is_some_and(|variants| !variants.contains(&variant)) { continue; }
                 let Some(rule) = stratum.steps.iter().find(|s| s.variant == variant) else { continue };
                 if resume_passes.contains_key(&rule.hole) || balanced_holes.contains(&rule.hole)

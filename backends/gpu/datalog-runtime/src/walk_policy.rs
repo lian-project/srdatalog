@@ -44,6 +44,15 @@ impl Policy {
         horizon.min(MAX_HOPS).min(MAX_ROWS / fresh - 1)
     }
 
+    /// Parallel distance probes use a single warp, not a serial edge walk.
+    /// Limit both the scratch allocation and the burst delivered to other
+    /// rules. Wider fronts already have independent work.
+    pub fn prefix(&mut self, round: usize, fresh: usize) -> usize {
+        let width = if fresh > 128 { 0 } else { fresh };
+        self.requested = self.frontier(round, width).min(32);
+        self.requested
+    }
+
     /// `fresh` is the admitted normal output, `candidates` its size before
     /// subtraction. In the next round ordinary writers can rediscover the
     /// intermediate rows of the last walk. Discount that overlap once, not
@@ -108,6 +117,22 @@ mod tests {
         for r in 37..=39 { assert_eq!(p.budget(r, 1, 1, 1000), 0); }
         assert_eq!(p.budget(41, 1, 1, 1000), 0);
         assert_eq!(p.budget(42, 0, 0, 0), 0);
+    }
+
+    #[test]
+    fn prefix_stops_at_a_warp_and_backs_off_on_gaps_or_poor_yield() {
+        let mut p = Policy::default();
+        for r in 1..=12 {
+            let h = p.prefix(r, 2);
+            assert!(h <= 32);
+            if h > 0 { p.feedback(2, 2 * h); }
+        }
+        assert_eq!(p.prefix(13, 2), 32);
+        p.feedback(2, 0);
+        assert_eq!(p.prefix(14, 2), 0);
+        for r in 15..=25 { assert_eq!(p.prefix(r, 129), 0); }
+        assert_eq!(p.prefix(26, 2), 0);
+        assert_eq!(p.prefix(28, 2), 0);
     }
 
     #[test]

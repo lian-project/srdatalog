@@ -242,6 +242,14 @@ impl Inputs {
         Ok(quote!([#(#encoded),*]))
     }
 
+    /// Accelerated probes must use the ordinary hole's immutable snapshot,
+    /// not re-evaluate a capture inside the recursive loop.
+    pub(crate) fn dictionary(&self, place: &Ident) -> Option<&Ident> {
+        self.slots.iter().find(|slot| slot.live
+            && slot.carrier.ty == parse_quote!(::gpu_relational_runtime::word::DeviceWords)
+            && rust::variable(&slot.value) == Some(place)).map(|slot| &slot.name)
+    }
+
     pub(crate) fn setup(&self) -> TokenStream {
         let types = self.primitives.iter().map(|id| quote!(let _: fn(#id) -> #id = ::core::convert::identity::<::core::primitive::#id>;));
         let witness = &self.witness;

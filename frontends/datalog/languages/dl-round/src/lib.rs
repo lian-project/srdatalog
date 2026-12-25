@@ -50,6 +50,7 @@ mod correspondence;
 pub mod cycle;
 pub mod demands;
 pub mod evidence;
+pub mod expansion;
 pub mod origins;
 pub mod propagation;
 mod planning;

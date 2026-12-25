@@ -101,7 +101,7 @@ pub fn factor_roots(eligible: bool) -> Alternatives<bool, impl Iterator<Item = b
 /// A shape proof applies only to the unexpanded step. Replay checks the
 /// same logical proof against the actual layouts.
 #[derive(Clone, Copy)]
-pub enum Propagation { Ordinary, Linear, Guarded, Functional, Walk }
+pub enum Propagation { Ordinary, Linear, Guarded, Functional, Walk, Prefix }
 
 fn propagation(planned: &round::Program, i: usize, sweep: Option<bool>) -> Option<(usize, Propagation)> {
     let candidate = cq_datalog_optimizations::sweep(planned, i)?;
@@ -127,7 +127,9 @@ pub fn propagations(planned: &round::Program, sweep: Option<bool>) -> Vec<Propag
             } else if sweep.is_none() && planned.context.observer.is_none()
                 && round::cycle::recognize(planned, i).is_none() {
                 for &relation in &planned.context.strata[i].members {
-                    if let Some((variant, _)) = round::walk::eligible(planned, i, relation) {
+                    if let Some(plan) = round::expansion::eligible(planned, i, relation) {
+                        shapes[plan.variant] = Propagation::Prefix;
+                    } else if let Some((variant, _)) = round::walk::eligible(planned, i, relation) {
                         shapes[variant] = Propagation::Walk;
                     }
                 }
@@ -208,7 +210,7 @@ impl Expansion {
     fn driver(self, seed: bool, shape: Propagation, sweep: Option<bool>) -> Option<Recursion> {
         if seed { return None; }
         Some(match (self.scheduled(), shape, sweep) {
-            (false, Propagation::Guarded | Propagation::Functional | Propagation::Walk, None) => Recursion::Adaptive,
+            (false, Propagation::Guarded | Propagation::Functional | Propagation::Walk | Propagation::Prefix, None) => Recursion::Adaptive,
             (false, Propagation::Guarded | Propagation::Linear, Some(true)) => Recursion::BitvectorClosure,
             _ => Recursion::Rounds,
         })
@@ -560,8 +562,8 @@ impl<'s> PartialPlan<'s> {
             let name = site(DeviceChoice::Rule(variant));
             let (first, other) = realizations(env, h, variant, seed, name.is_some())?;
             let mut shape = shapes[variant];
-            let walk = matches!(shape, Propagation::Walk).then(|| {
-                let advice = walk_advice(env, head_relation);
+            let walk = matches!(shape, Propagation::Walk | Propagation::Prefix).then(|| {
+                let advice = walk_advice(env, head_relation, matches!(shape, Propagation::Prefix));
                 if !advice.probe { shape = Propagation::Ordinary; }
                 Box::new(advice)
             });
@@ -809,7 +811,7 @@ pub struct WalkWindow {
 // and the full scratch reservation, even when the narrow tail ends early.
 // Without declared rates compare only the length of the opportunity.
 fn walk_window(
-    frontiers: impl Iterator<Item = usize>, rates: Option<(f64, f64)>,
+    frontiers: impl Iterator<Item = usize>, rates: Option<(f64, f64)>, prefix: bool,
 ) -> Option<WalkWindow> {
     let mut policy = walk_policy::Policy::default();
     let mut trial = None;
@@ -817,7 +819,7 @@ fn walk_window(
     let mut best_gain = f64::NEG_INFINITY;
     for (i, fresh) in frontiers.enumerate() {
         let round = i + 1;
-        let budget = policy.frontier(round, fresh);
+        let budget = if prefix { policy.prefix(round, fresh) } else { policy.frontier(round, fresh) };
         if budget == 0 {
             trial = None;
             continue;
@@ -841,7 +843,7 @@ fn walk_window(
     best
 }
 
-fn walk_advice(env: &PlanningContext<'_, '_>, head: usize) -> WalkAdvice {
+fn walk_advice(env: &PlanningContext<'_, '_>, head: usize, prefix: bool) -> WalkAdvice {
     let name = symbol_name(&env.planned.context.relations[head].declaration.name);
     let source = &env.recorded.storage.seminaive.strata.source;
     let binding = source.declared_evidence.as_ref().and_then(|e| e.bindings.iter()
@@ -858,7 +860,7 @@ fn walk_advice(env: &PlanningContext<'_, '_>, head: usize) -> WalkAdvice {
     });
     let window = walk_window(history.entries.iter().map(|e| {
         usize::try_from(e.delta_rows.value.unwrap()).unwrap_or(usize::MAX)
-    }), rates);
+    }), rates, prefix);
     let (probe, reason) = match &window {
         None => (false, "no sustained narrow frontier"),
         Some(w) if w.saved_work.is_some_and(|work| work <= 0.0) =>
@@ -994,12 +996,14 @@ mod tests {
     #[test]
     fn only_a_sustained_measured_tail_can_amortize_a_walk() {
         let rates = Some((100.0, 1.0));
-        let narrow = walk_window([2; 12].into_iter(), rates).unwrap();
+        let narrow = walk_window([2; 12].into_iter(), rates, false).unwrap();
+        assert!(walk_window([129; 12].into_iter(), None, true).is_none());
+        assert!(walk_window([2; 100].into_iter(), None, true).unwrap().possible_hops <= 32);
         assert!(narrow.saved_work.unwrap() > 0.0);
-        assert!(walk_window([4; 6].into_iter(), rates).is_none());
-        assert!(walk_window([2, 2, 2, 2, 0, 2, 2, 2, 2].into_iter(), rates).is_none());
-        assert!(walk_window([512; 12].into_iter(), rates).unwrap().saved_work.unwrap() < 0.0);
-        assert!(walk_window([2; 12].into_iter(), None).unwrap().saved_work.is_none());
+        assert!(walk_window([4; 6].into_iter(), rates, false).is_none());
+        assert!(walk_window([2, 2, 2, 2, 0, 2, 2, 2, 2].into_iter(), rates, false).is_none());
+        assert!(walk_window([512; 12].into_iter(), rates, false).unwrap().saved_work.unwrap() < 0.0);
+        assert!(walk_window([2; 12].into_iter(), None, false).unwrap().saved_work.is_none());
     }
 
     #[test]

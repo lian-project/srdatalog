@@ -121,6 +121,22 @@ execution. The hop budget adapts to frontier width and previous gains. Set
 other closure strategies. `GPU_DATALOG_TRACE_ROUNDS=1` reports the attempted
 budget, input rows and additional admissions under `gpu_datalog_walk`.
 
+For affine recursion, a narrow frontier can instead expose a second join
+dimension: distance from each fresh row. A warp probes up to 32 successive
+positions against current indexes in parallel. Only the consecutive prefix
+with a witness at **every** position is admitted. A missing witness stops
+speculation, not ordinary rule evaluation. This requires an invariant stride,
+unchanged keys, and no dependence on the preceding row's other outputs.
+Set `GPU_DATALOG_PREFIX=0` to disable just this strategy; `GPU_DATALOG_WALK=0`
+disables both. `GPU_DATALOG_TRACE_ROUNDS=1` reports `gpu_datalog_prefix`
+with the attempted distance, seeds and actual extra admissions.
++
++For a recursive step through two indexed relations, wrap the evaluation in
++`gpu_datalog_runtime::expansion::with_joined_walks(|| evaluate())` to try
++bounded chains of witnessed joins. This is opt-in and thread-local. Each
++step uses the preceding result; ordinary evaluation still covers other
++witnesses. `GPU_DATALOG_PREFIX=0` also disables these joined walks.
+
 `print_rounds(counts)` returns one `usize` per declared output, in declaration
 order (a scalar for one output, a tuple for several). It waits for final writes
 but does not download answer rows. Use it to compare cardinalities, not to
