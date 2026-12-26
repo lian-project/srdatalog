@@ -483,7 +483,7 @@ fn emit(
             }
         }
         let mut #policy = (!#chain || ::gpu_datalog_runtime::expansion::joined_walks())
-            .then(::gpu_datalog_runtime::expansion::Expansion::<#module::LoadedModule>::default);
+            .then(|| ::gpu_datalog_runtime::expansion::Expansion::<#module::LoadedModule>::for_branch(#chain));
     };
     let publish = quote! {
         let #fresh = if let Some(policy) = &mut #policy { unsafe { policy.publish(&#state, #fresh, __cq_gpu_round, #name,

@@ -17,6 +17,7 @@ pub struct Policy {
     overlap: usize,
     cooldown: usize,
     failures: u8,
+    last_success: Option<(usize, usize)>,
 }
 
 impl Policy {
@@ -53,6 +54,22 @@ impl Policy {
         self.requested
     }
 
+    // A joined walk runs serially per seed and is not limited to a warp.
+    // A successful batch can itself cause a width jump next round. Keep
+    // the ordinary eligibility test, but remember recent useful distances
+    // across a short interruption instead of restarting every trial at 8.
+    pub fn joined(&mut self, round: usize, fresh: usize) -> usize {
+        const MAX_JOINED_HOPS: usize = 128;
+        let trial = self.prefix(round, fresh);
+        if trial == 0 { return 0; }
+        if let Some((last, hops)) = self.last_success {
+            if round > last && round - last <= 2 * WARMUP {
+                self.requested = trial.max(hops * 2).min(MAX_JOINED_HOPS).min(MAX_ROWS / fresh - 1);
+            }
+        }
+        self.requested
+    }
+
     /// `fresh` is the admitted normal output, `candidates` its size before
     /// subtraction. In the next round ordinary writers can rediscover the
     /// intermediate rows of the last walk. Discount that overlap once, not
@@ -76,11 +93,13 @@ impl Policy {
     pub fn feedback(&mut self, fresh: usize, extra: usize) {
         self.overlap = extra;
         if extra < fresh * (self.requested / 4).max(2) {
+            self.last_success = None;
             self.streak = 0;
             self.cooldown = 4 << self.failures;
             self.failures = (self.failures + 1).min(4);
         } else {
             self.failures = 0;
+            self.last_success = self.round.map(|r| (r, self.requested));
         }
     }
 }
@@ -88,6 +107,31 @@ impl Policy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn joined_distance_survives_width_changes_but_not_a_dry_spell() {
+        for joined in [false, true] {
+            let probe = |p: &mut Policy, r, n| {
+                if joined { p.joined(r, n) } else { p.prefix(r, n) }
+            };
+            let mut p = Policy::default();
+            for i in 1..=6 {
+                let mut budget = 0;
+                for j in 0..4 {
+                    let width = [8, 4, 3, 4][j];
+                    budget = probe(&mut p, 4 * i - 3 + j, width);
+                    if j < 3 { assert_eq!(budget, 0); }
+                }
+                assert_eq!(budget, if joined { (4 << i).min(128) } else { 8 });
+                p.feedback(4, 2 * budget);
+            }
+            for r in 40..=42 { assert_eq!(probe(&mut p, r, 1), 0); }
+            assert_eq!(probe(&mut p, 43, 1), 8);
+            p.feedback(1, 0);
+            for r in 44..=50 { assert_eq!(probe(&mut p, r, 1), 0); }
+            assert_eq!(probe(&mut p, 51, 1), 8);
+        }
+    }
 
     #[test]
     fn narrow_chain_survives_ordinary_rediscovery_and_caps_scratch() {

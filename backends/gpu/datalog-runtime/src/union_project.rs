@@ -46,6 +46,7 @@ fn up_value(x: u32, signed: bool) -> u32 {
 
 const MASK: u32 = u32::MAX;
 const FRAGMENT_WARPS: usize = 16;
+const MAX_SCATTER_STRIPES: usize = 64;
 
 #[device]
 fn up_thread() -> (usize, usize) {
@@ -321,6 +322,7 @@ mod union_project_kernels {
         delta: RadixLayoutView<WD, u64>,
         rhs: RadixLayoutView<WR, u64>,
         p: Projection,
+        stripe_shift: u32,
         count: *mut u64,
         out: *mut u64,
         capacity: u64,
@@ -332,14 +334,20 @@ mod union_project_kernels {
             while dr < delta.keys.run_count {
                 let n = run(delta.keys, dr).keys_len as usize;
                 let mut i = id / 32;
-                while i < n {
-                    let f = [decode_key(delta, dr, i as u64, p.witness)];
-                    let g = decode_key(delta, dr, i as u64, 1 - p.witness) as u32;
+                while i < n << stripe_shift {
+                    let root = i >> stripe_shift;
+                    let stripe = i - (root << stripe_shift);
+                    let f = [decode_key(delta, dr, root as u64, p.witness)];
+                    let g = decode_key(delta, dr, root as u64, 1 - p.witness) as u32;
                     let (lo, hi, ok) = encode_prefix(rhs, f.as_ptr(), 1);
                     let mut r = 0;
                     while ok && r < rhs.keys.run_count {
                         let (a, b) = interval(run(rhs.keys, r), lo, hi);
-                        let len = b - a;
+                        // Disjoint half-open subranges. The sum of the
+                        // reservations is exactly b-a, even on overflow.
+                        let width = (b - a + (1u64 << stripe_shift) - 1) >> stripe_shift;
+                        let a = (a + stripe as u64 * width).min(b);
+                        let len = (b - a).min(width);
                         if len != 0 {
                             let mut dst = 0;
                             if lane == 0 {
@@ -1358,8 +1366,15 @@ pub fn execute<KD: ScalarTuple, WD: Word + 'static, KR: ScalarTuple, WR: Word + 
                 let deferred = private_cursor(arena, raw_bound)?;
                 let count = if deferred.is_some() { None } else { Some(Buffer::<u64>::zeroed(pool.clone(),1)?) };
                 let cursor = deferred.unwrap_or_else(|| count.as_ref().unwrap().ptr());
-                if !witness_second && (n<65536 || estimate>32*n as u64) {
-                    m.up_scatter(stream,&m.prepare_up_scatter::<WD,WR>(cfg(n*32))?,dv,rv,p,cursor,lease.buffer().ptr(),lease.capacity() as u64)?;
+                let wave_warps = resident as usize * (256 / 32);
+                let thin = witness_second && n < wave_warps;
+                if thin || (!witness_second && (n<65536 || estimate>32*n as u64)) {
+                    // Increase parallelism only until the grid fills a wave.
+                    // Full-width probes keep using the direct kernel.
+                    let stripes = if thin {
+                        wave_warps.div_ceil(n).next_power_of_two().min(MAX_SCATTER_STRIPES)
+                    } else { 1 };
+                    m.up_scatter(stream,&m.prepare_up_scatter::<WD,WR>(cfg(n*32*stripes))?,dv,rv,p,stripes.trailing_zeros(),cursor,lease.buffer().ptr(),lease.capacity() as u64)?;
                 } else {
                     m.up_direct(stream,&m.prepare_up_direct::<WD,WR>(cfg(n))?,dv,rv,p,n,n,cursor,lease.buffer().ptr(),lease.capacity() as u64,directory.as_ref().map_or(std::ptr::null(),|buf|buf.ptr()),low,width)?;
                 }

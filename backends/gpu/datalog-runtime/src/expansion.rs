@@ -1,6 +1,6 @@
 //! Distance is a private enumeration dimension, never a published column.
-//! At most one warp of extra consequences per ordinary fresh row. The
-//! generated join returns a witness per lane, not necessarily every witness.
+//! Distance probes use a warp. A joined walk takes one witness per hop
+//! and may advance farther than one warp; neither enumerates all witnesses.
 use crate::{bitvector_closure, walk_policy::Policy};
 use cuda_device::device;
 pub use cq_word::MISSING;
@@ -83,6 +83,7 @@ pub fn without_prefix<R>(evaluate: impl FnOnce() -> R) -> R {
 /// A module is shared across publications, never the current input views.
 pub struct Expansion<M> {
     policy: Policy,
+    joined: bool,
     module: Option<M>,
     enabled: bool,
 }
@@ -92,6 +93,7 @@ impl<M> Default for Expansion<M> {
         let off = Some(std::ffi::OsStr::new("0"));
         Self {
             policy: Policy::default(),
+            joined: false,
             module: None,
             enabled: !SUPPRESSED.get()
                 && std::env::var_os("GPU_DATALOG_PREFIX").as_deref() != off
@@ -102,6 +104,10 @@ impl<M> Default for Expansion<M> {
 }
 
 impl<M> Expansion<M> {
+    pub fn for_branch(joined: bool) -> Self {
+        Self { joined, ..Self::default() }
+    }
+
     /// # Safety
     /// The launch copies each seed, then appends only proven consequences
     /// in the same packing, counting at most `budget` extras per seed. All
@@ -114,7 +120,11 @@ impl<M> Expansion<M> {
     ) -> Result<SortedBatch<W>> {
         let n = fresh.len();
         if !self.enabled { return Ok(fresh); }
-        let budget = self.policy.prefix(round, n);
+        let budget = if self.joined {
+            self.policy.joined(round, n)
+        } else {
+            self.policy.prefix(round, n)
+        };
         if budget == 0 { return Ok(fresh); }
         let module = match &mut self.module {
             Some(m) => m,
